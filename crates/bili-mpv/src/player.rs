@@ -109,10 +109,12 @@ unsafe extern "C" fn gl_get_proc_address_trampoline(
     if ctx.is_null() || name.is_null() {
         return ptr::null_mut();
     }
-    let f = &*(ctx as *const Box<dyn Fn(&str) -> *const c_void>);
-    match CStr::from_ptr(name).to_str() {
-        Ok(s) => f(s) as *mut c_void,
-        Err(_) => ptr::null_mut(),
+    unsafe {
+        let f = &*(ctx as *const Box<dyn Fn(&str) -> *const c_void>);
+        match CStr::from_ptr(name).to_str() {
+            Ok(s) => f(s) as *mut c_void,
+            Err(_) => ptr::null_mut(),
+        }
     }
 }
 
@@ -120,8 +122,10 @@ unsafe extern "C" fn render_update_trampoline(cb_ctx: *mut c_void) {
     if cb_ctx.is_null() {
         return;
     }
-    let f = &*(cb_ctx as *const Box<dyn Fn() + Send + Sync>);
-    f();
+    unsafe {
+        let f = &*(cb_ctx as *const Box<dyn Fn() + Send + Sync>);
+        f();
+    }
 }
 
 impl MpvPlayer {

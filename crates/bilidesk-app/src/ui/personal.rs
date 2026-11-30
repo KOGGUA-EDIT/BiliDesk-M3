@@ -34,7 +34,8 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
             .inner_margin(16.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(tid) = state.request_image(&state.nav_user.face, ui.ctx()) {
+                    let face_url = state.nav_user.face.clone();
+                    if let Some(tid) = state.request_image(&face_url, ui.ctx()) {
                         ui.image((tid, egui::vec2(64.0, 64.0)));
                     }
                     ui.vertical(|ui| {

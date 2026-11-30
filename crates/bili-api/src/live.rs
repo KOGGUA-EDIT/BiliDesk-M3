@@ -61,7 +61,7 @@ pub fn decode_live_packets(data: &[u8], depth: u8, out: &mut Vec<LiveDanmakuMess
                 }
                 2 => {
                     // Zlib compressed
-                    let mut decoder = flate2::read::ZlibDecoder::new(body);
+                    let decoder = flate2::read::ZlibDecoder::new(body);
                     let mut decompressed = Vec::new();
                     if decoder.take(8 * 1024 * 1024).read_to_end(&mut decompressed).is_ok() {
                         decode_live_packets(&decompressed, depth + 1, out);
@@ -69,7 +69,7 @@ pub fn decode_live_packets(data: &[u8], depth: u8, out: &mut Vec<LiveDanmakuMess
                 }
                 3 => {
                     // Brotli compressed
-                    let mut decoder = brotli::Decompressor::new(body, 4096);
+                    let decoder = brotli::Decompressor::new(body, 4096);
                     let mut decompressed = Vec::new();
                     if decoder.take(8 * 1024 * 1024).read_to_end(&mut decompressed).is_ok() {
                         decode_live_packets(&decompressed, depth + 1, out);

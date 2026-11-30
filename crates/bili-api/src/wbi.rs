@@ -101,7 +101,7 @@ mod tests {
             &[
                 ("foo".to_string(), "114".to_string()),
                 ("bar".to_string(), "514".to_string()),
-                ("baz".to_string(), "1919810".to_string()),
+                ("zab".to_string(), "1919810".to_string()),
             ],
             &mk,
             1702204169,
