@@ -115,6 +115,9 @@ impl eframe::App for InstallerApp {
             self.frameless_applied = true;
             #[cfg(windows)]
             apply_frameless_popup_style();
+            // Force immediate client-area & wgpu swapchain sync after switching to WS_POPUP
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(480.0, 500.0)));
+            ctx.request_repaint();
         }
 
         // Sync background thread progress
@@ -140,14 +143,21 @@ impl eframe::App for InstallerApp {
         let text_sub = Color32::from_rgb(168, 158, 190);
         let outline = Color32::from_rgba_unmultiplied(203, 184, 255, 36);
 
-        let outer_frame = egui::Frame::NONE
-            .fill(bg)
-            .corner_radius(CornerRadius::same(16))
-            .stroke(Stroke::new(1.0_f32, outline));
+        let outer_frame = egui::Frame::NONE.inner_margin(egui::Margin::same(1));
 
         egui::CentralPanel::default().frame(outer_frame).show(ctx, |ui| {
+            // Paint rounded card 1px inset with StrokeKind::Inside so corner AA feathering is NEVER clipped!
+            let card_rect = ui.max_rect();
+            ui.painter().rect_filled(card_rect, CornerRadius::same(16), bg);
+            ui.painter().rect_stroke(
+                card_rect,
+                CornerRadius::same(16),
+                Stroke::new(1.0_f32, outline),
+                StrokeKind::Inside,
+            );
+
             // Top draggable bar with minimal close button
-            let bar_rect = Rect::from_min_size(ui.min_rect().min, Vec2::new(ui.available_width(), 38.0));
+            let bar_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_rect.width(), 36.0));
             let drag_resp = ui.interact(
                 Rect::from_min_max(bar_rect.min, Pos2::new(bar_rect.max.x - 42.0, bar_rect.max.y)),
                 ui.id().with("installer_drag"),
@@ -175,7 +185,7 @@ impl eframe::App for InstallerApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
 
-            ui.add_space(24.0);
+            ui.add_space(22.0);
 
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(34, 4)).show(ui, |ui| {
                 // Header: Logo + Title
@@ -697,7 +707,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("安装 BiliDesk-M3")
-        .with_inner_size([480.0, 490.0])
+        .with_inner_size([480.0, 500.0])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true);
