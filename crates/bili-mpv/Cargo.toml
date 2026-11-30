@@ -1,0 +1,12 @@
+[package]
+name = "bili-mpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+libloading.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true

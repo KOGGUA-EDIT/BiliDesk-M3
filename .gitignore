@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+*.pdb
+
+# Large native binaries (copied locally into libs/)
+libs/*.dll
+libs/*.so
+libs/*.dylib
+
+# Logs and local runtime data
+*.log
+.env
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

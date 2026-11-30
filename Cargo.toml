@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bili-api",
+    "crates/bili-core",
+    "crates/bili-mpv",
+    "crates/bilidesk-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["BiliDesk-Q Contributors"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "brotli", "deflate", "stream", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+md-5 = "0.10"
+url = "2.5"
+urlencoding = "2.1"
+regex = "1.11"
+bytes = "1.10"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+flate2 = "1.1"
+brotli = "7.0"
+quick-xml = "0.37"
+prost = "0.13"
+parking_lot = "0.12"
+directories = "6.0"
+uuid = { version = "1.16", features = ["v4"] }
+libloading = "0.8"
+qrcode = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+open = "5.3"
+rfd = "0.15"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["all_loaders"] }
+glow = "0.16"
+tray-icon = "0.20"
