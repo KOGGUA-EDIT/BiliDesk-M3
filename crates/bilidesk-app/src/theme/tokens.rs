@@ -306,8 +306,8 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color32 {
     )
 }
 
-/// Load dual-weight Windows CJK fonts (Regular 400 + Medium/Bold 500-600) with optical centering.
-pub fn configure_fonts(ctx: &egui::Context, custom_font_path: &str) {
+/// Build CJK dual-weight font definitions (safe to run on a background thread during startup!).
+pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut reg_candidates: Vec<String> = Vec::new();
     if !custom_font_path.trim().is_empty() {
@@ -318,7 +318,6 @@ pub fn configure_fonts(ctx: &egui::Context, custom_font_path: &str) {
         r"C:\Windows\Fonts\msyh.ttf".to_string(),
         r"C:\Windows\Fonts\simhei.ttf".to_string(),
     ]);
-
     let mut reg_loaded = false;
     for path in reg_candidates {
         if let Ok(bytes) = std::fs::read(&path) {
@@ -344,7 +343,6 @@ pub fn configure_fonts(ctx: &egui::Context, custom_font_path: &str) {
         }
     }
 
-    // Try Microsoft YaHei Bold / Medium for M3 Medium weight
     let med_candidates = [
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyhbd.ttf",
@@ -370,8 +368,11 @@ pub fn configure_fonts(ctx: &egui::Context, custom_font_path: &str) {
     if !med_loaded && reg_loaded {
         fonts.families.insert(font_medium(), vec!["m3-regular".to_owned()]);
     }
+    fonts
+}
 
-    ctx.set_fonts(fonts);
+pub fn configure_fonts(ctx: &egui::Context, custom_family: &str) {
+    ctx.set_fonts(build_cjk_fonts(custom_family));
 }
 
 /// Build the original BiliDesk rounded cat logo dynamically Monet-recolored to `primary`!

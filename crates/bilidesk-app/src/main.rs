@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod platform;
 mod state;
@@ -14,14 +14,16 @@ use parking_lot::Mutex;
 
 use crate::state::AppState;
 use crate::theme::{
-    SpringSpec, build_monet_logo_texture, configure_fonts, draw_m3_polygon_loader,
-    handle_frameless_resize, spring, spring_reset, Md3Tokens,
+    Md3Tokens, SpringSpec, build_cjk_fonts, build_monet_logo_texture, draw_m3_polygon_loader,
+    handle_frameless_resize, spring, spring_reset,
 };
 use crate::video::GlVideoRenderer;
 
 struct BiliDeskApp {
     state: AppState,
     gl_renderer: Arc<Mutex<GlVideoRenderer>>,
+    async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>>,
+    fonts_ready: bool,
     start_instant: Instant,
     last_dwm_sync: Instant,
     cached_surface_rgba: [f32; 4],
@@ -33,9 +35,19 @@ struct BiliDeskApp {
 impl BiliDeskApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut state = AppState::new(cc.egui_ctx.clone());
-        configure_fonts(&cc.egui_ctx, &state.settings.ui_font_family);
 
-        // Pre-apply MD3 theme & pre-build Monet logo BEFORE frame 1 to eliminate black flash & stutter!
+        // Load 30MB Windows CJK fonts on a background thread so frame 1 of splash appears in <10ms!
+        let async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>> = Arc::new(Mutex::new(None));
+        let fonts_slot = async_fonts.clone();
+        let font_fam = state.settings.ui_font_family.clone();
+        let repaint_ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let defs = build_cjk_fonts(&font_fam);
+            *fonts_slot.lock() = Some(defs);
+            repaint_ctx.request_repaint();
+        });
+
+        // Pre-apply MD3 theme & pre-build Monet logo BEFORE frame 1 to eliminate black flash!
         let system_dark = cc.egui_ctx.style().visuals.dark_mode;
         let tokens = Md3Tokens::from_settings(&state.settings, system_dark);
         tokens.apply(&cc.egui_ctx);
@@ -44,13 +56,15 @@ impl BiliDeskApp {
         platform::sync_windows_dwm_chrome(tokens.is_dark);
 
         let cached_surface_rgba = tokens.surface.to_normalized_gamma_f32();
-        spring_reset(&cc.egui_ctx, Id::new("m3-splash-pop"), 0.84, 0.0);
+        spring_reset(&cc.egui_ctx, Id::new("m3-splash-pop"), 0.72, 0.0);
         spring_reset(&cc.egui_ctx, Id::new("m3-splash-fly"), 0.0, 0.0);
         spring_reset(&cc.egui_ctx, Id::new("m3-splash-veil"), 1.0, 0.0);
 
         Self {
             state,
             gl_renderer: Arc::new(Mutex::new(GlVideoRenderer::default())),
+            async_fonts,
+            fonts_ready: false,
             start_instant: Instant::now(),
             last_dwm_sync: Instant::now(),
             cached_surface_rgba,
@@ -63,11 +77,18 @@ impl BiliDeskApp {
 
 impl eframe::App for BiliDeskApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // Match exact MD3 surface color from frame 0 -> ZERO black flash on launch!
         self.cached_surface_rgba
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Apply background-loaded CJK fonts seamlessly as soon as ready
+        if !self.fonts_ready {
+            if let Some(defs) = self.async_fonts.lock().take() {
+                ctx.set_fonts(defs);
+                self.fonts_ready = true;
+            }
+        }
+
         self.state.drain_events(ctx);
 
         let system_dark = ctx.style().visuals.dark_mode;
@@ -90,22 +111,26 @@ impl eframe::App for BiliDeskApp {
         let screen_rect = ctx.screen_rect();
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let raw_dt = ctx.input(|i| i.stable_dt);
-        // Clamp early frames so initial font/GL upload spikes never cause a visible jump/stutter
         let dt = if self.splash_frames < 4 {
             raw_dt.clamp(1.0 / 240.0, 1.0 / 60.0)
         } else {
             raw_dt.clamp(1.0 / 240.0, 0.033)
         };
 
-        // --- Butter-Smooth Launch Animation (ZERO black flash, ZERO mid-flight stutter!) ---
+        // --- Butter-Smooth Launch Animation (ZERO console, ZERO double-flash, ZERO stutter!) ---
         let mut pop_t = 1.0_f32;
         let mut fly_t = 1.0_f32;
         let mut veil_alpha = 0.0_f32;
+        let mut reveal_live_ui = self.splash_done;
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 2 {
-                // Let GPU settle on clean surface without advancing spring into a stutter jump
-                pop_t = 0.84;
+                // Hidden 2-frame warmup: finish first dark GL swap + DWM dark chrome BEFORE showing window!
+                platform::sync_windows_dwm_chrome(tokens.is_dark);
+                if self.splash_frames == 2 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                pop_t = 0.72;
                 fly_t = 0.0;
                 veil_alpha = 1.0;
             } else {
@@ -116,25 +141,28 @@ impl eframe::App for BiliDeskApp {
                     1.0,
                     SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
                 );
-                let start_fly = self.splash_elapsed >= 0.22;
+                // Hold the centered splash card cleanly until fonts are ready & user clearly sees it (0.45s)
+                let start_fly = self.fonts_ready && self.splash_elapsed >= 0.45;
                 fly_t = spring(
                     ctx,
                     Id::new("m3-splash-fly"),
                     if start_fly { 1.0 } else { 0.0 },
                     SpringSpec::SPLASH_EXPAND,
                 );
-                let start_fade = start_fly && fly_t >= 0.24;
+                let start_fade = start_fly && fly_t >= 0.25;
+                reveal_live_ui = start_fly;
                 veil_alpha = spring(
                     ctx,
                     Id::new("m3-splash-veil"),
                     if start_fade { 0.0 } else { 1.0 },
                     SpringSpec {
                         damping: 1.0,
-                        stiffness: 340.0,
+                        stiffness: 300.0,
                     },
                 );
                 if start_fade && fly_t >= 0.992 && veil_alpha <= 0.01 {
                     self.splash_done = true;
+                    reveal_live_ui = true;
                 }
             }
             ctx.request_repaint();
@@ -145,9 +173,13 @@ impl eframe::App for BiliDeskApp {
             handle_frameless_resize(ctx, screen_rect, is_maximized);
         }
 
-        // Render live UI immediately (suppressing rail logo until the flying hero logo docks!)
-        let hide_rail_logo = !self.splash_done;
-        ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
+        // Only render heavy main window once expansion begins (keeps early splash frames 100% stutter-free!)
+        if reveal_live_ui {
+            let hide_rail_logo = !self.splash_done;
+            ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
+        } else {
+            ctx.layer_painter(LayerId::background()).rect_filled(screen_rect, 0.0, tokens.surface);
+        }
 
         // Seamless Scale-Expand Card + Hero Logo overlay during launch
         if !self.splash_done {
@@ -246,9 +278,11 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let options = eframe::NativeOptions {
+        persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("BiliDesk-Q")
             .with_decorations(false)
+            .with_visible(false)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 620.0]),
         ..Default::default()
