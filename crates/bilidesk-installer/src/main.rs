@@ -40,7 +40,7 @@ struct InstallerApp {
     logo_tex: Option<egui::TextureHandle>,
     progress: Arc<Mutex<ProgressState>>,
     start_time: Option<f64>,
-    frameless_applied: bool,
+    warmup_frames: u8,
 }
 
 impl InstallerApp {
@@ -68,7 +68,7 @@ impl InstallerApp {
                 error: None,
             })),
             start_time: None,
-            frameless_applied: false,
+            warmup_frames: 0,
         }
     }
 
@@ -111,13 +111,20 @@ impl eframe::App for InstallerApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.frameless_applied {
-            self.frameless_applied = true;
+        if self.warmup_frames == 0 {
+            self.warmup_frames = 1;
             #[cfg(windows)]
             apply_frameless_popup_style();
-            // Force immediate client-area & wgpu swapchain sync after switching to WS_POPUP
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(480.0, 500.0)));
             ctx.request_repaint();
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |_| {});
+            return;
+        }
+        if self.warmup_frames < 3 {
+            self.warmup_frames += 1;
+            ctx.request_repaint();
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |_| {});
+            return;
         }
 
         // Sync background thread progress
