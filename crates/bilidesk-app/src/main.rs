@@ -141,6 +141,10 @@ impl eframe::App for BiliDeskApp {
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 3 {
+                if self.splash_frames == 1 && (screen_rect.width() < 840.0 || screen_rect.height() < 600.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(160.0, 90.0)));
+                }
                 spring_reset(ctx, Id::new("m3-splash-pop"), 0.0, 2.4);
                 spring_reset(ctx, Id::new("m3-splash-enter"), 0.0, 0.0);
                 spring_reset(ctx, Id::new("m3-splash-expand"), 0.0, 0.0);
@@ -323,6 +327,7 @@ fn main() -> eframe::Result<()> {
     }
 
     let options = eframe::NativeOptions {
+        persist_window: false,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
         viewport: egui::ViewportBuilder::default()
