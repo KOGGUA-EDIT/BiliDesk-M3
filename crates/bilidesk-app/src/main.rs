@@ -305,6 +305,7 @@ impl eframe::App for BiliDeskApp {
     }
 
     fn on_exit(&mut self) {
+        platform::hide_all_process_windows();
         self.state.save_settings();
         self.state.progress_store.save(&self.state.paths);
         if let Some(mpv) = &self.state.mpv {

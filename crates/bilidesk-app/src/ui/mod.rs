@@ -251,6 +251,7 @@ pub fn render_main_window(
                             crate::platform::toggle_main_window_maximize(tokens.is_dark);
                         }
                         WindowChromeAction::Close => {
+                            crate::platform::hide_all_process_windows();
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
                         WindowChromeAction::None => {}

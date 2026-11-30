@@ -39,14 +39,14 @@ pub fn render_player_viewport(
             .player
             .detail
             .as_ref()
-            .map(|d| format!("{} - BiliDesk-Q", d.title))
-            .unwrap_or_else(|| "BiliDesk-Q 播放器".to_string()),
+            .map(|d| format!("{} - BiliDesk-M3", d.title))
+            .unwrap_or_else(|| "BiliDesk-M3 播放器".to_string()),
         PlayerKind::Live => state
             .player
             .live_room
             .as_ref()
             .map(|r| format!("[直播] {} - {}", r.uname, r.title))
-            .unwrap_or_else(|| "BiliDesk-Q 直播间".to_string()),
+            .unwrap_or_else(|| "BiliDesk-M3 直播间".to_string()),
         PlayerKind::Local => state
             .player
             .local_path
@@ -54,7 +54,7 @@ pub fn render_player_viewport(
             .and_then(|p| p.file_name())
             .map(|n| format!("{} - 本地播放", n.to_string_lossy()))
             .unwrap_or_else(|| "本地播放".to_string()),
-        PlayerKind::None => "BiliDesk-Q 播放器".to_string(),
+        PlayerKind::None => "BiliDesk-M3 播放器".to_string(),
     };
 
     let mut builder = ViewportBuilder::default()
@@ -104,6 +104,7 @@ pub fn render_player_viewport(
                 .unwrap_or(0.2);
             let dur = 0.18_f32;
             if elapsed >= dur {
+                crate::platform::hide_window_before_close(false);
                 finalize_close_player_window(state);
                 return;
             }

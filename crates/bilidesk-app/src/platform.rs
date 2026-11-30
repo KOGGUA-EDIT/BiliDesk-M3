@@ -42,6 +42,7 @@ mod imp {
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_FRAMECHANGED: u32 = 0x0020;
     const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SW_HIDE: i32 = 0;
     const SW_RESTORE: i32 = 9;
 
     type Hwnd = *mut c_void;
@@ -638,6 +639,22 @@ mod imp {
             let _ = (api.set_foreground)(hwnd);
         }
     }
+
+    /// Immediately hide the HWND via `SW_HIDE` BEFORE destroying its Vulkan swapchain,
+    /// completely eliminating the 1-frame Windows Classic GDI titlebar flash on close!
+    pub fn hide_window_before_close(want_main: bool) {
+        let Some(api) = api() else { return };
+        if let Some(hwnd) = find_process_window(want_main) {
+            unsafe {
+                let _ = (api.show_window)(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn hide_all_process_windows() {
+        hide_window_before_close(false);
+        hide_window_before_close(true);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -650,10 +667,13 @@ mod imp {
     pub fn is_main_window_maximized() -> bool { false }
     pub fn reset_player_window_placement() {}
     pub fn focus_main_window() {}
+    pub fn hide_window_before_close(_want_main: bool) {}
+    pub fn hide_all_process_windows() {}
 }
 
 pub use imp::{
-    focus_main_window, is_main_window_maximized, is_player_window_maximized,
-    reset_player_window_placement, set_player_window_fullscreen, sync_windows_dwm_chrome,
-    toggle_main_window_maximize, toggle_player_window_maximize,
+    focus_main_window, hide_all_process_windows, hide_window_before_close,
+    is_main_window_maximized, is_player_window_maximized, reset_player_window_placement,
+    set_player_window_fullscreen, sync_windows_dwm_chrome, toggle_main_window_maximize,
+    toggle_player_window_maximize,
 };

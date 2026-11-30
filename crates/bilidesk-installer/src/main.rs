@@ -170,6 +170,8 @@ impl eframe::App for InstallerApp {
             ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], Stroke::new(1.6_f32, x_col));
             ui.painter().line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)], Stroke::new(1.6_f32, x_col));
             if close_resp.clicked() {
+                #[cfg(windows)]
+                hide_active_window();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
 
@@ -290,8 +292,8 @@ impl eframe::App for InstallerApp {
                             let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                             ui.painter().circle_filled(badge_rect.center(), 26.0, Color32::from_rgba_unmultiplied(203, 184, 255, 34));
                             let c = badge_rect.center();
-                            ui.painter().line_segment([Pos2::new(c.x - 10.0, c.y + 1.0), Pos2::new(c.x - 2.0, c.y + 9.0)], Stroke::new(2.8, primary));
-                            ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y + 9.0), Pos2::new(c.x + 12.0, c.y - 8.0)], Stroke::new(2.8, primary));
+                            ui.painter().line_segment([Pos2::new(c.x - 10.0, c.y + 1.0), Pos2::new(c.x - 2.0, c.y + 9.0)], Stroke::new(2.8_f32, primary));
+                            ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y + 9.0), Pos2::new(c.x + 12.0, c.y - 8.0)], Stroke::new(2.8_f32, primary));
 
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("安装完成！").size(17.0).strong().color(text_main));
@@ -308,10 +310,14 @@ impl eframe::App for InstallerApp {
                                 if pill_button(ui, "立即启动", primary, on_primary, 140.0, 40.0).clicked() {
                                     let exe = self.install_dir.join("bilidesk-app.exe");
                                     let _ = Command::new(&exe).current_dir(&self.install_dir).spawn();
+                                    #[cfg(windows)]
+                                    hide_active_window();
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 ui.add_space(12.0);
                                 if pill_button(ui, "完成", surface_hi, text_main, 110.0, 40.0).clicked() {
+                                    #[cfg(windows)]
+                                    hide_active_window();
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                             });
@@ -565,10 +571,10 @@ fn m3_checkbox_row(
     if *checked {
         ui.painter().rect_filled(box_rect, CornerRadius::same(5), primary);
         let c = box_rect.center();
-        ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 0.5), Pos2::new(c.x - 1.0, c.y + 4.0)], Stroke::new(2.0, on_primary));
-        ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 4.0), Pos2::new(c.x + 5.0, c.y - 3.5)], Stroke::new(2.0, on_primary));
+        ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 0.5), Pos2::new(c.x - 1.0, c.y + 4.0)], Stroke::new(2.0_f32, on_primary));
+        ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 4.0), Pos2::new(c.x + 5.0, c.y - 3.5)], Stroke::new(2.0_f32, on_primary));
     } else {
-        ui.painter().rect_stroke(box_rect, CornerRadius::same(5), Stroke::new(1.6, Color32::from_rgb(138, 128, 160)), StrokeKind::Inside);
+        ui.painter().rect_stroke(box_rect, CornerRadius::same(5), Stroke::new(1.6_f32, Color32::from_rgb(138, 128, 160)), StrokeKind::Inside);
     }
     ui.painter().text(
         Pos2::new(rect.min.x + 30.0, rect.center().y),
@@ -658,6 +664,21 @@ fn apply_frameless_popup_style() {
     }
 }
 
+#[cfg(windows)]
+fn hide_active_window() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetActiveWindow() -> isize;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd != 0 {
+            ShowWindow(hwnd, 0); // SW_HIDE
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     if std::env::args().any(|a| a == "--uninstall") {
@@ -676,7 +697,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("安装 BiliDesk-M3")
-        .with_inner_size([480.0, 480.0])
+        .with_inner_size([480.0, 490.0])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true);
@@ -685,6 +706,7 @@ fn main() -> eframe::Result<()> {
     }
 
     let options = eframe::NativeOptions {
+        persist_window: false,
         viewport,
         centered: true,
         renderer: eframe::Renderer::Wgpu,
