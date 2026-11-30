@@ -137,13 +137,9 @@ impl eframe::App for BiliDeskApp {
         let mut reveal_live_ui = self.splash_done;
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
-            if self.splash_frames <= 2 {
-                if self.splash_frames == 1 && (screen_rect.width() < 840.0 || screen_rect.height() < 600.0) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(140.0, 80.0)));
-                }
+            if self.splash_frames <= 1 {
                 platform::sync_windows_dwm_chrome(tokens.is_dark);
-                pop_t = 0.72;
+                pop_t = 0.78;
                 fly_t = 0.0;
                 veil_alpha = 1.0;
             } else {
@@ -154,15 +150,14 @@ impl eframe::App for BiliDeskApp {
                     1.0,
                     SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
                 );
-                // Hold the centered splash card cleanly until fonts are ready & user clearly sees it (0.45s)
-                let start_fly = self.fonts_ready && self.splash_elapsed >= 0.45;
+                let start_fly = self.fonts_ready && self.splash_elapsed >= 0.36;
                 fly_t = spring(
                     ctx,
                     Id::new("m3-splash-fly"),
                     if start_fly { 1.0 } else { 0.0 },
                     SpringSpec::SPLASH_EXPAND,
                 );
-                let start_fade = start_fly && fly_t >= 0.25;
+                let start_fade = start_fly && fly_t >= 0.22;
                 reveal_live_ui = start_fly;
                 veil_alpha = spring(
                     ctx,
@@ -170,7 +165,7 @@ impl eframe::App for BiliDeskApp {
                     if start_fade { 0.0 } else { 1.0 },
                     SpringSpec {
                         damping: 1.0,
-                        stiffness: 300.0,
+                        stiffness: 320.0,
                     },
                 );
                 if start_fade && fly_t >= 0.992 && veil_alpha <= 0.01 {
@@ -203,7 +198,7 @@ impl eframe::App for BiliDeskApp {
             let va = veil_alpha.clamp(0.0, 1.0);
 
             if va > 0.005 {
-                // Clean surface backdrop (never black!)
+                // Single clean M3 surface veil (zero black backdrop, zero nested box!)
                 let bg = Color32::from_rgba_unmultiplied(
                     tokens.surface.r(),
                     tokens.surface.g(),
@@ -211,22 +206,6 @@ impl eframe::App for BiliDeskApp {
                     (va * 255.0).round() as u8,
                 );
                 layer.rect_filled(screen_rect, 0.0, bg);
-
-                // Expanding tonal card (scales from 0.56 * pop_t -> 1.0 full viewport)
-                let scale_w = (0.56 * pop_t + (1.0 - 0.56 * pop_t) * t).clamp(0.35, 1.02);
-                let scale_h = (0.58 * pop_t + (1.0 - 0.58 * pop_t) * t).clamp(0.35, 1.02);
-                let card_rect = Rect::from_center_size(
-                    screen_rect.center(),
-                    vec2(screen_rect.width() * scale_w, screen_rect.height() * scale_h),
-                );
-                let card_r = ((1.0 - t) * 28.0).clamp(0.0, 28.0).round() as u8;
-                let card_col = Color32::from_rgba_unmultiplied(
-                    tokens.surface_container_low.r(),
-                    tokens.surface_container_low.g(),
-                    tokens.surface_container_low.b(),
-                    (va * 245.0).round() as u8,
-                );
-                layer.rect_filled(card_rect, CornerRadius::same(card_r), card_col);
             }
 
             // Continuous hero-element interpolation: center (84x84 * pop_t) -> top-left rail slot (44x44)
@@ -293,11 +272,11 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let options = eframe::NativeOptions {
-        centered: true,
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("BiliDesk-Q")
             .with_decorations(false)
+            .with_position([160.0, 90.0])
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 620.0]),
         ..Default::default()
