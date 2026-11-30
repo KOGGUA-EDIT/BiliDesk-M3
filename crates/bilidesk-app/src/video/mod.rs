@@ -74,7 +74,7 @@ impl VideoTextureRenderer {
     }
 
     /// Ensure background libmpv render worker is running and return the latest uploaded texture
-    /// with zero main-thread blocking.
+    /// along with its exact pixel size `[w, h]` for strict aspect-ratio-preserving rendering.
     pub fn update_and_get(
         &mut self,
         ctx: &Context,
@@ -82,12 +82,15 @@ impl VideoTextureRenderer {
         target_w: usize,
         target_h: usize,
         is_fullscreen: bool,
-    ) -> Option<egui::TextureId> {
-        // Keep SW texture upload lean so UI animations/interactions stay silky-smooth during playback
-        let max_w = if is_fullscreen { 1600 } else { 960 };
-        let max_h = if is_fullscreen { 900 } else { 540 };
-        let w = (target_w.clamp(64, max_w) / 2) * 2;
-        let h = (target_h.clamp(64, max_h) / 2) * 2;
+    ) -> Option<(egui::TextureId, [usize; 2])> {
+        // Uniformly scale (target_w, target_h) within ceiling so aspect ratio NEVER distorts!
+        let max_w = if is_fullscreen { 1600.0_f32 } else { 960.0_f32 };
+        let max_h = if is_fullscreen { 900.0_f32 } else { 540.0_f32 };
+        let tw = target_w.max(64) as f32;
+        let th = target_h.max(64) as f32;
+        let scale = (max_w / tw).min(max_h / th).min(1.0);
+        let w = (((tw * scale).round() as usize).max(64) / 2) * 2;
+        let h = (((th * scale).round() as usize).max(64) / 2) * 2;
 
         if !self.worker_started {
             self.worker_started = true;
@@ -187,6 +190,6 @@ impl VideoTextureRenderer {
             }
         }
 
-        self.tex.as_ref().map(|t| t.id())
+        self.tex.as_ref().map(|t| (t.id(), self.tex_size))
     }
 }

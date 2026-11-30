@@ -205,6 +205,7 @@ pub fn render_player_viewport(
                 .frame(
                     egui::Frame::NONE
                         .fill(bar_fill)
+                        .corner_radius(CornerRadius { nw: win_r, ne: win_r, sw: 0, se: 0 })
                         .inner_margin(egui::Margin::symmetric(12, 5)),
                 )
                 .show(vp_ctx, |ui| {
@@ -360,6 +361,7 @@ pub fn render_player_viewport(
                             tokens.surface.b(),
                             (window_alpha * 255.0).round() as u8,
                         ))
+                        .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 0, se: win_r })
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(vp_ctx, |ui| {
@@ -375,16 +377,30 @@ pub fn render_player_viewport(
         }
 
         // Central Video Surface + Overlays + Control Bar
+        let bottom_right_r = if side_w > 6.0 && !state.player.fullscreen && !state.player.mini_window {
+            0
+        } else {
+            win_r
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgba_unmultiplied(
-                14,
-                14,
-                18,
-                (window_alpha * 255.0).round() as u8,
-            )))
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(
+                        14,
+                        14,
+                        18,
+                        (window_alpha * 255.0).round() as u8,
+                    ))
+                    .corner_radius(CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: win_r,
+                        se: bottom_right_r,
+                    }),
+            )
             .show(vp_ctx, |ui| {
                 ui.set_opacity(window_alpha);
-                render_video_stage(state, ui, tokens, &vr_ref, window_alpha);
+                render_video_stage(state, ui, tokens, &vr_ref, window_alpha, win_r, bottom_right_r);
             });
 
         // Modals (Coin / Fav / Download — anchored near their trigger buttons!)
@@ -412,6 +428,8 @@ fn render_video_stage(
     tokens: &Md3Tokens,
     video_renderer: &Arc<Mutex<VideoTextureRenderer>>,
     window_alpha: f32,
+    bottom_left_r: u8,
+    bottom_right_r: u8,
 ) {
     let total_rect = ui.available_rect_before_wrap();
     let ctrl_h = if state.player.mini_window { 42.0 } else { 76.0 };
@@ -525,7 +543,7 @@ fn render_video_stage(
     } else if let Some(mpv) = state.mpv.clone() {
         let target_w = video_rect.width().round().max(64.0) as usize;
         let target_h = video_rect.height().round().max(64.0) as usize;
-        let tex_id = video_renderer.lock().update_and_get(
+        let tex_info = video_renderer.lock().update_and_get(
             ui.ctx(),
             &mpv,
             target_w,
@@ -537,10 +555,23 @@ fn render_video_stage(
             0.0,
             Color32::from_rgba_unmultiplied(12, 12, 16, (window_alpha * 255.0).round() as u8),
         );
-        if let Some(tid) = tex_id {
+        if let Some((tid, [tw, th])) = tex_info {
+            // Strict aspect-ratio-preserving letterbox fit: if squeezed, shrink uniformly instead of stretching!
+            let draw_rect = if tw > 0 && th > 0 && video_rect.width() > 1.0 && video_rect.height() > 1.0 {
+                let tex_aspect = tw as f32 / th as f32;
+                let box_aspect = video_rect.width() / video_rect.height();
+                let (dw, dh) = if box_aspect > tex_aspect {
+                    (video_rect.height() * tex_aspect, video_rect.height())
+                } else {
+                    (video_rect.width(), video_rect.width() / tex_aspect)
+                };
+                Rect::from_center_size(video_rect.center(), vec2(dw, dh))
+            } else {
+                video_rect
+            };
             ui.painter().image(
                 tid,
-                video_rect,
+                draw_rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::from_rgba_unmultiplied(255, 255, 255, (window_alpha * 255.0).round() as u8),
             );
@@ -749,8 +780,16 @@ fn render_video_stage(
     if eff_ctrl_alpha > 0.01 {
         let base_a = if state.player.fullscreen { 215.0 } else { 255.0 };
         let bg_a = (eff_ctrl_alpha * base_a).round().clamp(0.0, 255.0) as u8;
-        ui.painter()
-            .rect_filled(ctrl_rect, 0.0, Color32::from_rgba_unmultiplied(18, 18, 24, bg_a));
+        ui.painter().rect_filled(
+            ctrl_rect,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: bottom_left_r,
+                se: bottom_right_r,
+            },
+            Color32::from_rgba_unmultiplied(18, 18, 24, bg_a),
+        );
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
             ui.set_opacity(eff_ctrl_alpha);
             if eff_ctrl_alpha < 0.2 {
@@ -1494,7 +1533,6 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         child.set_opacity(in_alpha);
     }
     render_vod_info_tab_body(state, &mut child, tokens, cur);
-    crate::ui::paint_top_scroll_fade(ui.painter(), content_rect, tokens.surface);
 }
 
 fn render_vod_info_tab_body(
@@ -1508,7 +1546,10 @@ fn render_vod_info_tab_body(
             ui.label("正在加载视频详情...");
             return;
         };
+        let scroll_bounds = ui.available_rect_before_wrap();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // Breathing margin so the video title sits cleanly below the 32px top scroll fade at rest
+            ui.add_space(24.0);
             ui.label(RichText::new(&detail.title).strong().size(15.0));
             ui.label(
                 RichText::new(format!(
@@ -2284,6 +2325,7 @@ fn render_vod_info_tab_body(
                 }
             }
         });
+        crate::ui::paint_top_scroll_fade(ui.painter(), scroll_bounds, tokens.surface);
     } else {
         // Comments Tab
         let oid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
@@ -2384,7 +2426,10 @@ fn render_vod_info_tab_body(
         }
 
         ui.add_space(6.0);
+        // Place top scroll fade strictly on the comment list area (BELOW sort tabs & input box!)
+        let comment_list_rect = ui.available_rect_before_wrap();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(22.0);
             let comments = state.player.comments.clone();
             let thread_col = Color32::from_rgba_unmultiplied(
                 tokens.on_surface_variant.r(),
@@ -2695,6 +2740,7 @@ fn render_vod_info_tab_body(
                 ui.add_space(6.0);
             }
         });
+        crate::ui::paint_top_scroll_fade(ui.painter(), comment_list_rect, tokens.surface);
     }
 }
 

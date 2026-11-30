@@ -94,6 +94,8 @@ pub fn render_main_window(
         }
     }
 
+    let win_r: u8 = if is_maximized { 0 } else { 14 };
+
     // Left Navigation Rail — matching original BiliDesk layout:
     // Top: Monet-recolored original cat logo (toggles 30-channel Partition panel)
     // Vertically centered: 首页 / 动态 / 我的 / 设置 with shared bouncy sliding pill
@@ -104,6 +106,7 @@ pub fn render_main_window(
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface_container_low)
+                .corner_radius(CornerRadius { nw: win_r, sw: win_r, ne: 0, se: 0 })
                 .inner_margin(egui::Margin::symmetric(10, 14)),
         )
         .show(ctx, |ui| {
@@ -180,6 +183,7 @@ pub fn render_main_window(
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface)
+                .corner_radius(CornerRadius { nw: 0, sw: 0, ne: win_r, se: 0 })
                 .inner_margin(egui::Margin::symmetric(18, 9)),
         )
         .show(ctx, |ui| {
@@ -365,6 +369,7 @@ pub fn render_main_window(
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface)
+                .corner_radius(CornerRadius { nw: 0, sw: 0, ne: 0, se: win_r })
                 .inner_margin(egui::Margin::symmetric(20, 6)),
         )
         .show(ctx, |ui| {
@@ -815,20 +820,20 @@ fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens,
     }
 }
 
-/// True GPU-interpolated smooth top-edge gradient feather (zero horizontal banding!).
+/// True GPU-interpolated smooth top-edge gradient feather (32px soft fog, zero banding!).
 pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
-    let fade_h = 16.0_f32.min(rect.height() * 0.16);
+    let fade_h = 32.0_f32.min(rect.height() * 0.22);
     if fade_h <= 2.0 {
         return;
     }
     let x0 = rect.left();
     let x1 = rect.right();
     let y0 = rect.top();
-    let ym = y0 + fade_h * 0.45;
+    let ym = y0 + fade_h * 0.42;
     let y1 = y0 + fade_h;
 
-    let c_top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 245);
-    let c_mid = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 88);
+    let c_top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 250);
+    let c_mid = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 105);
     let c_bot = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
 
     let mut mesh = egui::Mesh::default();

@@ -1768,13 +1768,29 @@ pub fn draw_m3_polygon_loader(
     elapsed: f32,
     color: Color32,
 ) {
-    let target_step = (elapsed / 0.65).floor();
+    // Track per-instance start time so newly mounted loaders NEVER race from step 0 -> app_uptime!
+    let t0 = ctx.data_mut(|d| {
+        let key = id.with("poly_t0");
+        if let Some(prev) = d.get_temp::<f32>(key) {
+            if elapsed < prev || (elapsed - prev) > 3600.0 {
+                d.insert_temp(key, elapsed);
+                elapsed
+            } else {
+                prev
+            }
+        } else {
+            d.insert_temp(key, elapsed);
+            elapsed
+        }
+    });
+    let rel = (elapsed - t0).max(0.0);
+    let target_step = (rel / 0.65).floor();
     let step = spring(ctx, id, target_step, SpringSpec { damping: 0.6, stiffness: 200.0 });
     let base_idx = step.floor();
     let local_t = (step - base_idx).clamp(-0.25, 1.25);
     let idx0 = (base_idx.rem_euclid(7.0) as usize) % 7;
     let idx1 = (idx0 + 1) % 7;
-    let rot = elapsed * 0.45 + step * (PI * 0.5);
+    let rot = rel * 0.45 + step * (PI * 0.5);
 
     let steps = 96usize;
     let mut mesh = Mesh::default();

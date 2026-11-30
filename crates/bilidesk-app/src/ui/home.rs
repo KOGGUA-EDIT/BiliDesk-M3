@@ -133,14 +133,27 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
     egui::ScrollArea::vertical()
         .id_salt(("home_scroll", tab as usize))
         .show(ui, |ui| {
-            // Breathing margin so the first row sits completely below the top scroll fade when at rest
-            ui.add_space(14.0);
+            // Breathing margin so the first row sits completely below the 32px top scroll fade when at rest
+            ui.add_space(24.0);
             match tab {
             HomeTab::Recommend => {
                 let items = state.recommend_items.clone();
                 render_video_grid(state, ui, tokens, &items, true);
                 ui.vertical_centered(|ui| {
-                    if m3_button(ui, tokens, "加载更多推荐", M3BtnVariant::Tonal).clicked() {
+                    if state.loading_more_recommend {
+                        let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), egui::Sense::hover());
+                        draw_m3_polygon_loader(
+                            ui.ctx(),
+                            ui.painter(),
+                            Id::new("home-rec-more-poly"),
+                            r.center(),
+                            13.0,
+                            ui.ctx().input(|i| i.time as f32),
+                            tokens.primary,
+                        );
+                        ui.ctx().request_repaint();
+                    } else if m3_button(ui, tokens, "加载更多推荐", M3BtnVariant::Tonal).clicked() {
+                        state.loading_more_recommend = true;
                         state.send(AppCmd::LoadRecommend { reset: false });
                     }
                 });
@@ -150,7 +163,20 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                 let items = state.popular_items.clone();
                 render_video_grid(state, ui, tokens, &items, true);
                 ui.vertical_centered(|ui| {
-                    if m3_button(ui, tokens, "加载更多热门", M3BtnVariant::Tonal).clicked() {
+                    if state.loading_more_popular {
+                        let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), egui::Sense::hover());
+                        draw_m3_polygon_loader(
+                            ui.ctx(),
+                            ui.painter(),
+                            Id::new("home-pop-more-poly"),
+                            r.center(),
+                            13.0,
+                            ui.ctx().input(|i| i.time as f32),
+                            tokens.primary,
+                        );
+                        ui.ctx().request_repaint();
+                    } else if m3_button(ui, tokens, "加载更多热门", M3BtnVariant::Tonal).clicked() {
+                        state.loading_more_popular = true;
                         state.send(AppCmd::LoadPopular { reset: false });
                     }
                 });

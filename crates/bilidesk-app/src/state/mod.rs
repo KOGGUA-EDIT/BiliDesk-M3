@@ -503,8 +503,10 @@ pub struct AppState {
     pub recommend_items: Vec<VideoItem>,
     pub recommend_fresh_idx: i32,
     pub recommend_app_idx: i64,
+    pub loading_more_recommend: bool,
     pub popular_items: Vec<VideoItem>,
     pub popular_page: i32,
+    pub loading_more_popular: bool,
     pub live_areas: Vec<LiveArea>,
     pub live_parent_area: i32,
     pub live_sub_area: i32,
@@ -562,6 +564,7 @@ pub struct AppState {
     pub history_search: String,
     pub history_edit_mode: bool,
     pub history_selected: HashSet<String>,
+    pub loading_more_history: bool,
 
     pub fav_folders: Vec<FavFolder>,
     pub fav_selected_id: i64,
@@ -718,8 +721,10 @@ impl AppState {
             recommend_items: Vec::new(),
             recommend_fresh_idx: 1,
             recommend_app_idx: 0,
+            loading_more_recommend: false,
             popular_items: Vec::new(),
             popular_page: 1,
+            loading_more_popular: false,
             live_areas: Vec::new(),
             live_parent_area: 0,
             live_sub_area: 0,
@@ -767,6 +772,7 @@ impl AppState {
             history_search: String::new(),
             history_edit_mode: false,
             history_selected: HashSet::new(),
+            loading_more_history: false,
             fav_folders: Vec::new(),
             fav_selected_id: 0,
             fav_videos: Vec::new(),
@@ -923,6 +929,7 @@ impl AppState {
                     }
                 },
                 AppEvt::RecommendLoaded { items, reset, app_idx } => {
+                    self.loading_more_recommend = false;
                     if reset {
                         self.recommend_items = items;
                     } else {
@@ -934,6 +941,7 @@ impl AppState {
                     }
                 }
                 AppEvt::PopularLoaded { items, reset } => {
+                    self.loading_more_popular = false;
                     if reset {
                         self.popular_items = items;
                         self.popular_page = 2;
@@ -1027,6 +1035,7 @@ impl AppState {
                 }
                 AppEvt::BangumiDetailLoaded(d) => self.bangumi_detail = Some(d),
                 AppEvt::HistoryVideoLoaded { items, reset } => {
+                    self.loading_more_history = false;
                     if reset {
                         self.history_videos = items;
                         self.history_page = 2;

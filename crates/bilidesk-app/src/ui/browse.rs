@@ -311,7 +311,7 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             .cloned()
                             .collect();
 
-                        ui.add_space(14.0);
+                        ui.add_space(24.0);
                         if state.settings.follow_card_wall {
                             let vids: Vec<_> = items
                                 .into_iter()

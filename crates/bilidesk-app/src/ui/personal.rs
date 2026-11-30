@@ -346,7 +346,20 @@ pub fn render_history_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                 .collect();
             render_video_grid(state, ui, tokens, &items, false);
             ui.vertical_centered(|ui| {
-                if ui.button("加载更多历史").clicked() {
+                if state.loading_more_history {
+                    let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("hist-more-poly"),
+                        r.center(),
+                        13.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                } else if m3_button(ui, tokens, "加载更多历史", M3BtnVariant::Tonal).clicked() {
+                    state.loading_more_history = true;
                     state.send(AppCmd::LoadHistoryVideo { reset: false });
                 }
             });

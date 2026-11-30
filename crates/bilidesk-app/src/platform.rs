@@ -274,8 +274,9 @@ mod imp {
         }
 
         // Keep DWM rendering ENABLED (never DWMNCRP_DISABLED which shows Win7 Classic borders!),
-        // apply Win11 rounded corners when windowed & square corners when maximized/fullscreen.
-        let corner_pref: u32 = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        // and ALWAYS use DWMWCP_DONOTROUND so Windows NEVER attaches a delayed DWM drop shadow,
+        // 1px hairline border, or top black-to-white gradient artifact — Vulkan paints crisp 14px corners directly!
+        let corner_pref: u32 = DWMWCP_DONOTROUND;
         let _ = unsafe {
             (api.dwm_set_attr)(
                 hwnd,
