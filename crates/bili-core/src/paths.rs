@@ -1,0 +1,68 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub default_download_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn resolve() -> Self {
+        let proj = ProjectDirs::from("com", "BiliDeskQ", "BiliDesk-Q");
+        let data_dir = proj
+            .as_ref()
+            .map(|p| p.data_local_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("./data"));
+        let cache_dir = proj
+            .as_ref()
+            .map(|p| p.cache_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("./cache"));
+        let default_download_dir = directories::UserDirs::new()
+            .and_then(|u| u.download_dir().map(|d| d.join("BiliDesk-Q")))
+            .unwrap_or_else(|| data_dir.join("downloads"));
+
+        let _ = fs::create_dir_all(&data_dir);
+        let _ = fs::create_dir_all(&cache_dir);
+        let _ = fs::create_dir_all(&default_download_dir);
+
+        Self {
+            data_dir,
+            cache_dir,
+            default_download_dir,
+        }
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn session_file(&self) -> PathBuf {
+        self.data_dir.join("session.json")
+    }
+
+    pub fn progress_file(&self) -> PathBuf {
+        self.data_dir.join("playback_progress.json")
+    }
+
+    pub fn short_video_cache_dir(&self) -> PathBuf {
+        let dir = self.cache_dir.join("vcache");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+}
+
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)
+}

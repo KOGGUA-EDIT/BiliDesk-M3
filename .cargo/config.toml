@@ -1,0 +1,7 @@
+[http]
+multiplexing = false
+check-revoke = false
+timeout = 30
+
+[net]
+retry = 3
