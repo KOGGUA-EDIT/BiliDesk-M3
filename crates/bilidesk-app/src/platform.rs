@@ -168,6 +168,7 @@ mod imp {
                 }
             }
 
+            // Keep DWM borderless & suppress Windows accent blue border (especially visible in fullscreen)
             let corner_pref: u32 = if zoomed || is_fullscreen {
                 DWMWCP_DONOTROUND
             } else {

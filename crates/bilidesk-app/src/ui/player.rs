@@ -6,7 +6,6 @@ use bili_core::{
     format_count, format_duration, is_near_end, step_fast_forward_rate, PlayerTarget,
     QUALITY_OPTIONS,
 };
-use eframe::glow::{self, HasContext};
 use egui::{
     Align2, Area, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
@@ -23,13 +22,13 @@ use crate::theme::{
     spring_reset, trigger_m3_ripple, STATE_HOVER,
 };
 use crate::ui::paint_circle_avatar;
-use crate::video::{windows_gl_get_proc_address, GlVideoRenderer};
+use crate::video::VideoTextureRenderer;
 
 pub fn render_player_viewport(
     state: &mut AppState,
     ctx: &egui::Context,
     tokens: &Md3Tokens,
-    gl_renderer: &Arc<Mutex<GlVideoRenderer>>,
+    video_renderer: &Arc<Mutex<VideoTextureRenderer>>,
 ) {
     if !state.player.window_open {
         return;
@@ -72,7 +71,7 @@ pub fn render_player_viewport(
     }
 
     let vp_id = ViewportId::from_hash_of("bilidesk_player_viewport");
-    let gl_ref = gl_renderer.clone();
+    let vr_ref = video_renderer.clone();
 
     ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
         // Apply theme & immediately fill dark backdrop on frame 1 to eliminate white flash!
@@ -300,7 +299,7 @@ pub fn render_player_viewport(
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(vp_ctx, |ui| {
-                render_video_stage(state, ui, tokens, &gl_ref);
+                render_video_stage(state, ui, tokens, &vr_ref);
             });
 
         // Modals (Coin / Fav / Download)
@@ -319,7 +318,7 @@ fn render_video_stage(
     state: &mut AppState,
     ui: &mut egui::Ui,
     tokens: &Md3Tokens,
-    gl_renderer: &Arc<Mutex<GlVideoRenderer>>,
+    video_renderer: &Arc<Mutex<VideoTextureRenderer>>,
 ) {
     let total_rect = ui.available_rect_before_wrap();
     let ctrl_h = if state.player.mini_window { 42.0 } else { 76.0 };
@@ -387,7 +386,7 @@ fn render_video_stage(
         }
     }
 
-    // Render libmpv OpenGL video frame (unless Listen-only mode)
+    // Render libmpv RGBA video frame directly onto Vulkan/egui texture (unless Listen-only mode)
     if state.player.listen_mode {
         ui.painter().rect_filled(video_rect, 0.0, Color32::from_rgb(18, 18, 24));
         let st = state.mpv.as_ref().map(|m| m.state()).unwrap_or_default();
@@ -399,49 +398,21 @@ fn render_video_stage(
             tokens.primary,
         );
     } else if let Some(mpv) = state.mpv.clone() {
-        let gl_r = gl_renderer.clone();
-        let vp_ctx = ui.ctx().clone();
-        let cb = egui::PaintCallback {
-            rect: video_rect,
-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
-                let gl = painter.gl();
-                if !mpv.is_opengl_initialized() {
-                    let c = vp_ctx.clone();
-                    let _ = mpv.init_opengl(windows_gl_get_proc_address, move || {
-                        c.request_repaint();
-                    });
-                }
-                let vp = info.viewport_in_pixels();
-                let w = vp.width_px.max(16);
-                let h = vp.height_px.max(16);
-                let mut guard = gl_r.lock();
-                unsafe {
-                    guard.ensure_fbo(gl, w, h);
-                    if let Some(fbo) = guard.fbo {
-                        let fbo_id = fbo.0.get() as i32;
-                        // flip_y = true so OpenGL bottom-left FBO renders right-side-up!
-                        let _ = mpv.render_to_fbo(fbo_id, w, h, true);
-                        // Blit our FBO cleanly into the exact video rectangle on screen
-                        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
-                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                        gl.blit_framebuffer(
-                            0,
-                            0,
-                            w,
-                            h,
-                            vp.left_px,
-                            vp.from_bottom_px,
-                            vp.left_px + vp.width_px,
-                            vp.from_bottom_px + vp.height_px,
-                            glow::COLOR_BUFFER_BIT,
-                            glow::LINEAR,
-                        );
-                        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                    }
-                }
-            })),
-        };
-        ui.painter().add(cb);
+        let ppp = ui.ctx().pixels_per_point();
+        let target_w = (video_rect.width() * ppp).round().max(64.0) as usize;
+        let target_h = (video_rect.height() * ppp).round().max(64.0) as usize;
+        let tex_id = video_renderer
+            .lock()
+            .update_and_get(ui.ctx(), &mpv, target_w, target_h);
+        ui.painter().rect_filled(video_rect, 0.0, Color32::BLACK);
+        if let Some(tid) = tex_id {
+            ui.painter().image(
+                tid,
+                video_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
     } else {
         ui.painter().rect_filled(video_rect, 0.0, Color32::BLACK);
         ui.painter().text(

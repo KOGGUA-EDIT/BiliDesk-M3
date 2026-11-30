@@ -9,7 +9,7 @@ mod video;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, CornerRadius, Id, LayerId, Order, Rect, pos2, vec2};
+use egui::{Color32, CornerRadius, Id, LayerId, Order, Painter, Rect, pos2, vec2};
 use parking_lot::Mutex;
 
 use crate::state::AppState;
@@ -17,15 +17,14 @@ use crate::theme::{
     Md3Tokens, SpringSpec, build_cjk_fonts, build_monet_logo_texture, draw_m3_polygon_loader,
     handle_frameless_resize, spring, spring_reset,
 };
-use crate::video::GlVideoRenderer;
+use crate::video::VideoTextureRenderer;
 
 struct BiliDeskApp {
     state: AppState,
-    gl_renderer: Arc<Mutex<GlVideoRenderer>>,
+    video_renderer: Arc<Mutex<VideoTextureRenderer>>,
     async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>>,
     fonts_ready: bool,
     last_dwm_sync: Instant,
-    cached_surface_rgba: [f32; 4],
     splash_frames: u32,
     splash_elapsed: f32,
     splash_done: bool,
@@ -63,20 +62,13 @@ impl BiliDeskApp {
         tokens.apply(&cc.egui_ctx);
         state.monet_logo_tex = build_monet_logo_texture(&cc.egui_ctx, tokens.primary);
         state.monet_logo_color = tokens.primary;
-        platform::sync_windows_dwm_chrome(tokens.is_dark);
-
-        let cached_surface_rgba = tokens.surface.to_normalized_gamma_f32();
-        spring_reset(&cc.egui_ctx, Id::new("m3-splash-pop"), 0.78, 0.0);
-        spring_reset(&cc.egui_ctx, Id::new("m3-splash-fly"), 0.0, 0.0);
-        spring_reset(&cc.egui_ctx, Id::new("m3-splash-fade"), 1.0, 0.0);
 
         Self {
             state,
-            gl_renderer: Arc::new(Mutex::new(GlVideoRenderer::default())),
+            video_renderer: Arc::new(Mutex::new(VideoTextureRenderer::default())),
             async_fonts,
             fonts_ready: false,
             last_dwm_sync: Instant::now(),
-            cached_surface_rgba,
             splash_frames: 0,
             splash_elapsed: 0.0,
             splash_done: false,
@@ -84,10 +76,27 @@ impl BiliDeskApp {
     }
 }
 
+/// Soft layered Material Design 3 drop shadow around a rounded transparent Vulkan window/card.
+fn paint_m3_window_shadow(painter: &Painter, rect: Rect, radius: u8, is_dark: bool, alpha: f32) {
+    let base_a = if is_dark { 38.0 } else { 22.0 } * alpha.clamp(0.0, 1.0);
+    for (i, expand) in [12.0_f32, 8.0, 4.5, 2.0].iter().enumerate() {
+        let a = (base_a * (0.28 + i as f32 * 0.22)).round().clamp(0.0, 255.0) as u8;
+        if a > 0 {
+            let r = rect.expand(*expand).translate(vec2(0.0, *expand * 0.25));
+            painter.rect_filled(
+                r,
+                CornerRadius::same(radius.saturating_add((*expand * 0.5) as u8)),
+                Color32::from_rgba_unmultiplied(0, 0, 0, a),
+            );
+        }
+    }
+}
+
 impl eframe::App for BiliDeskApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // Exact MD3 surface color from frame 0 -> zero black/gray/white flash on OpenGL!
-        self.cached_surface_rgba
+        // Pure transparent Vulkan swapchain: allows 216x216 squircle splash card & rounded shell
+        // to composite natively over Windows desktop with ZERO black/gray frame!
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -103,7 +112,6 @@ impl eframe::App for BiliDeskApp {
         let system_dark = ctx.style().visuals.dark_mode;
         let tokens = Md3Tokens::from_settings(&self.state.settings, system_dark);
         tokens.apply(ctx);
-        self.cached_surface_rgba = tokens.surface.to_normalized_gamma_f32();
 
         if self.last_dwm_sync.elapsed() >= Duration::from_millis(200) {
             self.last_dwm_sync = Instant::now();
@@ -117,105 +125,155 @@ impl eframe::App for BiliDeskApp {
 
         let screen_rect = ctx.screen_rect();
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let win_rect = screen_rect;
+        let win_radius: u8 = if is_maximized { 0 } else { 14 };
         let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.033);
 
-        // --- Clean Opaque OpenGL Launch Animation (ZERO gray/black box, ZERO position jump!) ---
-        let mut pop_t = 1.0_f32;
-        let mut fly_t = 1.0_f32;
-        let mut veil_alpha = 0.0_f32;
-        let mut reveal_ui = self.splash_done;
+        // --- Exact Vismos Vulkan Container-Transform Launch (~1.05s total) ---
+        // Frames 1~3: Completely invisible transparent window while Vulkan swapchain & fonts settle.
+        // Phase 1 (0.00s -> 0.45s): 216x216 M3 squircle pops in over desktop with Monet logo + AA polygon.
+        // Phase 2 (0.45s -> ~0.78s): 216x216 card expands elastically to full `win_rect` (radius 44 -> 16).
+        // Phase 3 (~0.75s -> ~1.05s): Live UI mounts strictly once expanded, veil fades out, logo docks top-left!
+        let mut splash_expand_t = 1.0_f32;
+        let mut splash_veil_alpha = 0.0_f32;
+        let mut splash_enter_alpha = 1.0_f32;
+        let mut splash_pop_t = 1.0_f32;
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
-            if self.splash_frames <= 1 {
-                // Force winit frameless window to apply exact 1280x800 size on frame 1
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(160.0, 90.0)));
-                platform::sync_windows_dwm_chrome(tokens.is_dark);
-                pop_t = 0.78;
-                fly_t = 0.0;
-                veil_alpha = 1.0;
+            if self.splash_frames <= 3 {
+                spring_reset(ctx, Id::new("m3-splash-pop"), 0.0, 2.4);
+                spring_reset(ctx, Id::new("m3-splash-enter"), 0.0, 0.0);
+                spring_reset(ctx, Id::new("m3-splash-expand"), 0.0, 0.0);
+                spring_reset(ctx, Id::new("m3-splash-fade"), 1.0, 0.0);
+                splash_enter_alpha = 0.0;
+                splash_pop_t = 0.0;
+                splash_expand_t = 0.0;
+                splash_veil_alpha = 1.0;
             } else {
                 self.splash_elapsed += dt;
-                pop_t = spring(
+                let start_expand = self.splash_elapsed >= 0.45 && self.fonts_ready;
+                splash_pop_t = spring(
                     ctx,
                     Id::new("m3-splash-pop"),
                     1.0,
-                    SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+                    SpringSpec::EXPRESSIVE_FAST_SPATIAL,
                 );
-                let start_fly = self.fonts_ready && self.splash_elapsed >= 0.38;
-                fly_t = spring(
+                splash_enter_alpha = spring(
                     ctx,
-                    Id::new("m3-splash-fly"),
-                    if start_fly { 1.0 } else { 0.0 },
-                    SpringSpec::SPLASH_EXPAND,
+                    Id::new("m3-splash-enter"),
+                    1.0,
+                    SpringSpec {
+                        damping: 1.0,
+                        stiffness: 520.0,
+                    },
+                )
+                .clamp(0.0, 1.0);
+                splash_expand_t = spring(
+                    ctx,
+                    Id::new("m3-splash-expand"),
+                    if start_expand { 1.0 } else { 0.0 },
+                    SpringSpec {
+                        damping: 0.94,
+                        stiffness: 360.0,
+                    },
                 );
-                let start_fade = start_fly && fly_t >= 0.20;
-                reveal_ui = start_fly;
-                veil_alpha = spring(
+                let start_fade = start_expand && splash_expand_t >= 0.96;
+                splash_veil_alpha = spring(
                     ctx,
                     Id::new("m3-splash-fade"),
                     if start_fade { 0.0 } else { 1.0 },
                     SpringSpec {
                         damping: 1.0,
-                        stiffness: 320.0,
+                        stiffness: 340.0,
                     },
                 );
-                if start_fade && fly_t >= 0.992 && veil_alpha <= 0.008 {
+                if start_fade && splash_expand_t >= 0.995 && splash_veil_alpha <= 0.008 {
                     self.splash_done = true;
-                    reveal_ui = true;
                 }
             }
             ctx.request_repaint();
         }
 
+        let (active_rect, active_radius, expand_frac) = if self.splash_done {
+            (win_rect, win_radius, 1.0_f32)
+        } else {
+            let pop = 0.84 + 0.16 * splash_pop_t.clamp(0.0, 1.15);
+            let card_side = 216.0 * pop;
+            let ex = splash_expand_t.clamp(0.0, 1.0);
+            let cur_w = card_side + (win_rect.width() - card_side) * ex;
+            let cur_h = card_side + (win_rect.height() - card_side) * ex;
+            let r = (44.0 + (f32::from(win_radius) - 44.0) * ex)
+                .clamp(0.0, 52.0)
+                .round() as u8;
+            (
+                Rect::from_center_size(win_rect.center(), vec2(cur_w, cur_h)),
+                r,
+                ex,
+            )
+        };
+
+        let reveal_ui = self.splash_done || expand_frac >= 0.95;
+
         if self.splash_done {
-            handle_frameless_resize(ctx, screen_rect, is_maximized);
+            handle_frameless_resize(ctx, win_rect, is_maximized);
         }
 
         if !reveal_ui {
+            // Keep outside of the 216x216 expanding splash card 100% transparent over desktop!
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(tokens.surface))
+                .frame(egui::Frame::NONE)
                 .show(ctx, |_ui| {});
         } else {
             let hide_rail_logo = !self.splash_done;
             ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
         }
 
-        // Seamless Hero Logo Flight + Surface Veil Fade (zero nested boxes!)
-        if !self.splash_done {
-            let layer = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("m3-launch-splash")));
-            let va = veil_alpha.clamp(0.0, 1.0);
-            if va > 0.005 {
-                let bg = Color32::from_rgba_unmultiplied(
-                    tokens.surface.r(),
-                    tokens.surface.g(),
-                    tokens.surface.b(),
-                    (va * 255.0).round() as u8,
+        // Vismos Launch Splash Overlay on the EXACT `active_rect` & `active_radius`
+        let effective_veil = (splash_enter_alpha * splash_veil_alpha).clamp(0.0, 1.0);
+        if !self.splash_done && effective_veil > 0.004 {
+            let layer = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("m3-launch-splash")));
+            let veil_a = (effective_veil * 255.0).round() as u8;
+
+            if !reveal_ui {
+                paint_m3_window_shadow(
+                    &layer,
+                    active_rect,
+                    active_radius,
+                    tokens.is_dark,
+                    effective_veil,
                 );
-                layer.rect_filled(screen_rect, 0.0, bg);
             }
 
-            let t = fly_t.clamp(0.0, 1.0);
-            let start_center = pos2(screen_rect.center().x, screen_rect.center().y - 16.0);
+            let bg_col = Color32::from_rgba_unmultiplied(
+                tokens.surface_container.r(),
+                tokens.surface_container.g(),
+                tokens.surface_container.b(),
+                veil_a,
+            );
+            layer.rect_filled(active_rect, CornerRadius::same(active_radius), bg_col);
+
+            // Continuous hero-element flight: centered in squircle (80x80) -> top-left rail slot (44x44)
+            let fly_t = expand_frac.clamp(0.0, 1.0);
+            let start_center = pos2(active_rect.center().x, active_rect.center().y - 16.0);
             let end_center = pos2(screen_rect.left() + 38.0, screen_rect.top() + 36.0);
             let cur_center = pos2(
-                start_center.x + (end_center.x - start_center.x) * t,
-                start_center.y + (end_center.y - start_center.y) * t,
+                start_center.x + (end_center.x - start_center.x) * fly_t,
+                start_center.y + (end_center.y - start_center.y) * fly_t,
             );
-            let start_sz = 84.0 * pop_t.clamp(0.75, 1.06);
-            let cur_size = start_sz + (44.0 - start_sz) * t;
+            let cur_size = 80.0 + (44.0 - 80.0) * fly_t;
 
             if let Some(ref tex) = self.state.monet_logo_tex {
+                let logo_a = (splash_enter_alpha * 255.0).round() as u8;
                 let logo_r = Rect::from_center_size(cur_center, vec2(cur_size, cur_size));
                 layer.image(
                     tex.id(),
                     logo_r,
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, logo_a),
                 );
             }
 
-            let loader_alpha = (1.0 - t * 2.4).clamp(0.0, 1.0) * va;
+            let loader_alpha = (1.0 - fly_t * 2.4).clamp(0.0, 1.0) * effective_veil;
             if loader_alpha > 0.02 {
                 let poly_col = Color32::from_rgba_unmultiplied(
                     tokens.primary.r(),
@@ -227,7 +285,7 @@ impl eframe::App for BiliDeskApp {
                     ctx,
                     &layer,
                     Id::new("splash-poly"),
-                    pos2(start_center.x, start_center.y + 66.0),
+                    pos2(start_center.x, start_center.y + 62.0),
                     14.0,
                     self.splash_elapsed,
                     poly_col,
@@ -236,10 +294,10 @@ impl eframe::App for BiliDeskApp {
         }
 
         // Independent player viewport
-        ui::player::render_player_viewport(&mut self.state, ctx, &tokens, &self.gl_renderer);
+        ui::player::render_player_viewport(&mut self.state, ctx, &tokens, &self.video_renderer);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.state.save_settings();
         self.state.progress_store.save(&self.state.paths);
         if let Some(mpv) = &self.state.mpv {
@@ -257,11 +315,20 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    // Bind directly to Vulkan on Windows (matching vismos) for native transparent frameless windows!
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    #[cfg(windows)]
+    if let egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::VULKAN;
+    }
+
     let options = eframe::NativeOptions {
-        persist_window: false,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
             .with_title("BiliDesk-Q")
             .with_decorations(false)
+            .with_transparent(true)
             .with_position([160.0, 90.0])
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 620.0]),

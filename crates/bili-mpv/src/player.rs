@@ -11,7 +11,9 @@ use crate::ffi::{
     mpv_render_context, mpv_render_param, to_cstring, MpvError, MpvEventId, MpvFormat, MpvLib,
     Result, MPV_END_FILE_REASON_EOF, MPV_RENDER_PARAM_API_TYPE,
     MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
-    MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
+    MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_PARAM_SW_FORMAT,
+    MPV_RENDER_PARAM_SW_POINTER, MPV_RENDER_PARAM_SW_SIZE, MPV_RENDER_PARAM_SW_STRIDE,
+    MPV_RENDER_UPDATE_FRAME,
 };
 
 #[derive(Debug, Clone)]
@@ -278,6 +280,123 @@ impl MpvPlayer {
 
     pub fn is_opengl_initialized(&self) -> bool {
         self.render.lock().is_some()
+    }
+
+    pub fn is_render_initialized(&self) -> bool {
+        self.render.lock().is_some()
+    }
+
+    /// Initialize libmpv `MPV_RENDER_API_TYPE_SW` software/RGBA renderer (ideal for wgpu/Vulkan UI!).
+    pub fn init_software<U>(&self, on_update: U) -> Result<()>
+    where
+        U: Fn() + Send + Sync + 'static,
+    {
+        let mut guard = self.render.lock();
+        if guard.is_some() {
+            return Ok(());
+        }
+
+        let api_type = CString::new("sw").unwrap();
+        let mut params = [
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_API_TYPE,
+                data: api_type.as_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_INVALID,
+                data: ptr::null_mut(),
+            },
+        ];
+
+        let mut ctx: *mut mpv_render_context = ptr::null_mut();
+        let rc = unsafe {
+            (self.lib.mpv_render_context_create)(&mut ctx, self.handle, params.as_mut_ptr())
+        };
+        self.lib.check(rc)?;
+
+        let dirty = self.frame_dirty.clone();
+        let cb: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+            dirty.store(true, Ordering::Release);
+            on_update();
+        });
+        let cb_ptr = Box::into_raw(Box::new(cb));
+
+        unsafe {
+            (self.lib.mpv_render_context_set_update_callback)(
+                ctx,
+                Some(render_update_trampoline),
+                cb_ptr as *mut c_void,
+            );
+        }
+
+        *guard = Some(GlRenderState {
+            ctx,
+            _callback_box: cb_ptr,
+        });
+        Ok(())
+    }
+
+    /// Render the current video frame into an RGBA8 buffer (`width * height * 4` bytes).
+    /// Returns `Ok(true)` if a fresh frame was drawn.
+    pub fn render_to_rgba(&self, width: usize, height: usize, buf: &mut Vec<u8>) -> Result<bool> {
+        let guard = self.render.lock();
+        let Some(render) = guard.as_ref() else {
+            return Ok(false);
+        };
+
+        let flags = unsafe { (self.lib.mpv_render_context_update)(render.ctx) };
+        let should_draw = (flags & MPV_RENDER_UPDATE_FRAME) != 0
+            || self.frame_dirty.swap(false, Ordering::AcqRel);
+        if !should_draw && buf.len() == width * height * 4 {
+            return Ok(false);
+        }
+
+        let w = width.max(2);
+        let h = height.max(2);
+        let stride: usize = w * 4;
+        let needed = stride * h;
+        if buf.len() != needed {
+            buf.resize(needed, 0);
+        }
+
+        let mut sw_size: [c_int; 2] = [w as c_int, h as c_int];
+        let sw_format = CString::new("rgba").unwrap();
+        let mut sw_stride: usize = stride;
+        let mut block: c_int = 0;
+
+        let mut params = [
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_SIZE,
+                data: sw_size.as_mut_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_FORMAT,
+                data: sw_format.as_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_STRIDE,
+                data: &mut sw_stride as *mut usize as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_POINTER,
+                data: buf.as_mut_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: &mut block as *mut c_int as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_INVALID,
+                data: ptr::null_mut(),
+            },
+        ];
+
+        let rc = unsafe { (self.lib.mpv_render_context_render)(render.ctx, params.as_mut_ptr()) };
+        self.lib.check(rc)?;
+        unsafe {
+            (self.lib.mpv_render_context_report_swap)(render.ctx);
+        }
+        Ok(true)
     }
 
     pub fn has_new_frame(&self) -> bool {
