@@ -8,12 +8,32 @@ use std::time::{Duration, Instant};
 
 use bili_api::{BangumiItem, LiveRoomItem, VideoItem, PARTITIONS};
 use bili_core::{format_bytes, format_count, format_duration, should_filter_video};
-use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
+use egui::{
+    Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Sense, Vec2,
+    ViewportCommand, pos2, vec2,
+};
 
-use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey, SearchTab};
-use crate::theme::Md3Tokens;
+use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
+use crate::theme::{
+    M3BtnVariant, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction, draw_window_controls,
+    font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail, spring, STATE_HOVER,
+    TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
+};
 
-pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RailDest {
+    Home,
+    Dynamic,
+    Mine,
+    Settings,
+}
+
+pub fn render_main_window(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    tokens: &Md3Tokens,
+    is_maximized: bool,
+) {
     // Poll QR login every 2 seconds when login modal is open
     if state.show_login_modal {
         if let Some(ref qr) = state.qr_session {
@@ -25,7 +45,6 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
         }
     }
 
-    // Handle global main-window keyboard shortcuts (F5 refresh, Escape back)
     if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
         refresh_current_page(state);
     }
@@ -34,214 +53,230 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
             state.show_partition_overlay = false;
         } else if state.show_filter_popup {
             state.show_filter_popup = false;
+        } else if state.search_expanded {
+            state.search_expanded = false;
         } else if !state.embedded_stack.is_empty() {
             state.embedded_stack.pop();
         }
     }
 
-    // Left MD3 Navigation Rail
-    egui::SidePanel::left("md3_nav_rail")
+    // Left Navigation Rail — matching original BiliDesk layout:
+    // Top: Monet-recolored original cat logo (toggles 30-channel Partition panel)
+    // Vertically centered: 首页 / 动态 / 我的 / 设置 with shared bouncy sliding pill
+    egui::SidePanel::left("bili_nav_rail")
         .resizable(false)
-        .exact_width(82.0)
+        .show_separator_line(false)
+        .exact_width(76.0)
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface_container_low)
-                .inner_margin(egui::Margin::symmetric(8, 12)),
+                .inner_margin(egui::Margin::symmetric(10, 14)),
         )
         .show(ctx, |ui| {
+            let total_h = ui.available_height();
             ui.vertical_centered(|ui| {
-                // Brand button -> toggles 30-channel Partition overlay
-                let brand_btn = ui.add_sized(
-                    [60.0, 44.0],
-                    egui::Button::new(RichText::new("BiliQ").strong().size(16.0).color(tokens.on_primary))
-                        .fill(tokens.primary)
-                        .corner_radius(CornerRadius::same(14)),
-                );
-                if brand_btn.on_hover_text("点击展开/收起全部分区导航").clicked() {
+                // Top-left original BiliDesk rounded cat logo (Monet-recolored!)
+                let (logo_rect, logo_resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+                if let Some(ref tex) = state.monet_logo_tex {
+                    ui.painter().image(
+                        tex.id(),
+                        logo_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    ui.painter().rect_filled(logo_rect, CornerRadius::same(12), tokens.primary);
+                }
+                if logo_resp.on_hover_text("点击展开/收起全部分区导航").clicked() {
                     state.show_partition_overlay = !state.show_partition_overlay;
                 }
 
-                ui.add_space(16.0);
+                // Push the 4 core nav items down to match original BiliDesk centered-left rhythm
+                let spacer = ((total_h - 44.0 - 240.0) * 0.42).max(28.0);
+                ui.add_space(spacer);
 
-                nav_rail_item(ui, tokens, "首页", state.page == PageKey::Home && state.embedded_stack.is_empty(), || {
-                    state.embedded_stack.clear();
-                    state.page = PageKey::Home;
-                });
-                nav_rail_item(ui, tokens, "动态", state.page == PageKey::Dynamic && state.embedded_stack.is_empty(), || {
-                    state.embedded_stack.clear();
-                    state.page = PageKey::Dynamic;
-                    if state.dynamic_items.is_empty() {
-                        state.send(AppCmd::LoadDynamicPortal);
-                        state.send(AppCmd::LoadDynamic { host_mid: None, reset: true });
-                    }
-                });
-                nav_rail_item(ui, tokens, "搜索", state.page == PageKey::Search && state.embedded_stack.is_empty(), || {
-                    state.embedded_stack.clear();
-                    state.page = PageKey::Search;
-                });
-                nav_rail_item(ui, tokens, "我的", state.page == PageKey::Mine && state.embedded_stack.is_empty(), || {
-                    state.embedded_stack.clear();
-                    state.page = PageKey::Mine;
-                    if state.fav_folders.is_empty() && state.nav_user.is_login {
-                        state.send(AppCmd::LoadFavFolders);
-                    }
-                });
-
-                let unread_total = state.unread.reply + state.unread.at + state.unread.like + state.unread.im_follow;
-                let msg_label = if unread_total > 0 {
-                    format!("消息({})", unread_total.min(99))
-                } else {
-                    "消息".to_string()
+                let mut rail_cur = match state.page {
+                    PageKey::Dynamic => RailDest::Dynamic,
+                    PageKey::Mine
+                    | PageKey::History
+                    | PageKey::Favorites
+                    | PageKey::WatchLater
+                    | PageKey::Cache
+                    | PageKey::Subscription => RailDest::Mine,
+                    PageKey::Settings => RailDest::Settings,
+                    _ => RailDest::Home,
                 };
-                nav_rail_item(ui, tokens, &msg_label, state.page == PageKey::Messages && state.embedded_stack.is_empty(), || {
+                let rail_items = [
+                    (RailDest::Home, RailIcon::Home, "首页"),
+                    (RailDest::Dynamic, RailIcon::Dynamic, "动态"),
+                    (RailDest::Mine, RailIcon::Mine, "我的"),
+                    (RailDest::Settings, RailIcon::Settings, "设置"),
+                ];
+                if m3_nav_rail(ui, tokens, &rail_items, &mut rail_cur) {
                     state.embedded_stack.clear();
-                    state.page = PageKey::Messages;
-                    state.send(AppCmd::LoadImSessions);
-                    state.send(AppCmd::LoadMsgFeed("reply".into()));
-                });
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    nav_rail_item(ui, tokens, "设置", state.page == PageKey::Settings && state.embedded_stack.is_empty(), || {
-                        state.embedded_stack.clear();
-                        state.page = PageKey::Settings;
-                    });
-
-                    // Player FAB when a video/live is active
-                    if state.player.kind != crate::state::PlayerKind::None {
-                        ui.add_space(6.0);
-                        if ui
-                            .add_sized(
-                                [60.0, 34.0],
-                                egui::Button::new(RichText::new("▶ 播放").size(12.0))
-                                    .fill(tokens.primary_container),
-                            )
-                            .clicked()
-                        {
-                            state.player.window_open = true;
+                    match rail_cur {
+                        RailDest::Home => state.page = PageKey::Home,
+                        RailDest::Dynamic => {
+                            state.page = PageKey::Dynamic;
+                            if state.dynamic_items.is_empty() {
+                                state.send(AppCmd::LoadDynamicPortal);
+                                state.send(AppCmd::LoadDynamic {
+                                    host_mid: None,
+                                    reset: true,
+                                });
+                            }
                         }
+                        RailDest::Mine => {
+                            state.page = PageKey::Mine;
+                            if state.fav_folders.is_empty() && state.nav_user.is_login {
+                                state.send(AppCmd::LoadFavFolders);
+                            }
+                        }
+                        RailDest::Settings => state.page = PageKey::Settings,
                     }
-
-                    // Theme quick toggle
-                    ui.add_space(6.0);
-                    let theme_label = if tokens.is_dark { "☀ 浅色" } else { "🌙 深色" };
-                    if ui
-                        .add_sized([60.0, 30.0], egui::Button::new(RichText::new(theme_label).size(11.0)))
-                        .clicked()
-                    {
-                        state.settings.theme_mode = if tokens.is_dark {
-                            bili_core::ThemeMode::Light
-                        } else {
-                            bili_core::ThemeMode::Dark
-                        };
-                        state.save_settings();
-                    }
-                });
+                }
             });
         });
 
-    // Top bar: Back button + Search bar + Login/Account pill + Refresh + Filter
-    egui::TopBottomPanel::top("md3_top_bar")
+    // Top Custom Frameless Title & Action Bar (NO borders!)
+    egui::TopBottomPanel::top("bili_top_bar")
+        .show_separator_line(false)
         .exact_height(56.0)
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface)
-                .inner_margin(egui::Margin::symmetric(16, 10)),
+                .inner_margin(egui::Margin::symmetric(18, 9)),
         )
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            let bar_rect = ui.max_rect();
+            // Background drag region for moving frameless window
+            let drag_rect = Rect::from_min_max(
+                bar_rect.min,
+                pos2(bar_rect.right() - 120.0, bar_rect.bottom()),
+            );
+            let drag_resp = ui.interact(drag_rect, Id::new("bili-top-drag"), Sense::click_and_drag());
+            if drag_resp.double_clicked() {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+            } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+
+            ui.horizontal_centered(|ui| {
+                // Back button when inside embedded detail or secondary page
                 if !state.embedded_stack.is_empty()
                     || matches!(
                         state.page,
                         PageKey::Region
+                            | PageKey::Search
                             | PageKey::History
                             | PageKey::Favorites
                             | PageKey::WatchLater
                             | PageKey::Cache
                             | PageKey::Subscription
+                            | PageKey::Messages
                     )
                 {
-                    if ui.button("← 返回").clicked() {
+                    if m3_button(ui, tokens, "← 返回", M3BtnVariant::Tonal).clicked() {
                         if !state.embedded_stack.is_empty() {
                             state.embedded_stack.pop();
                         } else {
                             state.page = PageKey::Home;
                         }
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
 
-                // Global search box
-                let resp = ui.add_sized(
-                    [340.0, 34.0],
-                    egui::TextEdit::singleline(&mut state.search_input)
-                        .hint_text("搜索视频、直播间、番剧、UP 主，或粘贴 BV 号 / 链接..."),
+                // Page title + greeting kaomoji (like original BiliDesk)
+                let page_title = current_page_title(state);
+                ui.label(
+                    RichText::new(page_title)
+                        .font(FontId::new(TYPE_HEADLINE_SMALL, font_medium()))
+                        .color(tokens.on_surface),
                 );
-                let submit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    || ui.button("🔍 搜索").clicked();
-                if submit && !state.search_input.trim().is_empty() {
-                    let kw = state.search_input.trim().to_string();
-                    match bili_core::parse_bili_link(&kw) {
-                        bili_core::ParsedBiliLink::VideoBvid(bvid) => state.open_video(bvid, 0),
-                        bili_core::ParsedBiliLink::LiveRoom(rid) => state.open_live(rid),
-                        bili_core::ParsedBiliLink::UserSpace(mid) => state.open_user_space(mid),
-                        bili_core::ParsedBiliLink::BangumiSeason(sid) => state.open_bangumi(sid),
-                        _ => {
-                            state.embedded_stack.clear();
-                            state.page = PageKey::Search;
-                            state.search_submitted = kw.clone();
-                            state.settings.push_search_history(&kw);
-                            state.save_settings();
-                            state.send(AppCmd::Search {
-                                keyword: kw,
-                                tab: state.search_tab,
-                                order: state.search_video_order,
-                                reset: true,
-                            });
-                        }
-                    }
+                if state.page == PageKey::Home && state.embedded_stack.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(greeting_kaomoji())
+                            .size(TYPE_BODY_SMALL)
+                            .color(tokens.on_surface_variant),
+                    );
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Custom frameless window buttons (Minimize / Maximize / Close)
+                    match draw_window_controls(ui, tokens, is_maximized) {
+                        WindowChromeAction::Minimize => {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                        WindowChromeAction::ToggleMaximize => {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                        }
+                        WindowChromeAction::Close => {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        WindowChromeAction::None => {}
+                    }
+
+                    ui.add_space(10.0);
+
+                    // Account / Login pill
                     if state.nav_user.is_login {
-                        if ui
-                            .button(format!("{} Lv.{}", state.nav_user.uname, state.nav_user.level))
-                            .clicked()
-                        {
+                        let lbl = format!("{} · Lv.{}", state.nav_user.uname, state.nav_user.level);
+                        if m3_button(ui, tokens, &lbl, M3BtnVariant::Tonal).clicked() {
                             let mid = state.nav_user.mid;
                             state.open_user_space(mid);
                         }
-                    } else if ui
-                        .add(
-                            egui::Button::new(RichText::new("扫码登录").color(tokens.on_primary))
-                                .fill(tokens.primary),
-                        )
-                        .clicked()
-                    {
+                    } else if m3_button(ui, tokens, "扫码登录", M3BtnVariant::Filled).clicked() {
                         state.show_login_modal = true;
                         state.send(AppCmd::StartQrLogin);
                     }
 
-                    if ui.button("🔄 刷新").clicked() {
-                        refresh_current_page(state);
-                    }
-                    if ui.button("🛡 屏蔽词").clicked() {
-                        state.show_filter_popup = !state.show_filter_popup;
+                    ui.add_space(6.0);
+
+                    // Collapsible border-expanding search bar (magnifying glass pinned on FAR RIGHT)
+                    if let Some(kw) = m3_expandable_search_bar(
+                        ui,
+                        tokens,
+                        Id::new("bili-global-search"),
+                        &mut state.search_input,
+                        &mut state.search_expanded,
+                    ) {
+                        match bili_core::parse_bili_link(&kw) {
+                            bili_core::ParsedBiliLink::VideoBvid(bvid) => state.open_video(bvid, 0),
+                            bili_core::ParsedBiliLink::LiveRoom(rid) => state.open_live(rid),
+                            bili_core::ParsedBiliLink::UserSpace(mid) => state.open_user_space(mid),
+                            bili_core::ParsedBiliLink::BangumiSeason(sid) => state.open_bangumi(sid),
+                            _ => {
+                                state.embedded_stack.clear();
+                                state.page = PageKey::Search;
+                                state.search_submitted = kw.clone();
+                                state.settings.push_search_history(&kw);
+                                state.save_settings();
+                                state.send(AppCmd::Search {
+                                    keyword: kw,
+                                    tab: state.search_tab,
+                                    order: state.search_video_order,
+                                    reset: true,
+                                });
+                            }
+                        }
                     }
                 });
             });
         });
 
-    // Download Progress Banner if active
+    // Download Progress Banner (borderless tonal bar)
     if let Some(ref prog) = state.active_download.clone() {
         egui::TopBottomPanel::bottom("download_banner")
-            .exact_height(38.0)
+            .show_separator_line(false)
+            .exact_height(40.0)
             .frame(
                 egui::Frame::NONE
                     .fill(tokens.surface_container_high)
-                    .inner_margin(egui::Margin::symmetric(16, 6)),
+                    .inner_margin(egui::Margin::symmetric(18, 6)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     let pct = if prog.total_bytes > 0 {
                         (prog.downloaded_bytes as f32 / prog.total_bytes as f32).clamp(0.0, 1.0)
                     } else if prog.done {
@@ -258,7 +293,7 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                             format_bytes(prog.total_bytes)
                         ));
                     }
-                    if prog.done && ui.button("关闭").clicked() {
+                    if prog.done && m3_button(ui, tokens, "关闭", M3BtnVariant::Text).clicked() {
                         state.active_download = None;
                     }
                 });
@@ -270,7 +305,7 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface)
-                .inner_margin(egui::Margin::symmetric(16, 8)),
+                .inner_margin(egui::Margin::symmetric(20, 6)),
         )
         .show(ctx, |ui| {
             if let Some(embedded) = state.embedded_stack.last().cloned() {
@@ -302,16 +337,39 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
             }
         });
 
-    // Partition 30-channel Overlay
+    // Bottom-right floating vertical toolbar cluster (matching original BiliDesk preview!)
+    render_floating_toolbar(state, ctx, tokens);
+
+    // Partition 30-channel Overlay (borderless tonal sheet)
     if state.show_partition_overlay {
-        egui::Window::new("全部分区导航 (30 个频道)")
+        egui::Window::new("全部分区导航")
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(96.0, 64.0))
+            .title_bar(false)
+            .anchor(egui::Align2::LEFT_TOP, vec2(86.0, 62.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(tokens.surface_container_high)
+                    .corner_radius(CornerRadius::same(20))
+                    .inner_margin(egui::Margin::same(16)),
+            )
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("全部分区")
+                            .font(FontId::new(16.0, font_medium()))
+                            .color(tokens.on_surface),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if m3_button(ui, tokens, "关闭", M3BtnVariant::Text).clicked() {
+                            state.show_partition_overlay = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
                 egui::Grid::new("partition_grid").spacing([8.0, 8.0]).show(ui, |ui| {
                     for (idx, ch) in PARTITIONS.iter().enumerate() {
-                        if ui.add_sized([110.0, 32.0], egui::Button::new(ch.name)).clicked() {
+                        if ui.add_sized([96.0, 34.0], egui::Button::new(ch.name)).clicked() {
                             state.show_partition_overlay = false;
                             state.embedded_stack.clear();
                             state.page = PageKey::Region;
@@ -328,14 +386,10 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                         }
                     }
                 });
-                ui.add_space(6.0);
-                if ui.button("关闭").clicked() {
-                    state.show_partition_overlay = false;
-                }
             });
     }
 
-    // Filter Popup (Blocked UPs & Title Keywords + Import Bilibili Blacklist)
+    // Filter Popup (borderless M3 tonal card)
     if state.show_filter_popup {
         egui::Window::new("内容屏蔽设置")
             .collapsible(false)
@@ -354,10 +408,12 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                         state.save_settings();
                     }
                 });
-                ui.separator();
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut state.new_block_title_input);
-                    if ui.button("+ 屏蔽标题词").clicked() && !state.new_block_title_input.trim().is_empty() {
+                    if m3_button(ui, tokens, "+ 标题词", M3BtnVariant::Tonal).clicked()
+                        && !state.new_block_title_input.trim().is_empty()
+                    {
                         state.settings.filter_blocked_titles.push(state.new_block_title_input.trim().to_string());
                         state.new_block_title_input.clear();
                         state.save_settings();
@@ -377,12 +433,14 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                 });
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut state.new_block_up_input);
-                    if ui.button("+ 屏蔽 UP 主").clicked() && !state.new_block_up_input.trim().is_empty() {
+                    if m3_button(ui, tokens, "+ UP 主", M3BtnVariant::Tonal).clicked()
+                        && !state.new_block_up_input.trim().is_empty()
+                    {
                         state.settings.filter_blocked_ups.push(state.new_block_up_input.trim().to_string());
                         state.new_block_up_input.clear();
                         state.save_settings();
                     }
-                    if state.nav_user.is_login && ui.button("导入 B 站黑名单").clicked() {
+                    if state.nav_user.is_login && m3_button(ui, tokens, "导入黑名单", M3BtnVariant::Text).clicked() {
                         state.send(AppCmd::ImportBlacklist);
                     }
                 });
@@ -399,7 +457,7 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                     }
                 });
                 ui.add_space(6.0);
-                if ui.button("关闭").clicked() {
+                if m3_button(ui, tokens, "关闭", M3BtnVariant::Filled).clicked() {
                     state.show_filter_popup = false;
                 }
             });
@@ -410,7 +468,7 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
         egui::Window::new("哔哩哔哩扫码登录")
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     if let Some(ref qr) = state.qr_session {
@@ -422,10 +480,10 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
                     ui.label(&state.qr_status_text);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("刷新二维码").clicked() {
+                        if m3_button(ui, tokens, "刷新二维码", M3BtnVariant::Tonal).clicked() {
                             state.send(AppCmd::StartQrLogin);
                         }
-                        if ui.button("取消").clicked() {
+                        if m3_button(ui, tokens, "取消", M3BtnVariant::Text).clicked() {
                             state.show_login_modal = false;
                         }
                     });
@@ -436,15 +494,20 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
     // Toast Notification Overlay
     if let Some(ref toast) = state.toast {
         if Instant::now() < toast.until {
-            egui::Area::new(egui::Id::new("md3_toast"))
-                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
+            Area::new(Id::new("md3_toast"))
+                .order(Order::Tooltip)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
                         .fill(tokens.on_surface)
                         .corner_radius(CornerRadius::same(20))
                         .inner_margin(egui::Margin::symmetric(18, 10))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(&toast.text).color(tokens.surface).strong());
+                            ui.label(
+                                RichText::new(&toast.text)
+                                    .color(tokens.surface)
+                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium())),
+                            );
                         });
                 });
         } else {
@@ -453,34 +516,121 @@ pub fn render_main_window(state: &mut AppState, ctx: &egui::Context, tokens: &Md
     }
 }
 
-fn nav_rail_item(
+fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
+    let unread = state.unread.reply + state.unread.at + state.unread.like + state.unread.im_follow;
+    Area::new(Id::new("bili_floating_cluster"))
+        .order(Order::Foreground)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -20.0))
+        .show(ctx, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                if state.player.kind != crate::state::PlayerKind::None {
+                    if floating_tool_btn(ui, tokens, "▶", "回到播放器", Some(tokens.primary_container), 0) {
+                        state.player.window_open = true;
+                    }
+                }
+                if floating_tool_btn(ui, tokens, "↻", "刷新当前页面 (F5)", None, 0) {
+                    refresh_current_page(state);
+                }
+                let theme_glyph = if tokens.is_dark { "☀" } else { "☾" };
+                if floating_tool_btn(ui, tokens, theme_glyph, "切换深色 / 浅色主题", None, 0) {
+                    state.settings.theme_mode = if tokens.is_dark {
+                        bili_core::ThemeMode::Light
+                    } else {
+                        bili_core::ThemeMode::Dark
+                    };
+                    state.save_settings();
+                }
+                if floating_tool_btn(ui, tokens, "✉", "消息中心", None, unread) {
+                    state.embedded_stack.clear();
+                    state.page = PageKey::Messages;
+                    state.send(AppCmd::LoadImSessions);
+                    state.send(AppCmd::LoadMsgFeed("reply".into()));
+                }
+                if floating_tool_btn(ui, tokens, "⛨", "屏蔽词过滤", None, 0) {
+                    state.show_filter_popup = !state.show_filter_popup;
+                }
+            });
+        });
+}
+
+fn floating_tool_btn(
     ui: &mut egui::Ui,
     tokens: &Md3Tokens,
-    label: &str,
-    active: bool,
-    on_click: impl FnOnce(),
-) {
-    let fill = if active {
-        tokens.primary_container
+    glyph: &str,
+    tip: &str,
+    custom_bg: Option<Color32>,
+    badge: i64,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+    let hov = spring(
+        ui.ctx(),
+        resp.id.with("fh"),
+        if resp.hovered() { STATE_HOVER } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+    let base = custom_bg.unwrap_or(tokens.surface_container_high);
+    let bg = if hov > 0.002 {
+        Md3Tokens::state_layer(base, tokens.on_surface, hov)
     } else {
-        Color32::TRANSPARENT
+        base
     };
-    let text_col = if active {
+    let fg = if custom_bg.is_some() {
         tokens.on_primary_container
     } else {
-        tokens.on_surface_variant
+        tokens.on_surface
     };
-    let resp = ui.add_sized(
-        [64.0, 38.0],
-        egui::Button::new(RichText::new(label).color(text_col).size(13.0))
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(16)),
-    );
-    if resp.clicked() {
-        on_click();
+    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), fg);
+    if badge > 0 {
+        let b_pos = pos2(rect.right() - 4.0, rect.top() + 4.0);
+        ui.painter().circle_filled(b_pos, 8.0, tokens.error);
+        ui.painter().text(
+            b_pos,
+            Align2::CENTER_CENTER,
+            format!("{}", badge.min(99)),
+            FontId::proportional(9.5),
+            tokens.on_error,
+        );
     }
-    ui.add_space(4.0);
+    resp.on_hover_text(tip).clicked()
+}
+
+fn current_page_title(state: &AppState) -> String {
+    if let Some(emb) = state.embedded_stack.last() {
+        return match emb {
+            EmbeddedPage::UserSpace(_) => "UP 主主页".into(),
+            EmbeddedPage::Bangumi(_) => "番剧详情".into(),
+            EmbeddedPage::SpaceCollection { title, .. } => title.clone(),
+            EmbeddedPage::UserCenter { .. } => "个人中心".into(),
+        };
+    }
+    match state.page {
+        PageKey::Home => "首页".into(),
+        PageKey::Dynamic => "动态".into(),
+        PageKey::Region => format!("分区 · {}", state.region_name),
+        PageKey::Search => "搜索".into(),
+        PageKey::Mine => "我的".into(),
+        PageKey::History => "历史记录".into(),
+        PageKey::Favorites => "我的收藏".into(),
+        PageKey::WatchLater => "稍后再看".into(),
+        PageKey::Cache => "离线缓存".into(),
+        PageKey::Subscription => "我的订阅".into(),
+        PageKey::Messages => "消息中心".into(),
+        PageKey::Settings => "设置".into(),
+    }
+}
+
+fn greeting_kaomoji() -> &'static str {
+    let hour = chrono::Local::now().format("%H").to_string().parse::<u32>().unwrap_or(12);
+    match hour {
+        5..=11 => "早上好 (｡･ω･｡)ﾉ",
+        12..=13 => "中午好 (o´ω`o)ﾉ",
+        14..=17 => "下午好 (´▽`ʃ♡ƪ)",
+        18..=22 => "晚上好 (๑•̀ㅂ•́)و✧",
+        _ => "夜深了 (。-ω-)zzz",
+    }
 }
 
 pub fn refresh_current_page(state: &mut AppState) {
@@ -528,14 +678,14 @@ pub fn draw_qrcode(ui: &mut egui::Ui, data: &str, size: f32) {
     let width = code.width();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 8.0, Color32::WHITE);
+    painter.rect_filled(rect, 12.0, Color32::WHITE);
     let margin = 10.0;
     let cell = (size - margin * 2.0) / width as f32;
     for y in 0..width {
         for x in 0..width {
             if code[(x, y)] == qrcode::Color::Dark {
-                let r = egui::Rect::from_min_size(
-                    rect.min + egui::vec2(margin + x as f32 * cell, margin + y as f32 * cell),
+                let r = Rect::from_min_size(
+                    rect.min + vec2(margin + x as f32 * cell, margin + y as f32 * cell),
                     Vec2::splat(cell + 0.3),
                 );
                 painter.rect_filled(r, 0.0, Color32::BLACK);
@@ -544,6 +694,8 @@ pub fn draw_qrcode(ui: &mut egui::Ui, data: &str, size: f32) {
     }
 }
 
+/// Original BiliDesk-style Borderless Video Card Grid:
+/// Pure vertical layout: 16:9 rounded cover (with corner view/duration pills) + 2-line title + author.
 pub fn render_video_grid(
     state: &mut AppState,
     ui: &mut egui::Ui,
@@ -555,11 +707,11 @@ pub fn render_video_grid(
     let cols = if state.settings.card_columns > 0 {
         state.settings.card_columns as usize
     } else {
-        ((avail / 250.0).floor() as usize).clamp(2, 6)
+        ((avail / 270.0).floor() as usize).clamp(2, 5)
     };
-    let spacing = 12.0;
-    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(180.0);
-    let cover_h = card_w * 9.0 / 16.0;
+    let spacing = 16.0;
+    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(190.0);
+    let cover_h = (card_w * 9.0 / 16.0).round();
 
     let filtered: Vec<&VideoItem> = items
         .iter()
@@ -584,47 +736,72 @@ pub fn render_video_grid(
     let mut block_up: Option<String> = None;
 
     for row in filtered.chunks(cols) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = spacing;
             for v in row {
                 let tex = state.request_image(&v.cover, ui.ctx());
-                egui::Frame::NONE
-                    .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(tokens.radius_md as u8))
-                    .stroke(Stroke::new(1.0, tokens.outline_variant))
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 14.0);
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(card_w - 14.0, cover_h),
-                            Sense::click(),
-                        );
+                ui.allocate_ui_with_layout(
+                    vec2(card_w, cover_h + 72.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(card_w);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
+                        let r = CornerRadius::same(12);
+
+                        // Cover image or tonal placeholder (zero borders!)
                         if let Some(tid) = tex {
                             ui.painter().image(
                                 tid,
                                 rect,
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
                         } else {
-                            ui.painter().rect_filled(rect, 8.0, tokens.surface_container_high);
+                            ui.painter().rect_filled(rect, r, tokens.surface_container_high);
                         }
-                        // Duration pill
-                        if v.duration_sec > 0 {
-                            let dur_s = format_duration(v.duration_sec);
-                            let pill = egui::Rect::from_min_max(
-                                egui::pos2(rect.max.x - 54.0, rect.max.y - 22.0),
-                                egui::pos2(rect.max.x - 4.0, rect.max.y - 4.0),
+
+                        // Subtle hover highlight veil
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                r,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
                             );
-                            ui.painter().rect_filled(pill, 4.0, Color32::from_black_alpha(180));
-                            ui.painter().text(
-                                pill.center(),
-                                egui::Align2::CENTER_CENTER,
-                                dur_s,
-                                egui::FontId::proportional(11.0),
+                        }
+
+                        // Bottom-left view count pill (matching original BiliDesk)
+                        if v.view_count > 0 {
+                            let view_s = format!("▶ {}", format_count(v.view_count));
+                            let vg = ui.painter().layout_no_wrap(
+                                view_s,
+                                FontId::proportional(TYPE_LABEL_SMALL),
                                 Color32::WHITE,
                             );
+                            let pill = Rect::from_min_size(
+                                pos2(rect.left() + 6.0, rect.bottom() - vg.size().y - 10.0),
+                                vg.size() + vec2(10.0, 4.0),
+                            );
+                            ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(155));
+                            ui.painter().galley(pill.min + vec2(5.0, 2.0), vg, Color32::WHITE);
                         }
+
+                        // Bottom-right duration pill
+                        if v.duration_sec > 0 {
+                            let dur_s = format_duration(v.duration_sec);
+                            let dg = ui.painter().layout_no_wrap(
+                                dur_s,
+                                FontId::proportional(TYPE_LABEL_SMALL),
+                                Color32::WHITE,
+                            );
+                            let pill = Rect::from_min_size(
+                                pos2(rect.right() - dg.size().x - 16.0, rect.bottom() - dg.size().y - 10.0),
+                                dg.size() + vec2(10.0, 4.0),
+                            );
+                            ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(165));
+                            ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
+                        }
+
                         if resp.clicked() {
                             open_vid = Some((v.bvid.clone(), v.cid));
                         }
@@ -647,44 +824,45 @@ pub fn render_video_grid(
                             }
                         });
 
-                        ui.add_space(4.0);
-                        let title_short: String = v.title.chars().take(34).collect();
-                        if ui
-                            .add(
-                                egui::Label::new(RichText::new(title_short).strong().size(13.0))
-                                    .sense(Sense::click()),
+                        ui.add_space(6.0);
+                        // Clean 2-line wrapped title directly below cover
+                        let title_short: String = if v.title.chars().count() > 36 {
+                            format!("{}…", v.title.chars().take(35).collect::<String>())
+                        } else {
+                            v.title.clone()
+                        };
+                        let title_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(title_short)
+                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
+                                    .color(tokens.on_surface),
                             )
-                            .clicked()
-                        {
+                            .wrap()
+                            .sense(Sense::click()),
+                        );
+                        if title_resp.clicked() {
                             open_vid = Some((v.bvid.clone(), v.cid));
                         }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(&v.author_name)
-                                            .size(11.5)
-                                            .color(tokens.on_surface_variant),
-                                    )
-                                    .sense(Sense::click()),
-                                )
-                                .clicked()
-                                && v.author_mid > 0
-                            {
-                                open_up = Some(v.author_mid);
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!("▶ {}", format_count(v.view_count)))
-                                        .size(11.0)
-                                        .color(tokens.on_surface_variant),
-                                );
-                            });
-                        });
-                    });
+
+                        ui.add_space(2.0);
+                        // Author line
+                        let author_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(&v.author_name)
+                                    .size(TYPE_BODY_SMALL)
+                                    .color(tokens.on_surface_variant),
+                            )
+                            .truncate()
+                            .sense(Sense::click()),
+                        );
+                        if author_resp.clicked() && v.author_mid > 0 {
+                            open_up = Some(v.author_mid);
+                        }
+                    },
+                );
             }
         });
-        ui.add_space(spacing);
+        ui.add_space(16.0);
     }
 
     if let Some((bvid, cid)) = open_vid {
@@ -712,56 +890,78 @@ pub fn render_live_grid(
     rooms: &[LiveRoomItem],
 ) {
     let avail = ui.available_width().max(260.0);
-    let cols = ((avail / 250.0).floor() as usize).clamp(2, 6);
-    let spacing = 12.0;
-    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(180.0);
-    let cover_h = card_w * 9.0 / 16.0;
+    let cols = ((avail / 270.0).floor() as usize).clamp(2, 5);
+    let spacing = 16.0;
+    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(190.0);
+    let cover_h = (card_w * 9.0 / 16.0).round();
     let mut open_room = None;
 
     for row in rooms.chunks(cols) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = spacing;
             for r in row {
                 let tex = state.request_image(&r.cover, ui.ctx());
-                egui::Frame::NONE
-                    .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(tokens.radius_md as u8))
-                    .stroke(Stroke::new(1.0, tokens.outline_variant))
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 14.0);
+                ui.allocate_ui_with_layout(
+                    vec2(card_w, cover_h + 62.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(card_w);
                         let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(card_w - 14.0, cover_h), Sense::click());
+                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
                         if let Some(tid) = tex {
                             ui.painter().image(
                                 tid,
                                 rect,
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
                         } else {
-                            ui.painter().rect_filled(rect, 8.0, tokens.surface_container_high);
+                            ui.painter().rect_filled(rect, CornerRadius::same(12), tokens.surface_container_high);
                         }
+
+                        // Bottom-left online pill + bottom-right LIVE pill
+                        let on_s = format!("▶ {}", format_count(r.online));
+                        let og = ui.painter().layout_no_wrap(on_s, FontId::proportional(TYPE_LABEL_SMALL), Color32::WHITE);
+                        let opill = Rect::from_min_size(
+                            pos2(rect.left() + 6.0, rect.bottom() - og.size().y - 10.0),
+                            og.size() + vec2(10.0, 4.0),
+                        );
+                        ui.painter().rect_filled(opill, CornerRadius::same(6), Color32::from_black_alpha(155));
+                        ui.painter().galley(opill.min + vec2(5.0, 2.0), og, Color32::WHITE);
+
+                        let lg = ui.painter().layout_no_wrap("直播中".into(), FontId::proportional(TYPE_LABEL_SMALL), Color32::WHITE);
+                        let lpill = Rect::from_min_size(
+                            pos2(rect.right() - lg.size().x - 16.0, rect.bottom() - lg.size().y - 10.0),
+                            lg.size() + vec2(10.0, 4.0),
+                        );
+                        ui.painter().rect_filled(lpill, CornerRadius::same(6), Color32::from_black_alpha(165));
+                        ui.painter().galley(lpill.min + vec2(5.0, 2.0), lg, Color32::WHITE);
+
                         if resp.clicked() {
                             open_room = Some(r.room_id);
                         }
-                        ui.add_space(4.0);
-                        let t: String = r.title.chars().take(30).collect();
-                        ui.label(RichText::new(t).strong().size(13.0));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&r.uname).size(11.5).color(tokens.on_surface_variant));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!("🔴 {}", format_count(r.online)))
-                                        .size(11.0)
-                                        .color(tokens.primary),
-                                );
-                            });
-                        });
-                    });
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&r.title)
+                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{} · {}", r.uname, r.area_name))
+                                    .size(TYPE_BODY_SMALL)
+                                    .color(tokens.on_surface_variant),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
             }
         });
-        ui.add_space(spacing);
+        ui.add_space(16.0);
     }
 
     if let Some(rid) = open_room {
@@ -776,52 +976,64 @@ pub fn render_bangumi_grid(
     items: &[BangumiItem],
 ) {
     let avail = ui.available_width().max(260.0);
-    let cols = ((avail / 180.0).floor() as usize).clamp(3, 8);
-    let spacing = 12.0;
+    let cols = ((avail / 180.0).floor() as usize).clamp(3, 7);
+    let spacing = 14.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(140.0);
-    let cover_h = card_w * 4.0 / 3.0;
+    let cover_h = (card_w * 4.0 / 3.0).round();
     let mut open_sid = None;
 
     for row in items.chunks(cols) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = spacing;
             for b in row {
                 let tex = state.request_image(&b.cover, ui.ctx());
-                egui::Frame::NONE
-                    .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(tokens.radius_md as u8))
-                    .stroke(Stroke::new(1.0, tokens.outline_variant))
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 14.0);
+                ui.allocate_ui_with_layout(
+                    vec2(card_w, cover_h + 52.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(card_w);
                         let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(card_w - 14.0, cover_h), Sense::click());
+                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
                         if let Some(tid) = tex {
                             ui.painter().image(
                                 tid,
                                 rect,
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
                         } else {
-                            ui.painter().rect_filled(rect, 8.0, tokens.surface_container_high);
+                            ui.painter().rect_filled(rect, CornerRadius::same(12), tokens.surface_container_high);
                         }
                         if resp.clicked() {
                             open_sid = Some(b.season_id);
                         }
-                        ui.add_space(4.0);
-                        let t: String = b.title.chars().take(20).collect();
-                        ui.label(RichText::new(t).strong().size(13.0));
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&b.title)
+                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .truncate(),
+                        );
                         let sub = if !b.index_show.is_empty() {
                             &b.index_show
                         } else {
                             &b.progress
                         };
-                        ui.label(RichText::new(sub).size(11.0).color(tokens.on_surface_variant));
-                    });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub)
+                                    .size(TYPE_LABEL_MEDIUM)
+                                    .color(tokens.on_surface_variant),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
             }
         });
-        ui.add_space(spacing);
+        ui.add_space(14.0);
     }
 
     if let Some(sid) = open_sid {

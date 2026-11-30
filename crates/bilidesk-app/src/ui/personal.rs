@@ -1,8 +1,8 @@
 use bili_core::{format_bytes, format_count};
-use egui::{CornerRadius, RichText, Stroke};
+use egui::{CornerRadius, Id, RichText};
 
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
-use crate::theme::Md3Tokens;
+use crate::theme::{m3_button, m3_card, m3_sliding_tabs, M3BtnVariant, Md3Tokens};
 use crate::ui::{render_bangumi_grid, render_live_grid, render_video_grid};
 
 pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
@@ -26,13 +26,8 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
     }
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // User Header Card
-        egui::Frame::NONE
-            .fill(tokens.surface_container_low)
-            .corner_radius(CornerRadius::same(16))
-            .stroke(Stroke::new(1.0, tokens.outline_variant))
-            .inner_margin(16.0)
-            .show(ui, |ui| {
+        // User Header Card (borderless tonal container)
+        m3_card(ui, tokens, |ui| {
                 ui.horizontal(|ui| {
                     let face_url = state.nav_user.face.clone();
                     if let Some(tid) = state.request_image(&face_url, ui.ctx()) {
@@ -136,24 +131,30 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
 
 pub fn render_history_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     ui.horizontal(|ui| {
-        if ui.selectable_label(state.history_tab == 0, "视频历史").clicked() {
-            state.history_tab = 0;
-            state.send(AppCmd::LoadHistoryVideo { reset: true });
+        if m3_sliding_tabs(
+            ui,
+            tokens,
+            Id::new("hist-tabs"),
+            &[(0usize, "视频历史"), (1, "直播历史")],
+            &mut state.history_tab,
+        ) {
+            if state.history_tab == 0 {
+                state.send(AppCmd::LoadHistoryVideo { reset: true });
+            } else {
+                state.send(AppCmd::LoadHistoryLive { reset: true });
+            }
         }
-        if ui.selectable_label(state.history_tab == 1, "直播历史").clicked() {
-            state.history_tab = 1;
-            state.send(AppCmd::LoadHistoryLive { reset: true });
-        }
+        ui.add_space(8.0);
         ui.add(
             egui::TextEdit::singleline(&mut state.history_search)
                 .desired_width(200.0)
                 .hint_text("搜索历史记录"),
         );
-        if ui.button("清空全部历史").clicked() {
+        if m3_button(ui, tokens, "清空全部历史", M3BtnVariant::Text).clicked() {
             state.send(AppCmd::ClearHistory);
         }
     });
-    ui.separator();
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let kw = state.history_search.to_lowercase();
@@ -318,15 +319,19 @@ pub fn render_cache_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
 }
 
 pub fn render_subscription_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
-    ui.horizontal(|ui| {
-        for (idx, label) in [(0, "订阅合集"), (1, "追番"), (2, "追剧")] {
-            if ui.selectable_label(state.sub_tab == idx, label).clicked() {
-                state.sub_tab = idx;
-                state.send(AppCmd::LoadSubscriptions { tab: idx, page: 1 });
-            }
-        }
-    });
-    ui.separator();
+    if m3_sliding_tabs(
+        ui,
+        tokens,
+        Id::new("sub-tabs"),
+        &[(0usize, "订阅合集"), (1, "追番"), (2, "追剧")],
+        &mut state.sub_tab,
+    ) {
+        state.send(AppCmd::LoadSubscriptions {
+            tab: state.sub_tab,
+            page: 1,
+        });
+    }
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         if state.sub_tab == 0 {
@@ -363,27 +368,22 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
         return;
     }
 
-    ui.horizontal(|ui| {
-        let tabs = [
-            (0, "聊天列表"),
-            (1, "回复我的"),
-            (2, "@我的"),
-            (3, "收到的赞"),
-        ];
-        for (idx, label) in tabs {
-            if ui.selectable_label(state.msg_tab == idx, label).clicked() {
-                state.msg_tab = idx;
-                match idx {
-                    0 => state.send(AppCmd::LoadImSessions),
-                    1 => state.send(AppCmd::LoadMsgFeed("reply".into())),
-                    2 => state.send(AppCmd::LoadMsgFeed("at".into())),
-                    3 => state.send(AppCmd::LoadMsgFeed("like".into())),
-                    _ => {}
-                }
-            }
+    if m3_sliding_tabs(
+        ui,
+        tokens,
+        Id::new("msg-tabs"),
+        &[(0usize, "聊天列表"), (1, "回复我的"), (2, "@我的"), (3, "收到的赞")],
+        &mut state.msg_tab,
+    ) {
+        match state.msg_tab {
+            0 => state.send(AppCmd::LoadImSessions),
+            1 => state.send(AppCmd::LoadMsgFeed("reply".into())),
+            2 => state.send(AppCmd::LoadMsgFeed("at".into())),
+            3 => state.send(AppCmd::LoadMsgFeed("like".into())),
+            _ => {}
         }
-    });
-    ui.separator();
+    }
+    ui.add_space(10.0);
 
     if state.msg_tab == 0 {
         ui.columns(2, |cols| {
@@ -551,29 +551,31 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     }
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.selectable_label(state.space_tab == 0, "投稿").clicked() {
-            state.space_tab = 0;
-        }
-        if ui.selectable_label(state.space_tab == 1, "图文动态").clicked() {
-            state.space_tab = 1;
-            state.send(AppCmd::LoadDynamic {
-                host_mid: Some(mid),
-                reset: true,
-            });
-        }
-        if ui.selectable_label(state.space_tab == 2, "合集和系列").clicked() {
-            state.space_tab = 2;
-            state.send(AppCmd::LoadSpaceCollections(mid));
+    ui.horizontal_wrapped(|ui| {
+        if m3_sliding_tabs(
+            ui,
+            tokens,
+            Id::new("space-tabs"),
+            &[(0usize, "投稿"), (1, "图文动态"), (2, "合集和系列")],
+            &mut state.space_tab,
+        ) {
+            if state.space_tab == 1 {
+                state.send(AppCmd::LoadDynamic {
+                    host_mid: Some(mid),
+                    reset: true,
+                });
+            } else if state.space_tab == 2 {
+                state.send(AppCmd::LoadSpaceCollections(mid));
+            }
         }
         if state.space_tab == 0 {
-            ui.separator();
+            ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::singleline(&mut state.space_video_kw)
                     .desired_width(150.0)
                     .hint_text("搜索 TA 的投稿"),
             );
-            if ui.button("搜索").clicked() {
+            if m3_button(ui, tokens, "搜索", M3BtnVariant::Tonal).clicked() {
                 state.space_video_page = 1;
                 state.send(AppCmd::LoadSpaceVideos {
                     mid,
@@ -582,24 +584,35 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                     order: state.space_video_order.clone(),
                 });
             }
-            for (ord, lbl) in [("pubdate", "最新"), ("click", "最多播放"), ("stow", "最多收藏")] {
-                if ui
-                    .selectable_label(state.space_video_order == ord, lbl)
-                    .clicked()
-                {
-                    state.space_video_order = ord.to_string();
-                    state.space_video_page = 1;
-                    state.send(AppCmd::LoadSpaceVideos {
-                        mid,
-                        page: 1,
-                        keyword: state.space_video_kw.clone(),
-                        order: state.space_video_order.clone(),
-                    });
+            let mut ord_idx = match state.space_video_order.as_str() {
+                "click" => 1usize,
+                "stow" => 2usize,
+                _ => 0usize,
+            };
+            if m3_sliding_tabs(
+                ui,
+                tokens,
+                Id::new("space-ord-tabs"),
+                &[(0usize, "最新"), (1, "最多播放"), (2, "最多收藏")],
+                &mut ord_idx,
+            ) {
+                state.space_video_order = match ord_idx {
+                    1 => "click",
+                    2 => "stow",
+                    _ => "pubdate",
                 }
+                .to_string();
+                state.space_video_page = 1;
+                state.send(AppCmd::LoadSpaceVideos {
+                    mid,
+                    page: 1,
+                    keyword: state.space_video_kw.clone(),
+                    order: state.space_video_order.clone(),
+                });
             }
         }
     });
-    ui.separator();
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical().show(ui, |ui| match state.space_tab {
         0 => {
@@ -695,31 +708,30 @@ pub fn render_user_center(
     initial_tab: usize,
 ) {
     let mut active_tab = initial_tab;
-    ui.horizontal(|ui| {
-        if ui.selectable_label(active_tab == 0, "动态").clicked() {
-            active_tab = 0;
-            state.send(AppCmd::LoadDynamic {
+    if m3_sliding_tabs(
+        ui,
+        tokens,
+        Id::new("ucenter-tabs"),
+        &[(0usize, "动态"), (1, "关注"), (2, "粉丝")],
+        &mut active_tab,
+    ) {
+        match active_tab {
+            0 => state.send(AppCmd::LoadDynamic {
                 host_mid: Some(mid),
                 reset: true,
-            });
-        }
-        if ui.selectable_label(active_tab == 1, "关注").clicked() {
-            active_tab = 1;
-            state.send(AppCmd::LoadFollowings {
+            }),
+            1 => state.send(AppCmd::LoadFollowings {
                 mid,
                 page: 1,
                 keyword: state.center_follow_kw.clone(),
-            });
+            }),
+            _ => state.send(AppCmd::LoadFollowers { mid, page: 1 }),
         }
-        if ui.selectable_label(active_tab == 2, "粉丝").clicked() {
-            active_tab = 2;
-            state.send(AppCmd::LoadFollowers { mid, page: 1 });
-        }
-    });
+    }
     if let Some(EmbeddedPage::UserCenter { tab, .. }) = state.embedded_stack.last_mut() {
         *tab = active_tab;
     }
-    ui.separator();
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical().show(ui, |ui| match active_tab {
         0 => {

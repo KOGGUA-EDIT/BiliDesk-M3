@@ -518,6 +518,11 @@ pub struct AppState {
     // Async image texture cache
     pub textures: HashMap<String, egui::TextureHandle>,
     pub pending_images: HashSet<String>,
+
+    // UI chrome state
+    pub search_expanded: bool,
+    pub monet_logo_tex: Option<egui::TextureHandle>,
+    pub monet_logo_color: egui::Color32,
 }
 
 impl AppState {
@@ -687,6 +692,9 @@ impl AppState {
             player: PlayerViewState::default(),
             textures: HashMap::new(),
             pending_images: HashSet::new(),
+            search_expanded: false,
+            monet_logo_tex: None,
+            monet_logo_color: egui::Color32::TRANSPARENT,
         };
 
         app.send(AppCmd::InitSession);

@@ -1,0 +1,1013 @@
+#![allow(dead_code)]
+
+use std::f32::consts::{PI, TAU};
+
+use egui::{
+    Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Id, LayerId, Mesh, Order, Painter,
+    Pos2, Rect, ResizeDirection, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    ViewportCommand, pos2, vec2,
+};
+
+use super::motion::{SpringSpec, lerp_color, spring, spring_with_velocity};
+use super::tokens::{
+    Md3Tokens, SHAPE_MD, SHAPE_SM, SPACE_2, STATE_FOCUS, STATE_HOVER, STATE_PRESS,
+    TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_LABEL_LARGE, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
+    font_medium,
+};
+
+/// Crisp vector icons for original BiliDesk 4-item Navigation Rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailIcon {
+    Home,
+    Dynamic,
+    Mine,
+    Settings,
+}
+
+fn draw_rail_icon(painter: &Painter, center: Pos2, icon: RailIcon, color: Color32, filled: bool) {
+    let s = Stroke::new(1.75_f32, color);
+    match icon {
+        RailIcon::Home => {
+            let pts = [
+                pos2(center.x - 7.5, center.y - 1.0),
+                pos2(center.x, center.y - 7.5),
+                pos2(center.x + 7.5, center.y - 1.0),
+                pos2(center.x + 5.8, center.y - 1.0),
+                pos2(center.x + 5.8, center.y + 6.8),
+                pos2(center.x - 5.8, center.y + 6.8),
+                pos2(center.x - 5.8, center.y - 1.0),
+            ];
+            if filled {
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        pos2(center.x, center.y - 7.5),
+                        pos2(center.x + 7.5, center.y - 1.0),
+                        pos2(center.x + 5.8, center.y + 6.8),
+                        pos2(center.x - 5.8, center.y + 6.8),
+                        pos2(center.x - 7.5, center.y - 1.0),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            } else {
+                painter.add(Shape::closed_line(pts.to_vec(), s));
+            }
+        }
+        RailIcon::Dynamic => {
+            // Pinwheel / sparkle dynamic icon
+            if filled {
+                let v = vec![
+                    pos2(center.x, center.y - 7.5),
+                    pos2(center.x + 2.4, center.y),
+                    pos2(center.x, center.y + 7.5),
+                    pos2(center.x - 2.4, center.y),
+                ];
+                let h = vec![
+                    pos2(center.x - 7.5, center.y),
+                    pos2(center.x, center.y - 2.4),
+                    pos2(center.x + 7.5, center.y),
+                    pos2(center.x, center.y + 2.4),
+                ];
+                painter.add(Shape::convex_polygon(v, color, Stroke::NONE));
+                painter.add(Shape::convex_polygon(h, color, Stroke::NONE));
+            } else {
+                let pts = [
+                    pos2(center.x, center.y - 7.5),
+                    pos2(center.x + 2.2, center.y - 2.2),
+                    pos2(center.x + 7.5, center.y),
+                    pos2(center.x + 2.2, center.y + 2.2),
+                    pos2(center.x, center.y + 7.5),
+                    pos2(center.x - 2.2, center.y + 2.2),
+                    pos2(center.x - 7.5, center.y),
+                    pos2(center.x - 2.2, center.y - 2.2),
+                ];
+                painter.add(Shape::closed_line(pts.to_vec(), s));
+            }
+        }
+        RailIcon::Mine => {
+            let head_c = pos2(center.x, center.y - 3.6);
+            if filled {
+                painter.circle_filled(head_c, 3.6, color);
+                let body = Rect::from_center_size(pos2(center.x, center.y + 4.8), vec2(12.0, 6.4));
+                painter.rect_filled(body, CornerRadius { nw: 6, ne: 6, sw: 2, se: 2 }, color);
+            } else {
+                painter.circle_stroke(head_c, 3.4, s);
+                let body = Rect::from_center_size(pos2(center.x, center.y + 4.8), vec2(12.0, 6.2));
+                painter.rect_stroke(body, CornerRadius { nw: 6, ne: 6, sw: 2, se: 2 }, s, StrokeKind::Middle);
+            }
+        }
+        RailIcon::Settings => {
+            painter.circle_stroke(center, 5.8, s);
+            if filled {
+                painter.circle_filled(center, 2.4, color);
+            } else {
+                painter.circle_stroke(center, 2.2, s);
+            }
+            for i in 0..6 {
+                let a = i as f32 * (TAU / 6.0);
+                let p0 = pos2(center.x + a.cos() * 5.8, center.y + a.sin() * 5.8);
+                let p1 = pos2(center.x + a.cos() * 8.0, center.y + a.sin() * 8.0);
+                painter.line_segment([p0, p1], s);
+            }
+        }
+    }
+}
+
+pub fn draw_search_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let s = Stroke::new(1.8_f32, color);
+    let c = pos2(center.x - 1.5, center.y - 1.5);
+    painter.circle_stroke(c, 5.4, s);
+    painter.line_segment([pos2(c.x + 3.9, c.y + 3.9), pos2(c.x + 7.6, c.y + 7.6)], s);
+}
+
+/// M3 Navigation Rail with a single bouncy vertical sliding pill indicator (4-layer paint order).
+pub fn m3_nav_rail<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    items: &[(T, RailIcon, &str)],
+    current: &mut T,
+) -> bool {
+    let ctx = ui.ctx().clone();
+    let mut rects = Vec::with_capacity(items.len());
+    let mut responses = Vec::with_capacity(items.len());
+    let mut changed = false;
+
+    for &(val, _, _) in items {
+        let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 54.0), Sense::click());
+        if resp.clicked() {
+            if *current != val {
+                *current = val;
+            }
+            changed = true;
+        }
+        rects.push(rect);
+        responses.push(resp);
+        ui.add_space(6.0);
+    }
+
+    if rects.is_empty() {
+        return false;
+    }
+
+    let selected_idx = items.iter().position(|(v, _, _)| *v == *current).unwrap_or(0);
+    let target_y = rects[selected_idx].center().y;
+    let (pill_y, vel_y) = spring_with_velocity(
+        &ctx,
+        Id::new("bili-rail-pill-y"),
+        target_y,
+        SpringSpec::EXPRESSIVE_BOUNCE_DOT,
+    );
+
+    let painter = ui.painter();
+
+    // Layer 2: translucent hover for unselected items ONLY
+    for (i, (&(val, _, _), (rect, resp))) in
+        items.iter().zip(rects.iter().zip(responses.iter())).enumerate()
+    {
+        let selected = val == *current;
+        let hov = spring(
+            &ctx,
+            Id::new("bili-rail-hov").with(i),
+            if resp.hovered() && !selected { STATE_HOVER } else { 0.0 },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        if hov > 0.002 {
+            let col = Color32::from_rgba_unmultiplied(
+                tokens.on_surface.r(),
+                tokens.on_surface.g(),
+                tokens.on_surface.b(),
+                (hov * 255.0).round() as u8,
+            );
+            painter.rect_filled(*rect, CornerRadius::same(14), col);
+        }
+    }
+
+    // Layer 3: shared bouncy sliding active pill (subtle elastic stretch)
+    let stretch = (vel_y.abs() * 0.012).clamp(0.0, 8.0);
+    let pill_rect = Rect::from_center_size(
+        pos2(rects[selected_idx].center().x, pill_y),
+        vec2((56.0 - stretch * 0.25).max(48.0), 52.0 + stretch),
+    );
+    painter.rect_filled(pill_rect, CornerRadius::same(14), tokens.primary_container);
+
+    // Layer 4: crisp icons & labels
+    for (i, (&(val, icon, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
+        let selected = val == *current;
+        let sel_fx = spring(
+            &ctx,
+            Id::new("bili-rail-fx").with(i),
+            if selected { 1.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
+        draw_rail_icon(painter, rect.center_top() + vec2(0.0, 19.0), icon, fg, selected);
+        painter.text(
+            rect.center_bottom() - vec2(0.0, 10.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::new(TYPE_LABEL_SMALL, font_medium()),
+            fg,
+        );
+    }
+
+    changed
+}
+
+/// M3 Expressive Sliding Segmented Control — replaces ALL segmented bars with a bouncy sliding pill.
+pub fn m3_sliding_tabs<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    items: &[(T, &str)],
+    current: &mut T,
+) -> bool {
+    let mut changed = false;
+    if items.is_empty() {
+        return false;
+    }
+
+    let ctx = ui.ctx().clone();
+    let font = FontId::new(TYPE_LABEL_LARGE, font_medium());
+    let item_h = 34.0;
+    let pad = 3.0;
+    let gap = 2.0;
+
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|&(_, label)| {
+            let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+            (galley.size().x + 28.0).max(58.0)
+        })
+        .collect();
+    let total_w: f32 =
+        widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1) as f32) + pad * 2.0;
+    let total_h = item_h + pad * 2.0;
+
+    let (track_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+
+    let mut rects = Vec::with_capacity(items.len());
+    let mut responses = Vec::with_capacity(items.len());
+    let mut cursor_x = track_rect.left() + pad;
+    for (i, (&(val, _), &w)) in items.iter().zip(widths.iter()).enumerate() {
+        let r = Rect::from_min_size(pos2(cursor_x, track_rect.top() + pad), vec2(w, item_h));
+        let resp = ui.interact(r, id.with(("seg", i)), Sense::click());
+        if resp.clicked() && *current != val {
+            *current = val;
+            changed = true;
+        }
+        rects.push(r);
+        responses.push(resp);
+        cursor_x += w + gap;
+    }
+
+    let selected_idx = items.iter().position(|(v, _)| *v == *current).unwrap_or(0);
+    let active_rect = rects[selected_idx];
+
+    let target_rel_x = active_rect.center().x - track_rect.left();
+    let target_w = active_rect.width();
+    let (pill_rel_x, vel_x) = spring_with_velocity(
+        &ctx,
+        id.with("pill_x"),
+        target_rel_x,
+        SpringSpec::EXPRESSIVE_SLIDE_PILL,
+    );
+    let pill_w = spring(&ctx, id.with("pill_w"), target_w, SpringSpec::EXPRESSIVE_SLIDE_PILL);
+
+    let painter = ui.painter();
+
+    // Layer 1: borderless tonal pill track
+    painter.rect_filled(
+        track_rect,
+        CornerRadius::same((total_h * 0.5).round() as u8),
+        tokens.surface_container,
+    );
+
+    // Layer 2: unselected hover state layer
+    for (i, (&(val, _), (rect, resp))) in
+        items.iter().zip(rects.iter().zip(responses.iter())).enumerate()
+    {
+        let selected = val == *current;
+        let hov = spring(
+            &ctx,
+            id.with(("hov", i)),
+            if resp.is_pointer_button_down_on() && !selected {
+                STATE_PRESS
+            } else if resp.hovered() && !selected {
+                STATE_HOVER
+            } else {
+                0.0
+            },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        if hov > 0.002 {
+            let col = Color32::from_rgba_unmultiplied(
+                tokens.on_surface.r(),
+                tokens.on_surface.g(),
+                tokens.on_surface.b(),
+                (hov * 255.0).round() as u8,
+            );
+            painter.rect_filled(*rect, CornerRadius::same((item_h * 0.5).round() as u8), col);
+        }
+    }
+
+    // Layer 3: shared sliding active pill with subtle elastic squash-and-stretch
+    let stretch = (vel_x.abs() * 0.011).clamp(0.0, 9.0);
+    let draw_w = (pill_w + stretch).max(24.0);
+    let draw_h = (item_h - stretch * 0.18).clamp(item_h - 3.0, item_h);
+    let pill_rect = Rect::from_center_size(
+        pos2(track_rect.left() + pill_rel_x, track_rect.center().y),
+        vec2(draw_w, draw_h),
+    );
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same((draw_h * 0.5).round() as u8),
+        tokens.primary_container,
+    );
+
+    // Layer 4: labels
+    for (i, (&(val, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
+        let selected = val == *current;
+        let sel_fx = spring(
+            &ctx,
+            id.with(("fx", i)),
+            if selected { 1.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_fx);
+        painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+    }
+
+    changed
+}
+
+/// Collapsible border-expanding Search Pill:
+/// - Collapsed: shows ONLY the magnifying glass icon button (`38x38`).
+/// - Clicking expands smoothly outward from its right edge (`38 -> 340`).
+/// - Magnifying glass icon sits at the FAR RIGHT of the expanded box.
+/// - Press Enter or click magnifying glass to submit; Esc to collapse.
+pub fn m3_expandable_search_bar(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    query: &mut String,
+    expanded: &mut bool,
+) -> Option<String> {
+    let ctx = ui.ctx().clone();
+    let exp_t = spring(
+        &ctx,
+        id.with("exp"),
+        if *expanded { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+    );
+
+    let collapsed_w = 38.0_f32;
+    let expanded_w = 340.0_f32;
+    let cur_w = (collapsed_w + (expanded_w - collapsed_w) * exp_t.clamp(0.0, 1.04)).clamp(collapsed_w, expanded_w + 10.0);
+    let h = 38.0_f32;
+
+    let (pill_rect, _) = ui.allocate_exact_size(vec2(cur_w, h), Sense::hover());
+    let r = CornerRadius::same((h * 0.5) as u8);
+
+    // Right-aligned magnifying glass button (always anchored at the far right of the pill!)
+    let icon_rect = Rect::from_min_max(
+        pos2(pill_rect.right() - h, pill_rect.top()),
+        pill_rect.max,
+    );
+    let icon_resp = ui.interact(icon_rect, id.with("mag_btn"), Sense::click());
+
+    let hov_a = spring(
+        &ctx,
+        id.with("hov"),
+        if icon_resp.hovered() { STATE_HOVER } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+    let bg = if hov_a > 0.002 {
+        Md3Tokens::state_layer(tokens.surface_container_high, tokens.on_surface, hov_a)
+    } else {
+        tokens.surface_container_high
+    };
+
+    // Borderless tonal pill fill (optional subtle focus border only when expanded)
+    ui.painter().rect_filled(pill_rect, r, bg);
+    if exp_t > 0.15 {
+        let a = ((exp_t - 0.15) / 0.85).clamp(0.0, 1.0);
+        let stroke_col = Color32::from_rgba_unmultiplied(
+            tokens.primary.r(),
+            tokens.primary.g(),
+            tokens.primary.b(),
+            (a * 165.0) as u8,
+        );
+        ui.painter().rect_stroke(pill_rect, r, Stroke::new(1.5_f32, stroke_col), StrokeKind::Inside);
+    }
+
+    let mut submitted = None;
+
+    // TextEdit inside the left portion of the expanding pill
+    if exp_t > 0.25 {
+        let text_rect = Rect::from_min_max(
+            pos2(pill_rect.left() + 14.0, pill_rect.top() + 4.0),
+            pos2((pill_rect.right() - h - 4.0).max(pill_rect.left() + 20.0), pill_rect.bottom() - 4.0),
+        );
+        let edit_id = id.with("input");
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                ui.set_clip_rect(text_rect);
+                ui.add_sized(
+                    text_rect.size(),
+                    egui::TextEdit::singleline(query)
+                        .id(edit_id)
+                        .frame(false)
+                        .hint_text("搜索视频、直播、番剧、UP 主或 BV 号..."),
+                )
+            })
+            .inner;
+
+        // Auto-focus when just expanded
+        if *expanded && exp_t > 0.4 && exp_t < 0.85 && !resp.has_focus() {
+            resp.request_focus();
+        }
+        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let trimmed = query.trim().to_string();
+            if !trimmed.is_empty() {
+                submitted = Some(trimmed);
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *expanded = false;
+        }
+    }
+
+    // Draw magnifying glass icon on the FAR RIGHT
+    let icon_col = if *expanded { tokens.primary } else { tokens.on_surface_variant };
+    draw_search_icon(ui.painter(), icon_rect.center(), icon_col);
+
+    if icon_resp.clicked() {
+        if !*expanded {
+            *expanded = true;
+        } else if !query.trim().is_empty() {
+            submitted = Some(query.trim().to_string());
+        } else {
+            *expanded = false;
+        }
+    }
+
+    submitted
+}
+
+/// Material Design 3 Expressive Slider (thick rounded track + gap + vertical pill handle + stop dot).
+pub fn m3_slider_f32(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    label: Option<&str>,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) -> Response {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(1e-6);
+
+    if let Some(lbl) = label {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(lbl).size(TYPE_BODY_SMALL).color(tokens.on_surface_variant));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let txt = if suffix.is_empty() {
+                    format!("{:.0}", *value)
+                } else {
+                    format!("{:.0}{}", *value, suffix)
+                };
+                ui.label(egui::RichText::new(txt).size(TYPE_LABEL_MEDIUM).color(tokens.primary));
+            });
+        });
+    }
+
+    let w = ui.available_width().max(80.0);
+    let total_h = 28.0;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, total_h), Sense::click_and_drag());
+
+    let pad_x = 6.0;
+    let track_left = rect.left() + pad_x;
+    let track_right = rect.right() - pad_x;
+    let track_w = (track_right - track_left).max(1.0);
+
+    if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+        if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos()) {
+            let t = ((pos.x - track_left) / track_w).clamp(0.0, 1.0);
+            let next = min + t * span;
+            if (next - *value).abs() > 1e-6 {
+                *value = next;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    let ctx = ui.ctx();
+    let active_t = spring(
+        ctx,
+        resp.id.with("sl_act"),
+        if resp.dragged() || resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+    );
+    let hover_t = spring(
+        ctx,
+        resp.id.with("sl_hov"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+
+    let frac = ((*value - min) / span).clamp(0.0, 1.0);
+    let handle_x = track_left + track_w * frac;
+    let cy = rect.center().y;
+
+    let painter = ui.painter();
+    let track_h = 12.0;
+    let track_top = cy - track_h * 0.5;
+    let track_bot = cy + track_h * 0.5;
+    let gap = 5.0;
+
+    let active_end = (handle_x - gap).max(track_left);
+    if active_end - track_left > 2.0 {
+        let active_rect = Rect::from_min_max(pos2(track_left, track_top), pos2(active_end, track_bot));
+        let active_col = if hover_t > 0.01 {
+            Md3Tokens::state_layer(tokens.primary, tokens.on_primary, hover_t * STATE_HOVER)
+        } else {
+            tokens.primary
+        };
+        painter.rect_filled(active_rect, CornerRadius { nw: 6, sw: 6, ne: 2, se: 2 }, active_col);
+    }
+
+    let inactive_start = (handle_x + gap).min(track_right);
+    if track_right - inactive_start > 2.0 {
+        let inactive_rect = Rect::from_min_max(pos2(inactive_start, track_top), pos2(track_right, track_bot));
+        painter.rect_filled(
+            inactive_rect,
+            CornerRadius { nw: 2, sw: 2, ne: 6, se: 6 },
+            tokens.surface_container_highest,
+        );
+        painter.circle_filled(pos2(track_right - 5.0, cy), 2.0, tokens.primary);
+    }
+
+    let handle_w = (4.2 - 1.6 * active_t).clamp(2.2, 5.0);
+    let handle_h = (24.0 + 3.0 * active_t).clamp(22.0, 28.0);
+    let handle_rect = Rect::from_center_size(pos2(handle_x, cy), vec2(handle_w, handle_h));
+    painter.rect_filled(handle_rect, CornerRadius::same(3), tokens.primary);
+
+    resp
+}
+
+pub fn m3_slider_u32(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    label: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    suffix: &str,
+) -> bool {
+    let mut f = *value as f32;
+    let resp = m3_slider_f32(
+        ui,
+        tokens,
+        Some(label),
+        &mut f,
+        (*range.start() as f32)..=(*range.end() as f32),
+        suffix,
+    );
+    let next = f.round() as u32;
+    if resp.changed() && next != *value {
+        *value = next;
+        true
+    } else {
+        false
+    }
+}
+
+/// Material Design 3 Expressive Switch (52x30dp track, balanced left/right breathing margin).
+pub fn m3_switch(ui: &mut Ui, tokens: &Md3Tokens, on: &mut bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(52.0, 30.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+
+    let ctx = ui.ctx();
+    let target = if *on { 1.0 } else { 0.0 };
+    let pos_t = spring(ctx, resp.id.with("sw_pos"), target, SpringSpec::EXPRESSIVE_FAST_SPATIAL);
+    let col_t = spring(ctx, resp.id.with("sw_col"), target, SpringSpec::EXPRESSIVE_FAST_EFFECTS);
+    let press_t = spring(
+        ctx,
+        resp.id.with("sw_prs"),
+        if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+    );
+
+    let painter = ui.painter();
+    let radius = CornerRadius::same(15);
+    let track_bg = lerp_color(tokens.surface_container_highest, tokens.primary, col_t);
+    painter.rect_filled(rect, radius, track_bg);
+
+    let thumb_x = (rect.left() + 15.0) + (rect.width() - 30.0) * pos_t;
+    let thumb_r = (8.0 + 3.0 * col_t + 1.5 * press_t).clamp(7.0, 12.5);
+    let thumb_col = lerp_color(tokens.outline, tokens.on_primary, col_t);
+    painter.circle_filled(pos2(thumb_x, rect.center().y), thumb_r, thumb_col);
+    resp
+}
+
+pub fn m3_switch_row(ui: &mut Ui, tokens: &Md3Tokens, title: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width().max(200.0), 38.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(egui::RichText::new(title).size(TYPE_BODY_MEDIUM).color(tokens.on_surface));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if m3_switch(ui, tokens, value).clicked() {
+                    changed = true;
+                }
+            });
+        },
+    );
+    changed
+}
+
+/// Borderless M3 Card Container (16dp radius, pure tonal elevation).
+pub fn m3_card(ui: &mut Ui, tokens: &Md3Tokens, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Frame::NONE
+        .fill(tokens.surface_container_low)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, add_contents);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum M3BtnVariant {
+    Filled,
+    Tonal,
+    Text,
+}
+
+pub fn m3_button(ui: &mut Ui, tokens: &Md3Tokens, label: &str, variant: M3BtnVariant) -> Response {
+    let font = FontId::new(TYPE_LABEL_LARGE, font_medium());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+    let h_pad = if variant == M3BtnVariant::Text { 12.0 } else { 18.0 };
+    let h = 36.0;
+    let w = (galley.size().x + h_pad * 2.0).max(56.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+
+    let ctx = ui.ctx();
+    let press_t = spring(
+        ctx,
+        resp.id.with("prs"),
+        if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+    );
+    let state_a = spring(
+        ctx,
+        resp.id.with("st"),
+        if resp.is_pointer_button_down_on() {
+            STATE_PRESS
+        } else if resp.has_focus() {
+            STATE_FOCUS
+        } else if resp.hovered() {
+            STATE_HOVER
+        } else {
+            0.0
+        },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+
+    let (base_bg, fg) = match variant {
+        M3BtnVariant::Filled => (tokens.primary, tokens.on_primary),
+        M3BtnVariant::Tonal => (tokens.secondary_container, tokens.on_secondary_container),
+        M3BtnVariant::Text => (Color32::TRANSPARENT, tokens.primary),
+    };
+    let bg = if state_a > 0.002 {
+        let under = if base_bg == Color32::TRANSPARENT { tokens.surface_container } else { base_bg };
+        Md3Tokens::state_layer(under, fg, state_a)
+    } else {
+        base_bg
+    };
+
+    let pill_r = h * 0.5;
+    let r = CornerRadius::same((pill_r + (10.0 - pill_r) * press_t).clamp(6.0, pill_r).round() as u8);
+    let draw_rect = rect.shrink(press_t.clamp(-0.2, 1.0));
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(draw_rect, r, bg);
+    }
+    ui.painter().text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    resp
+}
+
+pub fn m3_filter_chip(ui: &mut Ui, tokens: &Md3Tokens, label: &str, selected: bool) -> Response {
+    let font = FontId::new(TYPE_LABEL_MEDIUM, font_medium());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+    let w = (galley.size().x + 24.0).max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+
+    let ctx = ui.ctx();
+    let sel_t = spring(ctx, resp.id.with("sel"), if selected { 1.0 } else { 0.0 }, SpringSpec::EXPRESSIVE_FAST_EFFECTS);
+    let hov = spring(
+        ctx,
+        resp.id.with("hov"),
+        if resp.hovered() { STATE_HOVER } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+    let base_bg = lerp_color(tokens.surface_container, tokens.primary_container, sel_t);
+    let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_t);
+    let bg = if hov > 0.002 { Md3Tokens::state_layer(base_bg, fg, hov) } else { base_bg };
+    ui.painter().rect_filled(rect, CornerRadius::same((SHAPE_SM + sel_t * 4.0).round() as u8), bg);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    resp
+}
+
+/// Capsule-back reveal dropdown (AlphaInverted capsule mask, zero borders, zero overflow).
+pub fn m3_reveal_dropdown(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    options: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    let ctx = ui.ctx().clone();
+    let mut open = ctx.data_mut(|d| d.get_temp::<bool>(id.with("open")).unwrap_or(false));
+    let w = ui.available_width().clamp(160.0, 320.0);
+    let trigger_h = 36.0;
+
+    let (trigger_rect, trigger_resp) = ui.allocate_exact_size(vec2(w, trigger_h), Sense::click());
+    if trigger_resp.clicked() {
+        open = !open;
+    }
+
+    let hov_a = spring(
+        &ctx,
+        id.with("hov"),
+        if trigger_resp.is_pointer_button_down_on() {
+            STATE_PRESS
+        } else if trigger_resp.hovered() || open {
+            STATE_HOVER
+        } else {
+            0.0
+        },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+    let trigger_bg = Md3Tokens::state_layer(tokens.surface_container_high, tokens.on_surface, hov_a);
+    let trigger_r = CornerRadius::same((trigger_h * 0.5) as u8);
+    ui.painter().rect_filled(trigger_rect, trigger_r, trigger_bg);
+    let current = options.get(selected).copied().unwrap_or("请选择");
+    ui.painter().text(
+        trigger_rect.left_center() + vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        current,
+        FontId::proportional(TYPE_BODY_MEDIUM),
+        tokens.on_surface,
+    );
+
+    let open_t = spring(&ctx, id.with("t"), if open { 1.0 } else { 0.0 }, SpringSpec::DROPDOWN_REVEAL);
+    let mut picked = None;
+
+    if open_t > 0.005 {
+        let item_h = 34.0;
+        let pad = 6.0;
+        let gap = 6.0;
+        let panel_h = (options.len().max(1) as f32) * item_h + pad * 2.0;
+
+        let clip_top = trigger_rect.center().y;
+        let clip_rect = Rect::from_min_max(
+            pos2(trigger_rect.left() - 2.0, clip_top),
+            pos2(trigger_rect.right() + 2.0, trigger_rect.bottom() + gap + panel_h + 12.0),
+        );
+        let start_y = trigger_rect.center().y - panel_h;
+        let end_y = trigger_rect.bottom() + gap;
+        let panel_y = start_y + (end_y - start_y) * open_t;
+        let panel_rect = Rect::from_min_size(pos2(trigger_rect.left(), panel_y), vec2(w, panel_h));
+
+        let area_resp = Area::new(id.with("popup"))
+            .order(Order::Foreground)
+            .constrain(false)
+            .interactable(open && open_t > 0.5)
+            .fixed_pos(panel_rect.min)
+            .show(&ctx, |ui| {
+                ui.set_clip_rect(clip_rect);
+                ui.set_opacity(((open_t - 0.05) / 0.95).clamp(0.0, 1.0));
+                ui.painter().rect_filled(panel_rect, CornerRadius::same(16), tokens.surface_container_highest);
+
+                ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect.shrink(pad)), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_clip_rect(clip_rect);
+                    for (i, opt) in options.iter().enumerate() {
+                        let is_sel = i == selected;
+                        let (r, r_resp) = ui.allocate_exact_size(vec2(ui.available_width(), item_h), Sense::click());
+                        if is_sel {
+                            ui.painter().rect_filled(r, CornerRadius::same(SHAPE_MD as u8), tokens.secondary_container);
+                        } else if r_resp.hovered() {
+                            let bg = Md3Tokens::state_layer(tokens.surface_container_highest, tokens.on_surface, STATE_HOVER);
+                            ui.painter().rect_filled(r, CornerRadius::same(SHAPE_MD as u8), bg);
+                        }
+                        let fg = if is_sel { tokens.on_secondary_container } else { tokens.on_surface };
+                        ui.painter().text(
+                            r.left_center() + vec2(12.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            *opt,
+                            FontId::proportional(TYPE_BODY_MEDIUM),
+                            fg,
+                        );
+                        if r_resp.clicked() {
+                            picked = Some(i);
+                            open = false;
+                        }
+                    }
+                });
+            });
+
+        // Capsule cover repaint on Tooltip layer
+        let cap_painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with("cap")));
+        cap_painter.rect_filled(trigger_rect, trigger_r, trigger_bg);
+        cap_painter.text(
+            trigger_rect.left_center() + vec2(14.0, 0.0),
+            Align2::LEFT_CENTER,
+            current,
+            FontId::proportional(TYPE_BODY_MEDIUM),
+            tokens.on_surface,
+        );
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        } else if !trigger_resp.clicked()
+            && ctx.input(|i| i.pointer.any_pressed())
+            && let Some(ptr) = ctx.pointer_latest_pos()
+            && !area_resp.response.rect.contains(ptr)
+            && !trigger_rect.contains(ptr)
+        {
+            open = false;
+        }
+    }
+
+    ctx.data_mut(|d| d.insert_temp(id.with("open"), open));
+    picked
+}
+
+/// M3 Expressive 7-shape Morphing Polygon Loader (used in startup splash & loading states).
+pub fn draw_m3_polygon_loader(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    center: Pos2,
+    base_r: f32,
+    elapsed: f32,
+    color: Color32,
+) {
+    let target_step = (elapsed / 0.65).floor();
+    let step = spring(ctx, id, target_step, SpringSpec { damping: 0.6, stiffness: 200.0 });
+    let base_idx = step.floor();
+    let local_t = (step - base_idx).clamp(-0.25, 1.25);
+    let idx0 = (base_idx.rem_euclid(7.0) as usize) % 7;
+    let idx1 = (idx0 + 1) % 7;
+    let rot = elapsed * 0.45 + step * (PI * 0.5);
+
+    let steps = 64;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, color);
+    for i in 0..steps {
+        let theta = (i as f32 / steps as f32) * TAU;
+        let r0 = preset_radius(idx0, theta);
+        let r1 = preset_radius(idx1, theta);
+        let r = base_r * (r0 + (r1 - r0) * local_t);
+        let a = theta + rot;
+        mesh.colored_vertex(pos2(center.x + a.cos() * r, center.y + a.sin() * r), color);
+    }
+    for i in 0..steps {
+        mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % steps) as u32);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+fn preset_radius(idx: usize, theta: f32) -> f32 {
+    match idx {
+        0 => 0.96 + 0.16 * (theta * 10.0).cos(),
+        1 => 0.98 + 0.11 * (theta * 9.0).cos(),
+        2 => 0.96 + 0.10 * (theta * 5.0).cos(),
+        3 => {
+            let (c, s) = (theta.cos(), theta.sin());
+            1.0 / (c * c / 1.39 + s * s / 0.52).sqrt().max(0.2)
+        }
+        4 => 0.94 + 0.19 * (theta * 8.0).cos(),
+        5 => 0.94 + 0.22 * (theta * 4.0).cos(),
+        _ => {
+            let a = theta - 0.45;
+            1.0 / (a.cos().powi(2) / 1.25 + a.sin().powi(2) / 0.67).sqrt().max(0.2)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowChromeAction {
+    None,
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+/// Custom frameless M3 Window Controls (Minimize / Maximize / Close) + drag area.
+pub fn draw_window_controls(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    is_maximized: bool,
+) -> WindowChromeAction {
+    let mut action = WindowChromeAction::None;
+    let btn_w = 34.0;
+    let btn_h = 28.0;
+    let buttons = [
+        (WindowChromeAction::Minimize, "最小化"),
+        (WindowChromeAction::ToggleMaximize, if is_maximized { "还原" } else { "最大化" }),
+        (WindowChromeAction::Close, "关闭"),
+    ];
+    let ctx = ui.ctx().clone();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, (act, tip)) in buttons.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+            let is_close = *act == WindowChromeAction::Close;
+            let hov = spring(
+                &ctx,
+                Id::new(("m3-win-btn", i)),
+                if resp.is_pointer_button_down_on() { 1.0 } else if resp.hovered() { 0.7 } else { 0.0 },
+                SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+            );
+            if hov > 0.01 {
+                let bg = if is_close {
+                    lerp_color(Color32::TRANSPARENT, tokens.error_container, hov)
+                } else {
+                    Color32::from_rgba_unmultiplied(
+                        tokens.on_surface.r(),
+                        tokens.on_surface.g(),
+                        tokens.on_surface.b(),
+                        (hov * 0.14 * 255.0).round() as u8,
+                    )
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(14), bg);
+            }
+            let fg = if is_close && hov > 0.25 {
+                lerp_color(tokens.on_surface_variant, tokens.on_error_container, hov)
+            } else {
+                lerp_color(tokens.on_surface_variant, tokens.on_surface, hov)
+            };
+            let s = Stroke::new(1.5_f32, fg);
+            let c = r.center();
+            match act {
+                WindowChromeAction::Minimize => {
+                    ui.painter().line_segment([pos2(c.x - 5.0, c.y + 1.0), pos2(c.x + 5.0, c.y + 1.0)], s);
+                }
+                WindowChromeAction::ToggleMaximize => {
+                    if is_maximized {
+                        let front = Rect::from_center_size(pos2(c.x - 1.2, c.y + 1.2), vec2(8.0, 8.0));
+                        ui.painter().rect_stroke(front, CornerRadius::same(2), s, StrokeKind::Middle);
+                        ui.painter().line_segment([pos2(c.x - 2.0, c.y - 4.2), pos2(c.x + 4.4, c.y - 4.2)], s);
+                        ui.painter().line_segment([pos2(c.x + 4.4, c.y - 4.2), pos2(c.x + 4.4, c.y + 2.2)], s);
+                    } else {
+                        let sq = Rect::from_center_size(c, vec2(9.0, 9.0));
+                        ui.painter().rect_stroke(sq, CornerRadius::same(2), s, StrokeKind::Middle);
+                    }
+                }
+                WindowChromeAction::Close => {
+                    ui.painter().line_segment([pos2(c.x - 4.5, c.y - 4.5), pos2(c.x + 4.5, c.y + 4.5)], s);
+                    ui.painter().line_segment([pos2(c.x + 4.5, c.y - 4.5), pos2(c.x - 4.5, c.y + 4.5)], s);
+                }
+                WindowChromeAction::None => {}
+            }
+            if resp.on_hover_text(*tip).clicked() {
+                action = *act;
+            }
+        }
+    });
+    action
+}
+
+/// 8-way frameless window edge resize handles using `ViewportCommand::BeginResize`.
+pub fn handle_frameless_resize(ctx: &egui::Context, win_rect: Rect, is_maximized: bool) {
+    if is_maximized {
+        return;
+    }
+    let Some(pos) = ctx.pointer_latest_pos() else { return };
+    let m = 6.0_f32;
+    let left = pos.x <= win_rect.left() + m;
+    let right = pos.x >= win_rect.right() - m;
+    let top = pos.y <= win_rect.top() + m;
+    let bottom = pos.y >= win_rect.bottom() - m;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((ResizeDirection::NorthWest, CursorIcon::ResizeNwSe)),
+        (_, true, true, _) => Some((ResizeDirection::NorthEast, CursorIcon::ResizeNeSw)),
+        (true, _, _, true) => Some((ResizeDirection::SouthWest, CursorIcon::ResizeNeSw)),
+        (_, true, _, true) => Some((ResizeDirection::SouthEast, CursorIcon::ResizeNwSe)),
+        (true, _, _, _) => Some((ResizeDirection::West, CursorIcon::ResizeHorizontal)),
+        (_, true, _, _) => Some((ResizeDirection::East, CursorIcon::ResizeHorizontal)),
+        (_, _, true, _) => Some((ResizeDirection::North, CursorIcon::ResizeVertical)),
+        (_, _, _, true) => Some((ResizeDirection::South, CursorIcon::ResizeVertical)),
+        _ => None,
+    };
+
+    if let Some((resize_dir, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(resize_dir));
+        }
+    }
+}

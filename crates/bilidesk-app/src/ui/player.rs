@@ -11,7 +11,9 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Vec2, Vie
 use parking_lot::Mutex;
 
 use crate::state::{AppCmd, AppState, PlayerKind};
-use crate::theme::{color_from_u32, Md3Tokens};
+use crate::theme::{
+    color_from_u32, m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, Md3Tokens,
+};
 use crate::video::{windows_gl_get_proc_address, GlVideoRenderer};
 
 pub fn render_player_viewport(
@@ -480,24 +482,21 @@ fn render_video_stage(
     ui.painter().rect_filled(ctrl_rect, 0.0, Color32::from_rgb(20, 20, 26));
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
         ui.vertical(|ui| {
-            // Progress Bar (VOD & Local only)
+            // Progress Bar (VOD & Local only — M3 Expressive Slider!)
             if state.player.kind != PlayerKind::Live {
-                let dur = mpv_state.duration.max(0.01);
-                let mut pos = mpv_state.position.clamp(0.0, dur);
-                let slider_resp = ui.add_sized(
-                    [ctrl_rect.width() - 16.0, 14.0],
-                    egui::Slider::new(&mut pos, 0.0..=dur).show_value(false),
-                );
+                let dur = mpv_state.duration.max(0.01) as f32;
+                let mut pos = (mpv_state.position as f32).clamp(0.0, dur);
+                let slider_resp = m3_slider_f32(ui, tokens, None, &mut pos, 0.0..=dur, "");
                 if slider_resp.changed() {
                     if let Some(mpv) = &state.mpv {
-                        let _ = mpv.seek_absolute(pos);
+                        let _ = mpv.seek_absolute(pos as f64);
                     }
-                    state.player.danmaku_engine.seek(pos);
+                    state.player.danmaku_engine.seek(pos as f64);
                 }
                 if slider_resp.hovered() {
                     if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
                         let ratio = ((ptr.x - slider_resp.rect.min.x) / slider_resp.rect.width().max(1.0)).clamp(0.0, 1.0);
-                        let hover_sec = ratio as f64 * dur;
+                        let hover_sec = ratio as f64 * dur as f64;
                         let ch_name = state
                             .player
                             .chapters
@@ -567,16 +566,15 @@ fn render_video_stage(
                             let _ = mpv.toggle_mute();
                         }
                     }
-                    let mut vol = state.settings.player_volume;
-                    if ui
-                        .add_sized([70.0, 14.0], egui::Slider::new(&mut vol, 0.0..=100.0).show_value(false))
-                        .changed()
-                    {
-                        state.settings.player_volume = vol;
-                        if let Some(mpv) = &state.mpv {
-                            let _ = mpv.set_volume(vol);
+                    let mut vol = state.settings.player_volume as f32;
+                    ui.allocate_ui(egui::vec2(88.0, 26.0), |ui| {
+                        if m3_slider_f32(ui, tokens, None, &mut vol, 0.0..=100.0, "").changed() {
+                            state.settings.player_volume = vol as f64;
+                            if let Some(mpv) = &state.mpv {
+                                let _ = mpv.set_volume(vol as f64);
+                            }
                         }
-                    }
+                    });
 
                     // Speed selector (VOD/Local)
                     if state.player.kind != PlayerKind::Live {
@@ -615,10 +613,10 @@ fn render_video_stage(
     });
 
     // ControlBar Popups
-    render_control_popups(state, ui.ctx());
+    render_control_popups(state, ui.ctx(), tokens);
 }
 
-fn render_control_popups(state: &mut AppState, ctx: &egui::Context) {
+fn render_control_popups(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
     if state.player.show_quality_popup {
         egui::Window::new("切换清晰度")
             .collapsible(false)
@@ -706,14 +704,14 @@ fn render_control_popups(state: &mut AppState, ctx: &egui::Context) {
             .resizable(false)
             .show(ctx, |ui| {
                 let mut ch = false;
-                ch |= ui.checkbox(&mut state.settings.danmaku_enabled, "开启弹幕").changed();
-                ch |= ui.checkbox(&mut state.settings.danmaku_pill_background, "圆角胶囊底衬").changed();
-                ch |= ui.checkbox(&mut state.settings.danmaku_smart_filter, "智能屏蔽").changed();
-                ch |= ui.checkbox(&mut state.settings.danmaku_colorful, "彩色弹幕").changed();
-                ch |= ui.add(egui::Slider::new(&mut state.settings.danmaku_area_percent, 25..=100).text("区域 %")).changed();
-                ch |= ui.add(egui::Slider::new(&mut state.settings.danmaku_opacity_percent, 20..=100).text("透明度 %")).changed();
-                ch |= ui.add(egui::Slider::new(&mut state.settings.danmaku_font_scale_percent, 50..=300).text("字号 %")).changed();
-                ch |= ui.add(egui::Slider::new(&mut state.settings.danmaku_speed_level, 0..=4).text("速度")).changed();
+                ch |= m3_switch_row(ui, tokens, "开启弹幕", &mut state.settings.danmaku_enabled);
+                ch |= m3_switch_row(ui, tokens, "圆角胶囊底衬", &mut state.settings.danmaku_pill_background);
+                ch |= m3_switch_row(ui, tokens, "智能屏蔽", &mut state.settings.danmaku_smart_filter);
+                ch |= m3_switch_row(ui, tokens, "彩色弹幕", &mut state.settings.danmaku_colorful);
+                ch |= m3_slider_u32(ui, tokens, "显示区域", &mut state.settings.danmaku_area_percent, 25..=100, "%");
+                ch |= m3_slider_u32(ui, tokens, "透明度", &mut state.settings.danmaku_opacity_percent, 20..=100, "%");
+                ch |= m3_slider_u32(ui, tokens, "字号", &mut state.settings.danmaku_font_scale_percent, 50..=300, "%");
+                ch |= m3_slider_u32(ui, tokens, "速度", &mut state.settings.danmaku_speed_level, 0..=4, "");
                 if ch {
                     state.save_settings();
                 }
@@ -788,24 +786,19 @@ fn render_control_popups(state: &mut AppState, ctx: &egui::Context) {
 }
 
 fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
-    ui.horizontal(|ui| {
-        if ui.selectable_label(state.player.info_tab == 0, RichText::new("简介").strong()).clicked() {
-            state.player.info_tab = 0;
-        }
-        if ui
-            .selectable_label(
-                state.player.info_tab == 1,
-                RichText::new(format!("评论 ({})", state.player.comment_total)).strong(),
-            )
-            .clicked()
-        {
-            state.player.info_tab = 1;
-            if state.player.emotes.is_empty() {
-                state.send(AppCmd::LoadEmotes);
-            }
-        }
-    });
-    ui.separator();
+    let comment_lbl = format!("评论 ({})", state.player.comment_total);
+    if m3_sliding_tabs(
+        ui,
+        tokens,
+        egui::Id::new("player-info-tabs"),
+        &[(0usize, "简介"), (1, comment_lbl.as_str())],
+        &mut state.player.info_tab,
+    ) && state.player.info_tab == 1
+        && state.player.emotes.is_empty()
+    {
+        state.send(AppCmd::LoadEmotes);
+    }
+    ui.add_space(10.0);
 
     if state.player.info_tab == 0 {
         let Some(detail) = state.player.detail.clone() else {
@@ -949,16 +942,21 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     } else {
         // Comments Tab
         let oid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
-        ui.horizontal(|ui| {
-            if ui.selectable_label(state.player.comment_mode == 3, "按热度").clicked() {
-                state.player.comment_mode = 3;
-                state.send(AppCmd::LoadComments { oid, comment_type: 1, mode: 3, reset: true });
-            }
-            if ui.selectable_label(state.player.comment_mode == 2, "按时间").clicked() {
-                state.player.comment_mode = 2;
-                state.send(AppCmd::LoadComments { oid, comment_type: 1, mode: 2, reset: true });
-            }
-        });
+        if m3_sliding_tabs(
+            ui,
+            tokens,
+            egui::Id::new("player-comment-sort"),
+            &[(3i32, "按热度"), (2, "按时间")],
+            &mut state.player.comment_mode,
+        ) {
+            state.send(AppCmd::LoadComments {
+                oid,
+                comment_type: 1,
+                mode: state.player.comment_mode,
+                reset: true,
+            });
+        }
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 95.0).max(120.0), 30.0],
