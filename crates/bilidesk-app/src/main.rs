@@ -24,6 +24,7 @@ struct BiliDeskApp {
     gl_renderer: Arc<Mutex<GlVideoRenderer>>,
     start_instant: Instant,
     last_dwm_sync: Instant,
+    cached_surface_rgba: [f32; 4],
     splash_frames: u32,
     splash_elapsed: f32,
     splash_done: bool,
@@ -31,13 +32,28 @@ struct BiliDeskApp {
 
 impl BiliDeskApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let state = AppState::new(cc.egui_ctx.clone());
+        let mut state = AppState::new(cc.egui_ctx.clone());
         configure_fonts(&cc.egui_ctx, &state.settings.ui_font_family);
+
+        // Pre-apply MD3 theme & pre-build Monet logo BEFORE frame 1 to eliminate black flash & stutter!
+        let system_dark = cc.egui_ctx.style().visuals.dark_mode;
+        let tokens = Md3Tokens::from_settings(&state.settings, system_dark);
+        tokens.apply(&cc.egui_ctx);
+        state.monet_logo_tex = build_monet_logo_texture(&cc.egui_ctx, tokens.primary);
+        state.monet_logo_color = tokens.primary;
+        platform::sync_windows_dwm_chrome(tokens.is_dark);
+
+        let cached_surface_rgba = tokens.surface.to_normalized_gamma_f32();
+        spring_reset(&cc.egui_ctx, Id::new("m3-splash-pop"), 0.84, 0.0);
+        spring_reset(&cc.egui_ctx, Id::new("m3-splash-fly"), 0.0, 0.0);
+        spring_reset(&cc.egui_ctx, Id::new("m3-splash-veil"), 1.0, 0.0);
+
         Self {
             state,
             gl_renderer: Arc::new(Mutex::new(GlVideoRenderer::default())),
             start_instant: Instant::now(),
-            last_dwm_sync: Instant::now() - Duration::from_secs(10),
+            last_dwm_sync: Instant::now(),
+            cached_surface_rgba,
             splash_frames: 0,
             splash_elapsed: 0.0,
             splash_done: false,
@@ -46,15 +62,21 @@ impl BiliDeskApp {
 }
 
 impl eframe::App for BiliDeskApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Match exact MD3 surface color from frame 0 -> ZERO black flash on launch!
+        self.cached_surface_rgba
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.state.drain_events(ctx);
 
         let system_dark = ctx.style().visuals.dark_mode;
         let tokens = Md3Tokens::from_settings(&self.state.settings, system_dark);
         tokens.apply(ctx);
+        self.cached_surface_rgba = tokens.surface.to_normalized_gamma_f32();
 
         // Keep Windows 11 DWM rounded corners & borderless fullscreen chrome in sync
-        if self.last_dwm_sync.elapsed() >= Duration::from_millis(180) {
+        if self.last_dwm_sync.elapsed() >= Duration::from_millis(160) {
             self.last_dwm_sync = Instant::now();
             platform::sync_windows_dwm_chrome(tokens.is_dark);
         }
@@ -67,48 +89,48 @@ impl eframe::App for BiliDeskApp {
 
         let screen_rect = ctx.screen_rect();
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+        let raw_dt = ctx.input(|i| i.stable_dt);
+        // Clamp early frames so initial font/GL upload spikes never cause a visible jump/stutter
+        let dt = if self.splash_frames < 4 {
+            raw_dt.clamp(1.0 / 240.0, 1.0 / 60.0)
+        } else {
+            raw_dt.clamp(1.0 / 240.0, 0.033)
+        };
 
-        // --- Seamless Scale-Expand + Hero-Logo Launch Animation (ZERO black background!) ---
-        // Phase 1 (0.00s -> 0.30s): Tonal launch card pops in (scale 0.78 -> 1.0) on clean M3 surface,
-        //                           with Monet cat logo + 7-shape polygon loader.
-        // Phase 2 (0.30s -> ~0.80s): Launch card expands elastically to full viewport & fades out,
-        //                            while the EXACT same logo flies continuously to the top-left rail slot!
+        // --- Butter-Smooth Launch Animation (ZERO black flash, ZERO mid-flight stutter!) ---
         let mut pop_t = 1.0_f32;
         let mut fly_t = 1.0_f32;
         let mut veil_alpha = 0.0_f32;
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
-            if self.splash_frames <= 1 {
-                spring_reset(ctx, Id::new("m3-splash-pop"), 0.76, 0.0);
-                spring_reset(ctx, Id::new("m3-splash-fly"), 0.0, 0.0);
-                spring_reset(ctx, Id::new("m3-splash-veil"), 1.0, 0.0);
-                pop_t = 0.76;
+            if self.splash_frames <= 2 {
+                // Let GPU settle on clean surface without advancing spring into a stutter jump
+                pop_t = 0.84;
                 fly_t = 0.0;
                 veil_alpha = 1.0;
             } else {
-                self.splash_elapsed += dt.min(0.033);
+                self.splash_elapsed += dt;
                 pop_t = spring(
                     ctx,
                     Id::new("m3-splash-pop"),
                     1.0,
                     SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
                 );
-                let start_fly = self.splash_elapsed >= 0.30;
+                let start_fly = self.splash_elapsed >= 0.22;
                 fly_t = spring(
                     ctx,
                     Id::new("m3-splash-fly"),
                     if start_fly { 1.0 } else { 0.0 },
                     SpringSpec::SPLASH_EXPAND,
                 );
-                let start_fade = start_fly && fly_t >= 0.32;
+                let start_fade = start_fly && fly_t >= 0.24;
                 veil_alpha = spring(
                     ctx,
                     Id::new("m3-splash-veil"),
                     if start_fade { 0.0 } else { 1.0 },
                     SpringSpec {
                         damping: 1.0,
-                        stiffness: 300.0,
+                        stiffness: 340.0,
                     },
                 );
                 if start_fade && fly_t >= 0.992 && veil_alpha <= 0.01 {

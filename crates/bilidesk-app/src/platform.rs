@@ -9,6 +9,7 @@ mod imp {
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
+    const GCLP_HBRBACKGROUND: i32 = -10;
 
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWCP_ROUND: u32 = 2;
@@ -28,6 +29,8 @@ mod imp {
     type GetWindowRectFn = unsafe extern "system" fn(Hwnd, *mut RectWin) -> Bool;
     type MonitorFromWindowFn = unsafe extern "system" fn(Hwnd, u32) -> *mut c_void;
     type GetMonitorInfoWFn = unsafe extern "system" fn(*mut c_void, *mut MonitorInfo) -> Bool;
+    type SetClassLongPtrWFn = unsafe extern "system" fn(Hwnd, i32, isize) -> isize;
+    type CreateSolidBrushFn = unsafe extern "system" fn(u32) -> *mut c_void;
 
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
@@ -49,6 +52,7 @@ mod imp {
     struct WinApi {
         _dwm_lib: libloading::Library,
         _user_lib: libloading::Library,
+        _gdi_lib: libloading::Library,
         dwm_set_attr: DwmSetWindowAttributeFn,
         enum_windows: EnumWindowsFn,
         get_wnd_pid: GetWindowThreadProcessIdFn,
@@ -57,6 +61,9 @@ mod imp {
         get_window_rect: GetWindowRectFn,
         monitor_from_window: MonitorFromWindowFn,
         get_monitor_info: GetMonitorInfoWFn,
+        set_class_long_ptr: Option<SetClassLongPtrWFn>,
+        dark_brush: isize,
+        light_brush: isize,
     }
 
     unsafe impl Send for WinApi {}
@@ -69,6 +76,7 @@ mod imp {
             .get_or_init(|| unsafe {
                 let dwm_lib = libloading::Library::new("dwmapi.dll").ok()?;
                 let user_lib = libloading::Library::new("user32.dll").ok()?;
+                let gdi_lib = libloading::Library::new("gdi32.dll").ok()?;
                 let dwm_set_attr = *dwm_lib
                     .get::<DwmSetWindowAttributeFn>(b"DwmSetWindowAttribute\0")
                     .ok()?;
@@ -87,9 +95,23 @@ mod imp {
                 let get_monitor_info = *user_lib
                     .get::<GetMonitorInfoWFn>(b"GetMonitorInfoW\0")
                     .ok()?;
+                let set_class_long_ptr = user_lib
+                    .get::<SetClassLongPtrWFn>(b"SetClassLongPtrW\0")
+                    .ok()
+                    .map(|f| *f);
+                let (dark_brush, light_brush) = gdi_lib
+                    .get::<CreateSolidBrushFn>(b"CreateSolidBrush\0")
+                    .ok()
+                    .map(|f| {
+                        let cb = *f;
+                        // COLORREF is 0x00BBGGRR
+                        (cb(0x00161414) as isize, cb(0x00F8F6F8) as isize)
+                    })
+                    .unwrap_or((0, 0));
                 Some(WinApi {
                     _dwm_lib: dwm_lib,
                     _user_lib: user_lib,
+                    _gdi_lib: gdi_lib,
                     dwm_set_attr,
                     enum_windows,
                     get_wnd_pid,
@@ -98,6 +120,9 @@ mod imp {
                     get_window_rect,
                     monitor_from_window,
                     get_monitor_info,
+                    set_class_long_ptr,
+                    dark_brush,
+                    light_brush,
                 })
             })
             .as_ref()
@@ -171,6 +196,18 @@ mod imp {
                 &dark_val as *const i32 as *const c_void,
                 std::mem::size_of::<i32>() as u32,
             );
+
+            // Replace Win32 class white background brush so new/resizing viewports NEVER flash white!
+            if let Some(set_cls) = ctx.api.set_class_long_ptr {
+                let brush = if ctx.dark_mode {
+                    ctx.api.dark_brush
+                } else {
+                    ctx.api.light_brush
+                };
+                if brush != 0 {
+                    let _ = set_cls(hwnd, GCLP_HBRBACKGROUND, brush);
+                }
+            }
         }
         1
     }

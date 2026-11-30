@@ -36,6 +36,80 @@ pub fn trigger_m3_ripple(ctx: &egui::Context, id: Id, origin: Pos2) {
     ctx.request_repaint();
 }
 
+/// Clamp a 2D point strictly inside a rounded rectangle of corner radius `r`.
+fn clamp_to_rounded_rect(p: Pos2, rect: Rect, r: f32) -> Pos2 {
+    let r = r.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let x = p.x.clamp(rect.left(), rect.right());
+    let y = p.y.clamp(rect.top(), rect.bottom());
+    if r <= 0.5 {
+        return pos2(x, y);
+    }
+    let corners = [
+        (rect.left() + r, rect.top() + r, x < rect.left() + r && y < rect.top() + r),
+        (rect.right() - r, rect.top() + r, x > rect.right() - r && y < rect.top() + r),
+        (rect.left() + r, rect.bottom() - r, x < rect.left() + r && y > rect.bottom() - r),
+        (rect.right() - r, rect.bottom() - r, x > rect.right() - r && y > rect.bottom() - r),
+    ];
+    for (cx, cy, in_corner) in corners {
+        if in_corner {
+            let dx = x - cx;
+            let dy = y - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > r && dist > 1e-4 {
+                let s = r / dist;
+                return pos2(cx + dx * s, cy + dy * s);
+            }
+        }
+    }
+    pos2(x, y)
+}
+
+pub fn paint_m3_ripple_rounded(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    clip_rect: Rect,
+    corner_radius: f32,
+    color: Color32,
+) {
+    let Some(st) = ctx.data_mut(|d| d.get_temp::<RippleState>(id.with("m3_ripple"))) else {
+        return;
+    };
+    let dur = 0.40_f32;
+    let elapsed = st.started.elapsed().as_secs_f32();
+    if elapsed >= dur {
+        ctx.data_mut(|d| d.remove::<RippleState>(id.with("m3_ripple")));
+        return;
+    }
+    let t = (elapsed / dur).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    // Max radius reaches the farthest corner of clip_rect, strictly clamped inside its rounded boundary
+    let max_r = clip_rect
+        .center()
+        .distance(st.origin)
+        + clip_rect.size().length() * 0.52;
+    let radius = 4.0 + max_r * ease;
+    let alpha = ((1.0 - t).powf(1.35) * 0.26 * 255.0).round() as u8;
+    if alpha > 0 {
+        let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+        let center = clamp_to_rounded_rect(st.origin, clip_rect, corner_radius);
+        let steps = 48usize;
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(center, col);
+        for i in 0..steps {
+            let a = (i as f32 / steps as f32) * TAU;
+            let raw = pos2(st.origin.x + a.cos() * radius, st.origin.y + a.sin() * radius);
+            let clamped = clamp_to_rounded_rect(raw, clip_rect, corner_radius);
+            mesh.colored_vertex(clamped, col);
+        }
+        for i in 0..steps {
+            mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % steps) as u32);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+    ctx.request_repaint();
+}
+
 pub fn paint_m3_ripple(
     ctx: &egui::Context,
     painter: &Painter,
@@ -43,28 +117,7 @@ pub fn paint_m3_ripple(
     clip_rect: Rect,
     color: Color32,
 ) {
-    let Some(st) = ctx.data_mut(|d| d.get_temp::<RippleState>(id.with("m3_ripple"))) else {
-        return;
-    };
-    let dur = 0.42_f32;
-    let elapsed = st.started.elapsed().as_secs_f32();
-    if elapsed >= dur {
-        ctx.data_mut(|d| d.remove::<RippleState>(id.with("m3_ripple")));
-        return;
-    }
-    let t = (elapsed / dur).clamp(0.0, 1.0);
-    // Ease-out cubic for expansion, smooth fade-out for opacity
-    let ease = 1.0 - (1.0 - t).powi(3);
-    let max_r = clip_rect.size().length() * 0.85 + 8.0;
-    let radius = 4.0 + max_r * ease;
-    let alpha = ((1.0 - t).powf(1.35) * 0.28 * 255.0).round() as u8;
-    if alpha > 0 {
-        let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
-        painter
-            .with_clip_rect(clip_rect)
-            .circle_filled(st.origin, radius, col);
-    }
-    ctx.request_repaint();
+    paint_m3_ripple_rounded(ctx, painter, id, clip_rect, 12.0, color);
 }
 
 /// Crisp vector icons for original BiliDesk 4-item Navigation Rail.
@@ -238,18 +291,27 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
     let s = Stroke::new((1.65 * u).clamp(1.2, 2.2), color);
     match icon {
         M3Icon::Refresh => {
+            // Clockwise 280-degree circular arrow with arrowhead pointing clockwise at the end!
             let r = 5.6 * u;
-            let pts: Vec<Pos2> = (0..=18)
+            let start_a = -PI * 0.85;
+            let end_a = start_a + TAU * 0.78;
+            let pts: Vec<Pos2> = (0..=20)
                 .map(|i| {
-                    let a = -0.35 + (i as f32 / 18.0) * (TAU * 0.78);
+                    let a = start_a + (i as f32 / 20.0) * (end_a - start_a);
                     pos2(c.x + a.cos() * r, c.y + a.sin() * r)
                 })
                 .collect();
             painter.add(Shape::line(pts, s));
-            // Arrow head at start (-0.35 rad)
-            let tip = pos2(c.x + (-0.35_f32).cos() * r, c.y + (-0.35_f32).sin() * r);
-            painter.line_segment([tip, pos2(tip.x - 3.6 * u, tip.y - 0.6 * u)], s);
-            painter.line_segment([tip, pos2(tip.x - 0.4 * u, tip.y - 3.8 * u)], s);
+            // Arrowhead at `end_a` pointing along clockwise tangent (-sin(a), cos(a))
+            let tip = pos2(c.x + end_a.cos() * r, c.y + end_a.sin() * r);
+            let tx = -end_a.sin();
+            let ty = end_a.cos();
+            let nx = end_a.cos();
+            let ny = end_a.sin();
+            let wing1 = pos2(tip.x - tx * 3.8 * u - nx * 1.4 * u, tip.y - ty * 3.8 * u - ny * 1.4 * u);
+            let wing2 = pos2(tip.x - tx * 1.6 * u + nx * 3.4 * u, tip.y - ty * 1.6 * u + ny * 3.4 * u);
+            painter.line_segment([tip, wing1], s);
+            painter.line_segment([tip, wing2], s);
         }
         M3Icon::Sun => {
             painter.circle_stroke(c, 3.4 * u, s);
@@ -710,7 +772,7 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
     let mut changed = false;
 
     for (i, &(val, _, _)) in items.iter().enumerate() {
-        let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 54.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 62.0), Sense::click());
         if resp.clicked() {
             let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
             trigger_m3_ripple(&ctx, Id::new("bili-rail-item").with(i), origin);
@@ -765,11 +827,11 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
     let stretch = (vel_y.abs() * 0.012).clamp(0.0, 8.0);
     let pill_rect = Rect::from_center_size(
         pos2(rects[selected_idx].center().x, pill_y),
-        vec2((56.0 - stretch * 0.25).max(48.0), 52.0 + stretch),
+        vec2((56.0 - stretch * 0.25).max(48.0), 60.0 + stretch),
     );
     painter.rect_filled(pill_rect, CornerRadius::same(14), tokens.primary_container);
 
-    // Layer 4: crisp icons & labels + click ripple
+    // Layer 4: crisp icons & labels + rounded ripple (symmetrical top/bottom breathing margin!)
     for (i, (&(val, icon, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
         let selected = val == *current;
         let sel_fx = spring(
@@ -778,12 +840,12 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
             if selected { 1.0 } else { 0.0 },
             SpringSpec::EXPRESSIVE_FAST_EFFECTS,
         );
-        paint_m3_ripple(&ctx, painter, Id::new("bili-rail-item").with(i), *rect, tokens.primary);
+        paint_m3_ripple_rounded(&ctx, painter, Id::new("bili-rail-item").with(i), *rect, 14.0, tokens.primary);
         let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
         let cutout = lerp_color(tokens.surface_container_low, tokens.primary_container, sel_fx);
-        draw_rail_icon(painter, rect.center_top() + vec2(0.0, 19.0), icon, fg, cutout, selected);
+        draw_rail_icon(painter, pos2(rect.center().x, rect.center().y - 9.5), icon, fg, cutout, selected);
         painter.text(
-            rect.center_bottom() - vec2(0.0, 10.0),
+            pos2(rect.center().x, rect.center().y + 15.0),
             Align2::CENTER_CENTER,
             label,
             FontId::new(TYPE_LABEL_SMALL, font_medium()),
@@ -1474,8 +1536,9 @@ pub fn draw_m3_polygon_loader(
     let idx1 = (idx0 + 1) % 7;
     let rot = elapsed * 0.45 + step * (PI * 0.5);
 
-    let steps = 64;
+    let steps = 96usize;
     let mut mesh = Mesh::default();
+    let mut outline = Vec::with_capacity(steps);
     mesh.colored_vertex(center, color);
     for i in 0..steps {
         let theta = (i as f32 / steps as f32) * TAU;
@@ -1483,12 +1546,16 @@ pub fn draw_m3_polygon_loader(
         let r1 = preset_radius(idx1, theta);
         let r = base_r * (r0 + (r1 - r0) * local_t);
         let a = theta + rot;
-        mesh.colored_vertex(pos2(center.x + a.cos() * r, center.y + a.sin() * r), color);
+        let p = pos2(center.x + a.cos() * r, center.y + a.sin() * r);
+        mesh.colored_vertex(p, color);
+        outline.push(p);
     }
     for i in 0..steps {
         mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % steps) as u32);
     }
     painter.add(Shape::mesh(mesh));
+    // Feathering anti-aliased closed stroke along exact perimeter to eliminate jagged edges!
+    painter.add(Shape::closed_line(outline, Stroke::new(1.3_f32, color)));
 }
 
 fn preset_radius(idx: usize, theta: f32) -> f32 {
@@ -1658,4 +1725,168 @@ pub fn handle_frameless_resize(ctx: &egui::Context, win_rect: Rect, is_maximized
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(resize_dir));
         }
     }
+}
+
+/// Bilibili native 5-button action bar icons (matching user's screenshot: solid ThumbUp / Coin / Star / Cache Folder / Share Arrow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BiliActionIcon {
+    Like,
+    Coin,
+    Favorite,
+    Cache,
+    Share,
+}
+
+pub fn draw_bili_action_icon(
+    painter: &Painter,
+    c: Pos2,
+    icon: BiliActionIcon,
+    color: Color32,
+    bg_cutout: Color32,
+    size: f32,
+) {
+    let u = size / 22.0;
+    match icon {
+        BiliActionIcon::Like => {
+            // Solid Bilibili thumbs-up: left cuff bar + raised thumb + palm
+            let cuff = Rect::from_min_max(
+                pos2(c.x - 8.2 * u, c.y - 1.2 * u),
+                pos2(c.x - 5.0 * u, c.y + 7.2 * u),
+            );
+            painter.rect_filled(cuff, CornerRadius::same((1.6 * u).max(1.0) as u8), color);
+            let palm = vec![
+                pos2(c.x - 3.6 * u, c.y - 1.2 * u),
+                pos2(c.x - 0.6 * u, c.y - 8.2 * u),
+                pos2(c.x + 1.8 * u, c.y - 8.2 * u),
+                pos2(c.x + 2.4 * u, c.y - 6.2 * u),
+                pos2(c.x + 1.4 * u, c.y - 2.0 * u),
+                pos2(c.x + 7.4 * u, c.y - 2.0 * u),
+                pos2(c.x + 8.4 * u, c.y - 0.6 * u),
+                pos2(c.x + 6.8 * u, c.y + 6.8 * u),
+                pos2(c.x + 5.2 * u, c.y + 7.4 * u),
+                pos2(c.x - 3.6 * u, c.y + 7.4 * u),
+            ];
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(pos2(c.x + 1.0 * u, c.y + 2.2 * u), color);
+            for &p in &palm {
+                mesh.colored_vertex(p, color);
+            }
+            let n = palm.len() as u32;
+            for i in 0..n {
+                mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % n));
+            }
+            painter.add(Shape::mesh(mesh));
+            painter.add(Shape::closed_line(palm, Stroke::new(1.1 * u, color)));
+        }
+        BiliActionIcon::Coin => {
+            // Solid coin circle with cutout Bilibili '币' glyph inside!
+            painter.circle_filled(c, 8.6 * u, color);
+            let s = Stroke::new((1.7 * u).max(1.2), bg_cutout);
+            // Top bar of 币
+            painter.line_segment([pos2(c.x - 4.2 * u, c.y - 4.0 * u), pos2(c.x + 4.2 * u, c.y - 4.0 * u)], s);
+            // Center vertical stem
+            painter.line_segment([pos2(c.x, c.y - 4.0 * u), pos2(c.x, c.y + 5.2 * u)], s);
+            // Arch legs on left & right
+            let arch: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = PI + (i as f32 / 10.0) * PI;
+                    pos2(c.x + a.cos() * 4.0 * u, c.y + 1.0 * u + a.sin() * 2.8 * u)
+                })
+                .collect();
+            painter.add(Shape::line(arch, s));
+            painter.line_segment([pos2(c.x - 4.0 * u, c.y + 1.0 * u), pos2(c.x - 4.0 * u, c.y + 3.8 * u)], s);
+            painter.line_segment([pos2(c.x + 4.0 * u, c.y + 1.0 * u), pos2(c.x + 4.0 * u, c.y + 3.8 * u)], s);
+        }
+        BiliActionIcon::Favorite => {
+            // Solid rounded 5-point star
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let a = -PI * 0.5 + i as f32 * (TAU / 10.0);
+                let r = if i % 2 == 0 { 9.0 * u } else { 4.3 * u };
+                pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+            }
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(c, color);
+            for &p in &pts {
+                mesh.colored_vertex(p, color);
+            }
+            for i in 0..10u32 {
+                mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % 10));
+            }
+            painter.add(Shape::mesh(mesh));
+            painter.add(Shape::closed_line(pts, Stroke::new(1.2 * u, color)));
+        }
+        BiliActionIcon::Cache => {
+            // Solid folder with cutout download arrow inside!
+            let tab = Rect::from_min_max(
+                pos2(c.x - 8.4 * u, c.y - 6.8 * u),
+                pos2(c.x - 1.4 * u, c.y - 3.6 * u),
+            );
+            painter.rect_filled(tab, CornerRadius::same((2.2 * u) as u8), color);
+            let body = Rect::from_min_max(
+                pos2(c.x - 8.4 * u, c.y - 4.6 * u),
+                pos2(c.x + 8.4 * u, c.y + 6.8 * u),
+            );
+            painter.rect_filled(body, CornerRadius::same((3.0 * u) as u8), color);
+            let s = Stroke::new((1.8 * u).max(1.2), bg_cutout);
+            painter.line_segment([pos2(c.x, c.y - 2.0 * u), pos2(c.x, c.y + 3.6 * u)], s);
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x - 2.8 * u, c.y + 1.0 * u),
+                    pos2(c.x, c.y + 3.8 * u),
+                    pos2(c.x + 2.8 * u, c.y + 1.0 * u),
+                ],
+                s,
+            ));
+        }
+        BiliActionIcon::Share => {
+            // Solid curved forward-share arrow
+            let pts = vec![
+                pos2(c.x + 8.6 * u, c.y - 1.2 * u),
+                pos2(c.x + 1.8 * u, c.y - 7.4 * u),
+                pos2(c.x + 1.8 * u, c.y - 3.8 * u),
+                pos2(c.x - 3.6 * u, c.y - 3.2 * u),
+                pos2(c.x - 7.8 * u, c.y + 1.4 * u),
+                pos2(c.x - 8.2 * u, c.y + 6.6 * u),
+                pos2(c.x - 4.6 * u, c.y + 2.6 * u),
+                pos2(c.x + 1.8 * u, c.y + 1.8 * u),
+                pos2(c.x + 1.8 * u, c.y + 5.0 * u),
+            ];
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(pos2(c.x + 1.0 * u, c.y - 0.8 * u), color);
+            for &p in &pts {
+                mesh.colored_vertex(p, color);
+            }
+            let n = pts.len() as u32;
+            for i in 0..n {
+                mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % n));
+            }
+            painter.add(Shape::mesh(mesh));
+            painter.add(Shape::closed_line(pts, Stroke::new(1.1 * u, color)));
+        }
+    }
+}
+
+/// Compact 12px play-box icon for video card view count stats (matching screenshot 2).
+pub fn draw_mini_play_icon(painter: &Painter, c: Pos2, color: Color32) {
+    let r = Rect::from_center_size(c, vec2(12.0, 9.0));
+    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.1, color), StrokeKind::Middle);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(c.x - 1.6, c.y - 2.2),
+            pos2(c.x + 2.4, c.y),
+            pos2(c.x - 1.6, c.y + 2.2),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+/// Compact 12px danmaku/comment-box icon for video card stats (matching screenshot 2).
+pub fn draw_mini_danmaku_icon(painter: &Painter, c: Pos2, color: Color32) {
+    let r = Rect::from_center_size(c, vec2(12.0, 9.0));
+    let s = Stroke::new(1.1, color);
+    painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
+    painter.line_segment([pos2(c.x - 3.2, c.y - 1.3), pos2(c.x + 1.0, c.y - 1.3)], s);
+    painter.line_segment([pos2(c.x - 1.2, c.y + 1.5), pos2(c.x + 3.2, c.y + 1.5)], s);
 }

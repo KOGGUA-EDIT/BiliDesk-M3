@@ -322,6 +322,18 @@ pub struct PlayerViewState {
     pub anchor_subtitle: Option<egui::Rect>,
     pub anchor_chapter: Option<egui::Rect>,
 
+    // Viewport warmup frames (prevent Win32 white flash on open)
+    pub viewport_warmup_frames: u8,
+
+    // Info tab (简介 <-> 评论) horizontal slide transition
+    pub prev_info_tab: Option<usize>,
+    pub info_tab_trans_dir: f32,
+
+    // Long-press Like -> Bilibili Triple Combo charge & burst animation
+    pub triple_press_started: Option<Instant>,
+    pub triple_triggered_in_hold: bool,
+    pub triple_burst_at: Option<Instant>,
+
     // Last report timestamp
     pub last_progress_report: Instant,
 }
@@ -394,6 +406,12 @@ impl Default for PlayerViewState {
             anchor_speed: None,
             anchor_subtitle: None,
             anchor_chapter: None,
+            viewport_warmup_frames: 0,
+            prev_info_tab: None,
+            info_tab_trans_dir: 1.0,
+            triple_press_started: None,
+            triple_triggered_in_hold: false,
+            triple_burst_at: None,
             last_progress_report: Instant::now(),
         }
     }
@@ -554,6 +572,7 @@ pub struct AppState {
     pub prev_settings_tab: Option<usize>,
     pub settings_trans_dir: f32,
     pub qr_loaded_gen: u64,
+    pub anchor_filter_btn: Option<egui::Rect>,
 }
 
 impl AppState {
@@ -733,6 +752,7 @@ impl AppState {
             prev_settings_tab: None,
             settings_trans_dir: 1.0,
             qr_loaded_gen: 0,
+            anchor_filter_btn: None,
         };
 
         app.send(AppCmd::InitSession);

@@ -16,9 +16,10 @@ use egui::{
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
     M3BtnVariant, M3Icon, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction, draw_m3_icon,
-    draw_window_controls, font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail,
-    paint_m3_ripple, spring, spring_reset, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM,
-    TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
+    draw_mini_danmaku_icon, draw_mini_play_icon, draw_window_controls, font_medium, lerp_color,
+    m3_button, m3_expandable_search_bar, m3_nav_rail, paint_m3_ripple_rounded, spring,
+    spring_reset, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL,
+    TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,78 +469,178 @@ pub fn render_main_window(
             });
     }
 
-    // Filter Popup (borderless M3 tonal card)
-    if state.show_filter_popup {
-        egui::Window::new("内容屏蔽设置")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("快速标题屏蔽:");
-                    if ui.text_edit_singleline(&mut state.settings.filter_title_keyword).changed() {
-                        state.save_settings();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("快速 UP 屏蔽:");
-                    if ui.text_edit_singleline(&mut state.settings.filter_up_keyword).changed() {
-                        state.save_settings();
-                    }
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut state.new_block_title_input);
-                    if m3_button(ui, tokens, "+ 标题词", M3BtnVariant::Tonal).clicked()
-                        && !state.new_block_title_input.trim().is_empty()
-                    {
-                        state.settings.filter_blocked_titles.push(state.new_block_title_input.trim().to_string());
-                        state.new_block_title_input.clear();
-                        state.save_settings();
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let mut remove_idx = None;
-                    for (i, kw) in state.settings.filter_blocked_titles.iter().enumerate() {
-                        if ui.small_button(format!("{} ×", kw)).clicked() {
-                            remove_idx = Some(i);
-                        }
-                    }
-                    if let Some(i) = remove_idx {
-                        state.settings.filter_blocked_titles.remove(i);
-                        state.save_settings();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut state.new_block_up_input);
-                    if m3_button(ui, tokens, "+ UP 主", M3BtnVariant::Tonal).clicked()
-                        && !state.new_block_up_input.trim().is_empty()
-                    {
-                        state.settings.filter_blocked_ups.push(state.new_block_up_input.trim().to_string());
-                        state.new_block_up_input.clear();
-                        state.save_settings();
-                    }
-                    if state.nav_user.is_login && m3_button(ui, tokens, "导入黑名单", M3BtnVariant::Text).clicked() {
-                        state.send(AppCmd::ImportBlacklist);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let mut remove_idx = None;
-                    for (i, up) in state.settings.filter_blocked_ups.iter().enumerate() {
-                        if ui.small_button(format!("{} ×", up)).clicked() {
-                            remove_idx = Some(i);
-                        }
-                    }
-                    if let Some(i) = remove_idx {
-                        state.settings.filter_blocked_ups.remove(i);
-                        state.save_settings();
-                    }
-                });
-                ui.add_space(6.0);
-                if m3_button(ui, tokens, "关闭", M3BtnVariant::Filled).clicked() {
-                    state.show_filter_popup = false;
-                }
+    // Filter Popup — Vismos-style Container-Transform morph card expanding from the Filter button!
+    {
+        let expand_t = spring(
+            ctx,
+            Id::new("bili-filter-morph"),
+            if state.show_filter_popup { 1.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+        );
+        let t_clamped = expand_t.clamp(0.0, 1.0);
+        if state.show_filter_popup || t_clamped > 0.01 {
+            let screen = ctx.screen_rect();
+            let origin = state.anchor_filter_btn.unwrap_or_else(|| {
+                Rect::from_center_size(pos2(screen.right() - 38.0, screen.bottom() - 40.0), vec2(40.0, 40.0))
             });
+            let target_w = 400.0_f32.min((screen.width() - 96.0).max(260.0));
+            let target_h = 330.0_f32.min((screen.height() - 96.0).max(220.0));
+            let target_rect = Rect::from_min_size(
+                pos2(
+                    (origin.left() - target_w - 12.0).max(screen.left() + 86.0),
+                    (origin.bottom() - target_h).max(screen.top() + 64.0),
+                ),
+                vec2(target_w, target_h),
+            );
+            let t = expand_t.clamp(0.0, 1.06);
+            let lerp = |a: f32, b: f32| a + (b - a) * t;
+            let cur_rect = Rect::from_center_size(
+                pos2(
+                    lerp(origin.center().x, target_rect.center().x),
+                    lerp(origin.center().y, target_rect.center().y),
+                ),
+                vec2(
+                    lerp(origin.width(), target_rect.width()).max(24.0),
+                    lerp(origin.height(), target_rect.height()).max(24.0),
+                ),
+            );
+            let cur_r = (12.0 + 8.0 * t_clamped).round() as u8;
+            let blended = lerp_color(
+                tokens.primary_container,
+                tokens.surface_container_high,
+                (t_clamped * 2.2).clamp(0.0, 1.0),
+            );
+            let card_fill = Color32::from_rgba_unmultiplied(
+                blended.r(),
+                blended.g(),
+                blended.b(),
+                ((t_clamped * 4.5).clamp(0.0, 1.0) * 248.0).round() as u8,
+            );
+
+            Area::new(Id::new("bili-filter-morph-area"))
+                .order(Order::Foreground)
+                .constrain(false)
+                .interactable(state.show_filter_popup && t_clamped > 0.65)
+                .fixed_pos(cur_rect.min)
+                .show(ctx, |ui| {
+                    let clip = cur_rect.intersect(screen);
+                    ui.set_clip_rect(clip);
+                    ui.painter().rect_filled(cur_rect, CornerRadius::same(cur_r), card_fill);
+
+                    let content_alpha = ((t_clamped - 0.35) / 0.55).clamp(0.0, 1.0);
+                    if content_alpha > 0.02 {
+                        ui.set_opacity(content_alpha);
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(Rect::from_min_size(cur_rect.min, vec2(target_w, target_h))),
+                            |ui| {
+                                ui.set_clip_rect(clip);
+                                egui::Frame::NONE
+                                    .inner_margin(egui::Margin::same(16))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("内容屏蔽设置")
+                                                    .font(FontId::new(15.0, font_medium()))
+                                                    .color(tokens.on_surface),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if m3_button(ui, tokens, "关闭", M3BtnVariant::Text).clicked() {
+                                                        state.show_filter_popup = false;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("filter_morph_scroll")
+                                            .max_height(target_h - 68.0)
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label("快速标题屏蔽:");
+                                                    if ui.text_edit_singleline(&mut state.settings.filter_title_keyword).changed() {
+                                                        state.save_settings();
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("快速 UP 屏蔽:");
+                                                    if ui.text_edit_singleline(&mut state.settings.filter_up_keyword).changed() {
+                                                        state.save_settings();
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.text_edit_singleline(&mut state.new_block_title_input);
+                                                    if m3_button(ui, tokens, "+ 标题词", M3BtnVariant::Tonal).clicked()
+                                                        && !state.new_block_title_input.trim().is_empty()
+                                                    {
+                                                        state.settings.filter_blocked_titles.push(
+                                                            state.new_block_title_input.trim().to_string(),
+                                                        );
+                                                        state.new_block_title_input.clear();
+                                                        state.save_settings();
+                                                    }
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut remove_idx = None;
+                                                    for (i, kw) in state.settings.filter_blocked_titles.iter().enumerate() {
+                                                        if ui.small_button(format!("{} ×", kw)).clicked() {
+                                                            remove_idx = Some(i);
+                                                        }
+                                                    }
+                                                    if let Some(i) = remove_idx {
+                                                        state.settings.filter_blocked_titles.remove(i);
+                                                        state.save_settings();
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.text_edit_singleline(&mut state.new_block_up_input);
+                                                    if m3_button(ui, tokens, "+ UP 主", M3BtnVariant::Tonal).clicked()
+                                                        && !state.new_block_up_input.trim().is_empty()
+                                                    {
+                                                        state.settings.filter_blocked_ups.push(
+                                                            state.new_block_up_input.trim().to_string(),
+                                                        );
+                                                        state.new_block_up_input.clear();
+                                                        state.save_settings();
+                                                    }
+                                                    if state.nav_user.is_login
+                                                        && m3_button(ui, tokens, "导入黑名单", M3BtnVariant::Text).clicked()
+                                                    {
+                                                        state.send(AppCmd::ImportBlacklist);
+                                                    }
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut remove_idx = None;
+                                                    for (i, up) in state.settings.filter_blocked_ups.iter().enumerate() {
+                                                        if ui.small_button(format!("{} ×", up)).clicked() {
+                                                            remove_idx = Some(i);
+                                                        }
+                                                    }
+                                                    if let Some(i) = remove_idx {
+                                                        state.settings.filter_blocked_ups.remove(i);
+                                                        state.save_settings();
+                                                    }
+                                                });
+                                            });
+                                    });
+                            },
+                        );
+                    }
+                });
+
+            if state.show_filter_popup
+                && t_clamped > 0.45
+                && ctx.input(|i| i.pointer.any_pressed())
+                && let Some(ptr) = ctx.pointer_latest_pos()
+                && !target_rect.contains(ptr)
+                && !origin.contains(ptr)
+            {
+                state.show_filter_popup = false;
+            }
+        }
     }
 
     // QR Login Modal (with spring scale pop-in animation when QR code loads!)
@@ -649,15 +750,17 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                         "回到播放器",
                         Some(tokens.primary_container),
                         0,
-                    ) {
+                    )
+                    .0
+                    {
                         state.player.window_open = true;
                     }
                 }
-                if floating_tool_btn(ui, tokens, M3Icon::Refresh, "刷新当前页面 (F5)", None, 0) {
+                if floating_tool_btn(ui, tokens, M3Icon::Refresh, "刷新当前页面 (F5)", None, 0).0 {
                     refresh_current_page(state);
                 }
                 let theme_icon = if tokens.is_dark { M3Icon::Sun } else { M3Icon::Moon };
-                if floating_tool_btn(ui, tokens, theme_icon, "切换深色 / 浅色主题", None, 0) {
+                if floating_tool_btn(ui, tokens, theme_icon, "切换深色 / 浅色主题", None, 0).0 {
                     state.settings.theme_mode = if tokens.is_dark {
                         bili_core::ThemeMode::Light
                     } else {
@@ -665,12 +768,25 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                     };
                     state.save_settings();
                 }
-                if floating_tool_btn(ui, tokens, M3Icon::Mail, "消息中心", None, unread) {
+                if floating_tool_btn(ui, tokens, M3Icon::Mail, "消息中心", None, unread).0 {
                     switch_page(state, ctx, PageKey::Messages);
                     state.send(AppCmd::LoadImSessions);
                     state.send(AppCmd::LoadMsgFeed("reply".into()));
                 }
-                if floating_tool_btn(ui, tokens, M3Icon::Filter, "屏蔽词过滤", None, 0) {
+                let (f_clicked, f_rect) = floating_tool_btn(
+                    ui,
+                    tokens,
+                    M3Icon::Filter,
+                    "屏蔽词过滤",
+                    if state.show_filter_popup {
+                        Some(tokens.primary_container)
+                    } else {
+                        None
+                    },
+                    0,
+                );
+                state.anchor_filter_btn = Some(f_rect);
+                if f_clicked {
                     state.show_filter_popup = !state.show_filter_popup;
                 }
             });
@@ -684,7 +800,7 @@ fn floating_tool_btn(
     tip: &str,
     custom_bg: Option<Color32>,
     badge: i64,
-) -> bool {
+) -> (bool, Rect) {
     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
     if resp.clicked() {
         let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
@@ -708,7 +824,7 @@ fn floating_tool_btn(
         tokens.on_surface
     };
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-    paint_m3_ripple(ui.ctx(), ui.painter(), resp.id, rect, tokens.primary);
+    paint_m3_ripple_rounded(ui.ctx(), ui.painter(), resp.id, rect, 12.0, tokens.primary);
     draw_m3_icon(ui.painter(), rect.center(), icon, fg, 18.0);
     if badge > 0 {
         let b_pos = pos2(rect.right() - 4.0, rect.top() + 4.0);
@@ -721,7 +837,7 @@ fn floating_tool_btn(
             tokens.on_error,
         );
     }
-    resp.on_hover_text(tip).clicked()
+    (resp.on_hover_text(tip).clicked(), rect)
 }
 
 fn current_page_title(state: &AppState) -> String {
@@ -972,20 +1088,48 @@ pub fn render_video_grid(
                             12,
                         );
 
-                        // Bottom-left view count pill (matching original BiliDesk)
-                        if v.view_count > 0 {
-                            let view_s = format!("播放 {}", format_count(v.view_count));
+                        // Bottom-left view count + danmaku/comment pill (with crisp mini vector icons!)
+                        if v.view_count > 0 || v.danmaku_count > 0 {
+                            let view_s = format_count(v.view_count);
+                            let dm_s = format_count(v.danmaku_count);
                             let vg = ui.painter().layout_no_wrap(
                                 view_s,
                                 FontId::proportional(TYPE_LABEL_SMALL),
                                 Color32::WHITE,
                             );
+                            let dmg = ui.painter().layout_no_wrap(
+                                dm_s,
+                                FontId::proportional(TYPE_LABEL_SMALL),
+                                Color32::WHITE,
+                            );
+                            let pill_w = 18.0 + vg.size().x + 8.0 + 16.0 + dmg.size().x + 8.0;
+                            let pill_h = vg.size().y.max(14.0) + 4.0;
                             let pill = Rect::from_min_size(
-                                pos2(rect.left() + 6.0, rect.bottom() - vg.size().y - 10.0),
-                                vg.size() + vec2(10.0, 4.0),
+                                pos2(rect.left() + 6.0, rect.bottom() - pill_h - 6.0),
+                                vec2(pill_w, pill_h),
                             );
                             ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(155));
-                            ui.painter().galley(pill.min + vec2(5.0, 2.0), vg, Color32::WHITE);
+                            draw_mini_play_icon(
+                                ui.painter(),
+                                pos2(pill.left() + 11.0, pill.center().y),
+                                Color32::WHITE,
+                            );
+                            ui.painter().galley(
+                                pos2(pill.left() + 20.0, pill.center().y - vg.size().y * 0.5),
+                                vg.clone(),
+                                Color32::WHITE,
+                            );
+                            let dm_icon_x = pill.left() + 20.0 + vg.size().x + 12.0;
+                            draw_mini_danmaku_icon(
+                                ui.painter(),
+                                pos2(dm_icon_x, pill.center().y),
+                                Color32::WHITE,
+                            );
+                            ui.painter().galley(
+                                pos2(dm_icon_x + 9.0, pill.center().y - dmg.size().y * 0.5),
+                                dmg,
+                                Color32::WHITE,
+                            );
                         }
 
                         // Bottom-right duration pill
@@ -1027,27 +1171,31 @@ pub fn render_video_grid(
                         });
 
                         ui.add_space(6.0);
-                        // Clean 2-line wrapped title directly below cover
-                        let title_short: String = if v.title.chars().count() > 36 {
-                            format!("{}…", v.title.chars().take(35).collect::<String>())
+                        // Fixed 2-line title slot (40px height) so the UP avatar row ALWAYS aligns on row 3!
+                        let title_short: String = if v.title.chars().count() > 34 {
+                            format!("{}…", v.title.chars().take(33).collect::<String>())
                         } else {
                             v.title.clone()
                         };
-                        let title_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(title_short)
-                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
-                                    .color(tokens.on_surface),
-                            )
-                            .wrap()
-                            .sense(Sense::click()),
+                        let (title_slot, title_resp) =
+                            ui.allocate_exact_size(vec2(card_w, 38.0), Sense::click());
+                        let title_galley = ui.painter().layout(
+                            title_short,
+                            FontId::new(TYPE_BODY_MEDIUM, font_medium()),
+                            tokens.on_surface,
+                            card_w,
+                        );
+                        ui.painter().with_clip_rect(title_slot).galley(
+                            title_slot.min,
+                            title_galley,
+                            tokens.on_surface,
                         );
                         if title_resp.clicked() {
                             open_vid = Some((v.bvid.clone(), v.cid));
                         }
 
-                        ui.add_space(3.0);
-                        // Author line with circular UP avatar!
+                        ui.add_space(4.0);
+                        // Row 3: UP avatar + author name (strictly aligned horizontally across all cards!)
                         let face_tex = state.request_image(&v.author_face, ui.ctx());
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;

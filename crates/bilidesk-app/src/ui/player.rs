@@ -15,11 +15,12 @@ use parking_lot::Mutex;
 
 use crate::state::{AppCmd, AppState, PlayerKind};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, WindowChromeAction, color_from_u32,
-    draw_m3_icon, draw_m3_polygon_loader, draw_window_controls, font_medium,
+    BiliActionIcon, M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, WindowChromeAction,
+    color_from_u32, draw_bili_action_icon, draw_m3_icon, draw_m3_polygon_loader,
+    draw_mini_danmaku_icon, draw_mini_play_icon, draw_window_controls, font_medium,
     handle_frameless_resize, lerp_color, m3_button, m3_icon_button, m3_icon_text_button,
-    m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, paint_m3_ripple, spring,
-    trigger_m3_ripple, STATE_HOVER,
+    m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, paint_m3_ripple_rounded, spring,
+    spring_reset, trigger_m3_ripple, STATE_HOVER,
 };
 use crate::ui::paint_circle_avatar;
 use crate::video::{windows_gl_get_proc_address, GlVideoRenderer};
@@ -60,6 +61,7 @@ pub fn render_player_viewport(
     let mut builder = ViewportBuilder::default()
         .with_title(title)
         .with_decorations(false)
+        .with_visible(state.player.viewport_warmup_frames >= 2)
         .with_min_inner_size([320.0, 200.0]);
 
     if state.player.mini_window {
@@ -79,6 +81,16 @@ pub fn render_player_viewport(
         vp_ctx
             .layer_painter(LayerId::background())
             .rect_filled(vp_ctx.screen_rect(), 0.0, Color32::from_rgb(14, 14, 18));
+
+        // 2-frame hidden warmup: let OpenGL swap a dark frame & DWM apply dark chrome before showing!
+        if state.player.viewport_warmup_frames < 2 {
+            state.player.viewport_warmup_frames = state.player.viewport_warmup_frames.saturating_add(1);
+            crate::platform::sync_windows_dwm_chrome(tokens.is_dark);
+            if state.player.viewport_warmup_frames >= 2 {
+                vp_ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            }
+            vp_ctx.request_repaint();
+        }
 
         // Handle OS window close button
         if vp_ctx.input(|i| i.viewport().close_requested()) {
@@ -298,10 +310,10 @@ pub fn render_player_viewport(
         // Modals (Coin / Fav / Download)
         render_player_modals(state, vp_ctx);
 
-        // Request smooth 60fps repaint while playing video/danmaku
+        // Drive danmaku & video at the display's native VSync refresh rate (60/120/144/240Hz)!
         if let Some(mpv) = &state.mpv {
             if !mpv.state().paused {
-                vp_ctx.request_repaint_after(Duration::from_millis(16));
+                vp_ctx.request_repaint();
             }
         }
     });
@@ -1305,20 +1317,90 @@ fn render_control_popups(
 
 fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     let comment_lbl = format!("评论 ({})", state.player.comment_total);
+    let old_tab = state.player.info_tab;
     if m3_sliding_tabs(
         ui,
         tokens,
         egui::Id::new("player-info-tabs"),
         &[(0usize, "简介"), (1, comment_lbl.as_str())],
         &mut state.player.info_tab,
-    ) && state.player.info_tab == 1
-        && state.player.emotes.is_empty()
-    {
-        state.send(AppCmd::LoadEmotes);
+    ) {
+        if state.player.info_tab != old_tab {
+            state.player.prev_info_tab = Some(old_tab);
+            state.player.info_tab_trans_dir = if state.player.info_tab > old_tab { 1.0 } else { -1.0 };
+            spring_reset(ui.ctx(), Id::new("player-info-tab-trans"), 0.0, 0.0);
+        }
+        if state.player.info_tab == 1 && state.player.emotes.is_empty() {
+            state.send(AppCmd::LoadEmotes);
+        }
     }
     ui.add_space(10.0);
 
-    if state.player.info_tab == 0 {
+    // Symmetric horizontal slide + opacity fade between 简介 and 评论!
+    let content_rect = ui.available_rect_before_wrap();
+    let trans_t = if state.player.prev_info_tab.is_some() {
+        let t = spring(
+            ui.ctx(),
+            Id::new("player-info-tab-trans"),
+            1.0,
+            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+        );
+        if t >= 0.992 {
+            state.player.prev_info_tab = None;
+            1.0
+        } else {
+            t
+        }
+    } else {
+        1.0
+    };
+    let t_clamped = trans_t.clamp(0.0, 1.0);
+    let dir = state.player.info_tab_trans_dir;
+
+    if let Some(prev) = state.player.prev_info_tab {
+        let out_alpha = (1.0 - t_clamped * 1.45).clamp(0.0, 1.0);
+        if out_alpha > 0.01 {
+            let out_rect = content_rect.translate(vec2(-32.0 * dir * t_clamped, 0.0));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("player-info-out", prev))
+                    .max_rect(out_rect),
+                |ui| {
+                    ui.set_clip_rect(content_rect);
+                    ui.set_opacity(out_alpha);
+                    ui.disable();
+                    render_vod_info_tab_body(state, ui, tokens, prev);
+                },
+            );
+        }
+    }
+
+    let cur = state.player.info_tab;
+    if t_clamped < 0.999 {
+        let in_alpha = ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0);
+        let in_rect = content_rect.translate(vec2(34.0 * dir * (1.0 - t_clamped), 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(("player-info-in", cur))
+                .max_rect(in_rect),
+            |ui| {
+                ui.set_clip_rect(content_rect);
+                ui.set_opacity(in_alpha);
+                render_vod_info_tab_body(state, ui, tokens, cur);
+            },
+        );
+    } else {
+        render_vod_info_tab_body(state, ui, tokens, cur);
+    }
+}
+
+fn render_vod_info_tab_body(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    tab: usize,
+) {
+    if tab == 0 {
         let Some(detail) = state.player.detail.clone() else {
             ui.label("正在加载视频详情...");
             return;
@@ -1391,69 +1473,223 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 });
             });
 
-            ui.add_space(10.0);
-            // Action buttons with crisp M3 vector icons + click ripple
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                if m3_icon_text_button(
-                    ui,
-                    tokens,
-                    M3Icon::ThumbUp,
-                    &format_count(detail.like),
-                    detail.is_liked,
-                    "点赞 (L)",
-                )
-                .clicked()
-                {
-                    state.spawn_video_like();
+            ui.add_space(12.0);
+            // Bilibili Native 5-Button Action Bar (matching screenshot 1) + Long-Press Like Triple Combo!
+            {
+                let now = Instant::now();
+                let mut charge = 0.0_f32;
+                let mut burst_t: Option<f32> = None;
+                if let Some(bt) = state.player.triple_burst_at {
+                    let el = bt.elapsed().as_secs_f32();
+                    if el < 0.58 {
+                        burst_t = Some((el / 0.58).clamp(0.0, 1.0));
+                        ui.ctx().request_repaint();
+                    } else {
+                        state.player.triple_burst_at = None;
+                    }
                 }
-                if m3_icon_text_button(ui, tokens, M3Icon::Triple, "三连", false, "一键三连")
-                    .clicked()
-                {
-                    state.spawn_video_triple();
+                if let Some(st) = state.player.triple_press_started {
+                    let held = st.elapsed().as_secs_f32();
+                    if held >= 0.22 {
+                        charge = ((held - 0.22) / 1.05).clamp(0.0, 1.0);
+                        ui.ctx().request_repaint();
+                    }
                 }
-                if m3_icon_text_button(
-                    ui,
-                    tokens,
-                    M3Icon::Coin,
-                    &format_count(detail.coin),
-                    detail.user_coins > 0,
-                    "投币",
-                )
-                .clicked()
-                {
-                    state.player.show_coin_modal = true;
+
+                let like_cnt = format_count(detail.like);
+                let coin_cnt = format_count(detail.coin);
+                let fav_cnt = format_count(detail.favorite);
+                let items: [(BiliActionIcon, &str, bool, bool, &str); 5] = [
+                    (BiliActionIcon::Like, &like_cnt, detail.is_liked, true, "单击点赞 · 长按一键三连"),
+                    (BiliActionIcon::Coin, &coin_cnt, detail.user_coins > 0, true, "投币"),
+                    (BiliActionIcon::Favorite, &fav_cnt, detail.is_favored, true, "收藏"),
+                    (BiliActionIcon::Cache, "缓存", false, false, "下载缓存 (DASH)"),
+                    (BiliActionIcon::Share, "分享", false, false, "复制视频链接"),
+                ];
+
+                let avail_w = ui.available_width().max(260.0);
+                let col_w = (avail_w / 5.0).floor();
+                let mut action_to_run: Option<usize> = None;
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (idx, (icon, label, active, in_triple, tip)) in items.iter().enumerate() {
+                        let (slot, resp) =
+                            ui.allocate_exact_size(vec2(col_w, 54.0), Sense::click_and_drag());
+                        let btn_id = Id::new(("bili-act-btn", idx));
+
+                        // Long-press Like (idx == 0) triggers Triple Combo charge -> burst!
+                        if idx == 0 {
+                            if resp.is_pointer_button_down_on() {
+                                if state.player.triple_press_started.is_none() {
+                                    state.player.triple_press_started = Some(now);
+                                    state.player.triple_triggered_in_hold = false;
+                                }
+                                let held = state
+                                    .player
+                                    .triple_press_started
+                                    .map(|t| t.elapsed().as_secs_f32())
+                                    .unwrap_or(0.0);
+                                if held >= 0.22 {
+                                    charge = ((held - 0.22) / 1.05).clamp(0.0, 1.0);
+                                    ui.ctx().request_repaint();
+                                }
+                                if charge >= 1.0 && !state.player.triple_triggered_in_hold {
+                                    state.player.triple_triggered_in_hold = true;
+                                    state.player.triple_burst_at = Some(now);
+                                    state.spawn_video_triple();
+                                    if let Some(d) = state.player.detail.as_mut() {
+                                        d.is_liked = true;
+                                        d.is_favored = true;
+                                        if d.user_coins == 0 {
+                                            d.user_coins = 2;
+                                        }
+                                    }
+                                    trigger_m3_ripple(ui.ctx(), btn_id, slot.center());
+                                }
+                            } else if let Some(st) = state.player.triple_press_started.take() {
+                                let held = st.elapsed().as_secs_f32();
+                                let triggered = state.player.triple_triggered_in_hold;
+                                state.player.triple_triggered_in_hold = false;
+                                if !triggered && held < 0.35 {
+                                    trigger_m3_ripple(
+                                        ui.ctx(),
+                                        btn_id,
+                                        resp.interact_pointer_pos().unwrap_or(slot.center()),
+                                    );
+                                    action_to_run = Some(0);
+                                }
+                            }
+                        } else if resp.clicked() {
+                            trigger_m3_ripple(
+                                ui.ctx(),
+                                btn_id,
+                                resp.interact_pointer_pos().unwrap_or(slot.center()),
+                            );
+                            action_to_run = Some(idx);
+                        }
+
+                        // Subtle rounded hover + rounded ripple strictly inside slot
+                        let hov = spring(
+                            ui.ctx(),
+                            btn_id.with("hov"),
+                            if resp.hovered() { STATE_HOVER } else { 0.0 },
+                            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                        );
+                        let card_r = slot.shrink2(vec2(3.0, 1.0));
+                        if hov > 0.002 {
+                            ui.painter().rect_filled(
+                                card_r,
+                                CornerRadius::same(12),
+                                Md3Tokens::state_layer(tokens.surface, tokens.on_surface, hov),
+                            );
+                        }
+                        paint_m3_ripple_rounded(
+                            ui.ctx(),
+                            ui.painter(),
+                            btn_id,
+                            card_r,
+                            12.0,
+                            tokens.primary,
+                        );
+
+                        // Compute shake during charge + elastic pop scale during burst!
+                        let mut icon_center = pos2(slot.center().x, slot.top() + 20.0);
+                        let mut icon_scale = 1.0_f32;
+                        if *in_triple && charge > 0.01 && !state.player.triple_triggered_in_hold {
+                            let t_sec = ui.ctx().input(|i| i.time as f32);
+                            let amp = 1.2 + 2.6 * charge;
+                            let phase = idx as f32 * 2.1;
+                            icon_center.x += (t_sec * 46.0 + phase).sin() * amp;
+                            icon_center.y += (t_sec * 54.0 + phase * 1.3).cos() * (amp * 0.75);
+                            icon_scale = 1.0 + 0.08 * charge;
+
+                            // Clockwise charging ring around Like / Coin / Favorite!
+                            let ring_r = 16.5_f32;
+                            let segs = ((charge * 36.0).ceil() as usize).max(2);
+                            let mut ring_pts = Vec::with_capacity(segs + 1);
+                            for k in 0..=segs {
+                                let a = -std::f32::consts::FRAC_PI_2
+                                    + (k as f32 / segs as f32) * std::f32::consts::TAU * charge;
+                                ring_pts.push(pos2(
+                                    icon_center.x + a.cos() * ring_r,
+                                    icon_center.y + a.sin() * ring_r,
+                                ));
+                            }
+                            ui.painter()
+                                .add(egui::Shape::line(ring_pts, Stroke::new(2.2_f32, tokens.primary)));
+                        }
+
+                        if let Some(bt) = burst_t {
+                            if *in_triple {
+                                // Elastic pop "嘭!" + 8 radiating spark dots + expanding ring!
+                                icon_scale = 1.0 + 0.36 * (bt * std::f32::consts::PI).sin() * (1.0 - bt * 0.4);
+                                let ring_a = ((1.0 - bt) * 210.0).round() as u8;
+                                let ring_col = Color32::from_rgba_unmultiplied(
+                                    tokens.primary.r(),
+                                    tokens.primary.g(),
+                                    tokens.primary.b(),
+                                    ring_a,
+                                );
+                                ui.painter().circle_stroke(
+                                    icon_center,
+                                    13.0 + bt * 15.0,
+                                    Stroke::new((2.4 * (1.0 - bt)).max(0.6), ring_col),
+                                );
+                                for p_i in 0..8 {
+                                    let a = (p_i as f32 / 8.0) * std::f32::consts::TAU + 0.25;
+                                    let dist = 12.0 + bt * 16.0;
+                                    let dot_r = (2.6 * (1.0 - bt)).max(0.5);
+                                    ui.painter().circle_filled(
+                                        pos2(icon_center.x + a.cos() * dist, icon_center.y + a.sin() * dist),
+                                        dot_r,
+                                        ring_col,
+                                    );
+                                }
+                            }
+                        }
+
+                        let lit = *active || (*in_triple && (charge > 0.01 || burst_t.is_some()));
+                        let fg = if lit {
+                            tokens.primary
+                        } else {
+                            tokens.on_surface
+                        };
+                        draw_bili_action_icon(
+                            ui.painter(),
+                            icon_center,
+                            *icon,
+                            fg,
+                            tokens.surface,
+                            22.0 * icon_scale,
+                        );
+                        ui.painter().text(
+                            pos2(slot.center().x, slot.bottom() - 9.0),
+                            Align2::CENTER_CENTER,
+                            *label,
+                            FontId::proportional(11.5),
+                            if lit { tokens.primary } else { tokens.on_surface_variant },
+                        );
+                        resp.on_hover_text(*tip);
+                    }
+                });
+
+                match action_to_run {
+                    Some(0) => state.spawn_video_like(),
+                    Some(1) => state.player.show_coin_modal = true,
+                    Some(2) => {
+                        state.player.show_fav_modal = true;
+                        state.send(AppCmd::LoadFavFolders);
+                    }
+                    Some(3) => state.player.show_download_modal = true,
+                    Some(4) => {
+                        ui.ctx()
+                            .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
+                        state.show_toast("已复制视频链接");
+                    }
+                    _ => {}
                 }
-                if m3_icon_text_button(
-                    ui,
-                    tokens,
-                    M3Icon::Star,
-                    &format_count(detail.favorite),
-                    detail.is_favored,
-                    "收藏",
-                )
-                .clicked()
-                {
-                    state.player.show_fav_modal = true;
-                    state.send(AppCmd::LoadFavFolders);
-                }
-                if m3_icon_button(ui, tokens, M3Icon::WatchLater, false, 32.0, "加入稍后再看")
-                    .clicked()
-                {
-                    state.send(AppCmd::AddWatchLater(detail.aid));
-                }
-                if m3_icon_button(ui, tokens, M3Icon::Share, false, 32.0, "复制视频链接").clicked()
-                {
-                    ui.ctx()
-                        .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
-                    state.show_toast("已复制视频链接");
-                }
-                if m3_icon_button(ui, tokens, M3Icon::Download, false, 32.0, "下载视频 (DASH)")
-                    .clicked()
-                {
-                    state.player.show_download_modal = true;
-                }
-            });
+            }
 
             if !detail.desc.is_empty() {
                 ui.add_space(6.0);
@@ -1571,10 +1807,17 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                                         ui.painter().rect_stroke(
                                             sub_r,
                                             CornerRadius::same(6),
-                                            Stroke::new(1.2, tokens.primary),
+                                            Stroke::new(1.2_f32, tokens.primary),
                                             StrokeKind::Inside,
                                         );
-                                        paint_m3_ripple(ui.ctx(), ui.painter(), sub_resp.id, sub_r, tokens.primary);
+                                        paint_m3_ripple_rounded(
+                                            ui.ctx(),
+                                            ui.painter(),
+                                            sub_resp.id,
+                                            sub_r,
+                                            6.0,
+                                            tokens.primary,
+                                        );
                                         ui.painter().text(
                                             sub_r.center(),
                                             Align2::CENTER_CENTER,
@@ -1633,9 +1876,16 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                                         Color32::TRANSPARENT
                                     };
                                     if row_bg != Color32::TRANSPARENT {
-                                        ui.painter().rect_filled(row_r, CornerRadius::same(4), row_bg);
+                                        ui.painter().rect_filled(row_r, CornerRadius::same(6), row_bg);
                                     }
-                                    paint_m3_ripple(ui.ctx(), ui.painter(), row_id, row_r, tokens.primary);
+                                    paint_m3_ripple_rounded(
+                                        ui.ctx(),
+                                        ui.painter(),
+                                        row_id,
+                                        row_r,
+                                        6.0,
+                                        tokens.primary,
+                                    );
 
                                     let mut left_x = row_r.left() + 14.0;
                                     if active {
@@ -1723,7 +1973,7 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                         .as_deref()
                         .is_some_and(|b| b == v.bvid);
                     let row_w = ui.available_width();
-                    let row_h = 72.0;
+                    let row_h = 78.0;
                     let (row_rect, row_resp) =
                         ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
                     let row_id = Id::new(("rel-card", idx, &v.bvid));
@@ -1757,11 +2007,18 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                     if bg != Color32::TRANSPARENT {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(10), bg);
                     }
-                    paint_m3_ripple(ui.ctx(), ui.painter(), row_id, row_rect, tokens.primary);
+                    paint_m3_ripple_rounded(
+                        ui.ctx(),
+                        ui.painter(),
+                        row_id,
+                        row_rect,
+                        10.0,
+                        tokens.primary,
+                    );
 
-                    // Thumbnail on left
+                    // Thumbnail on left (16:9 rounded)
                     let thumb_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.top() + 4.5),
+                        pos2(row_rect.left() + 4.0, row_rect.top() + 7.5),
                         vec2(112.0, 63.0),
                     );
                     let r = CornerRadius::same(8);
@@ -1800,29 +2057,91 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                         );
                     }
 
-                    // Title + author on right
+                    // Right 3-row info matching screenshot 2: Title (2 lines) -> UP -> Views + Danmaku/Comments!
                     let text_left = thumb_rect.right() + 8.0;
                     let text_w = (row_rect.right() - text_left - 6.0).max(60.0);
-                    let t_short: String = if v.title.chars().count() > 28 {
-                        format!("{}…", v.title.chars().take(27).collect::<String>())
+                    let t_short: String = if v.title.chars().count() > 26 {
+                        format!("{}…", v.title.chars().take(25).collect::<String>())
                     } else {
                         v.title.clone()
                     };
+                    let title_clip = Rect::from_min_size(
+                        pos2(text_left, row_rect.top() + 5.0),
+                        vec2(text_w, 34.0),
+                    );
                     let title_galley = ui.painter().layout(
                         t_short,
                         FontId::new(12.5, font_medium()),
                         if is_loading { tokens.primary } else { tokens.on_surface },
                         text_w,
                     );
-                    ui.painter().galley(
-                        pos2(text_left, row_rect.top() + 6.0),
+                    ui.painter().with_clip_rect(title_clip).galley(
+                        title_clip.min,
                         title_galley,
                         if is_loading { tokens.primary } else { tokens.on_surface },
                     );
+
+                    // Row 2: UP badge/avatar + author name
+                    let up_y = row_rect.bottom() - 28.0;
+                    let up_face = state.request_image(&v.author_face, ui.ctx());
+                    let av_r = Rect::from_min_size(pos2(text_left, up_y - 6.5), vec2(13.0, 13.0));
+                    if let Some(tid) = up_face {
+                        ui.painter().add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(av_r, CornerRadius::same(7), Color32::WHITE)
+                                .with_texture(tid, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+                        ));
+                    } else {
+                        ui.painter().rect_stroke(
+                            av_r,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0_f32, tokens.on_surface_variant),
+                            StrokeKind::Middle,
+                        );
+                        ui.painter().text(
+                            av_r.center(),
+                            Align2::CENTER_CENTER,
+                            "UP",
+                            FontId::proportional(6.5),
+                            tokens.on_surface_variant,
+                        );
+                    }
                     ui.painter().text(
-                        pos2(text_left, row_rect.bottom() - 10.0),
-                        Align2::LEFT_BOTTOM,
-                        format!("{} · {}", v.author_name, format_count(v.view_count)),
+                        pos2(text_left + 17.0, up_y),
+                        Align2::LEFT_CENTER,
+                        &v.author_name,
+                        FontId::proportional(11.0),
+                        tokens.on_surface_variant,
+                    );
+
+                    // Row 3: Mini play icon + view count + mini danmaku/comment icon + count
+                    let stat_y = row_rect.bottom() - 12.0;
+                    draw_mini_play_icon(
+                        ui.painter(),
+                        pos2(text_left + 6.0, stat_y),
+                        tokens.on_surface_variant,
+                    );
+                    let v_txt = format_count(v.view_count);
+                    let vg = ui.painter().layout_no_wrap(
+                        v_txt,
+                        FontId::proportional(11.0),
+                        tokens.on_surface_variant,
+                    );
+                    let vw = vg.size().x;
+                    ui.painter().galley(
+                        pos2(text_left + 15.0, stat_y - vg.size().y * 0.5),
+                        vg,
+                        tokens.on_surface_variant,
+                    );
+                    let dm_x = text_left + 15.0 + vw + 12.0;
+                    draw_mini_danmaku_icon(
+                        ui.painter(),
+                        pos2(dm_x, stat_y),
+                        tokens.on_surface_variant,
+                    );
+                    ui.painter().text(
+                        pos2(dm_x + 9.0, stat_y),
+                        Align2::LEFT_CENTER,
+                        format_count(v.danmaku_count),
                         FontId::proportional(11.0),
                         tokens.on_surface_variant,
                     );
@@ -1869,6 +2188,9 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             .clicked()
             {
                 state.player.show_emote_panel = !state.player.show_emote_panel;
+                if state.player.show_emote_panel && state.player.emotes.is_empty() {
+                    state.send(AppCmd::LoadEmotes);
+                }
             }
             if m3_icon_button(ui, tokens, M3Icon::Send, false, 32.0, "发送评论").clicked()
                 && !state.player.comment_input.trim().is_empty()
@@ -1890,18 +2212,45 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             }
         });
 
-        if state.player.show_emote_panel && !state.player.emotes.is_empty() {
-            egui::ScrollArea::horizontal().max_height(80.0).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(pkg) = state.player.emotes.first() {
-                        for em in pkg.emotes.iter().take(24) {
-                            if ui.small_button(&em.text).clicked() {
-                                state.player.comment_input.push_str(&em.text);
-                            }
-                        }
-                    }
+        if state.player.show_emote_panel {
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(tokens.surface_container_low)
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("comment_emote_picker")
+                        .max_height(110.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                let mut had_remote = false;
+                                for pkg in state.player.emotes.iter().take(2) {
+                                    for em in pkg.emotes.iter().take(24) {
+                                        had_remote = true;
+                                        if ui.small_button(&em.text).clicked() {
+                                            state.player.comment_input.push_str(&em.text);
+                                        }
+                                    }
+                                }
+                                if !had_remote {
+                                    // Built-in popular Bilibili emotes immediately usable even before login/fetch!
+                                    const FALLBACK_EMOTES: &[&str] = &[
+                                        "[doge]", "[笑哭]", "[点赞]", "[妙啊]", "[吃瓜]", "[打call]",
+                                        "[支持]", "[星星眼]", "[脱单doge]", "[滑稽]", "[喜极而泣]",
+                                        "[思考]", "[藏狐]", "[OK]", "[鼓掌]", "[加油]", "[捂眼]",
+                                        "[大哭]", "[疑惑]", "[歪嘴]",
+                                    ];
+                                    for &em in FALLBACK_EMOTES {
+                                        if ui.small_button(em).clicked() {
+                                            state.player.comment_input.push_str(em);
+                                        }
+                                    }
+                                }
+                            });
+                        });
                 });
-            });
         }
 
         ui.add_space(6.0);
@@ -2398,6 +2747,7 @@ fn navigate_player_target(state: &mut AppState, target: PlayerTarget) {
 
 fn close_player_window(state: &mut AppState) {
     state.player.window_open = false;
+    state.player.viewport_warmup_frames = 0;
     state.player.fullscreen = false;
     state.player.mini_window = false;
     if let Some(cancel) = state.player.live_ws_cancel.take() {
