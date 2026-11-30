@@ -591,72 +591,121 @@ pub fn render_main_window(
                                             .id_salt("filter_morph_scroll")
                                             .max_height(target_h - 68.0)
                                             .show(ui, |ui| {
+                                                let sanitize_ime = |s: &mut String, lost_or_enter: bool| {
+                                                    if lost_or_enter && s.contains('\'') {
+                                                        // Strip Windows Chinese IME preedit pinyin separator apostrophes
+                                                        *s = s.replace('\'', "");
+                                                    }
+                                                };
+                                                let label_w = 92.0;
+                                                let btn_w = 88.0;
+                                                let full_w = ui.available_width().max(260.0);
+                                                let input_full_w = (full_w - label_w - 8.0).max(120.0);
+                                                let input_btn_w = (full_w - btn_w - 8.0).max(120.0);
+
                                                 ui.horizontal(|ui| {
-                                                    ui.label("快速标题屏蔽:");
-                                                    if ui.text_edit_singleline(&mut state.settings.filter_title_keyword).changed() {
+                                                    ui.add_sized([label_w, 28.0], egui::Label::new("快速标题屏蔽:"));
+                                                    let r = ui.add_sized(
+                                                        [input_full_w, 28.0],
+                                                        egui::TextEdit::singleline(&mut state.settings.filter_title_keyword)
+                                                            .hint_text("实时过滤标题关键词..."),
+                                                    );
+                                                    let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    sanitize_ime(&mut state.settings.filter_title_keyword, enter || r.lost_focus());
+                                                    if r.changed() || enter {
                                                         state.save_settings();
                                                     }
                                                 });
+                                                ui.add_space(4.0);
                                                 ui.horizontal(|ui| {
-                                                    ui.label("快速 UP 屏蔽:");
-                                                    if ui.text_edit_singleline(&mut state.settings.filter_up_keyword).changed() {
+                                                    ui.add_sized([label_w, 28.0], egui::Label::new("快速 UP 屏蔽:"));
+                                                    let r = ui.add_sized(
+                                                        [input_full_w, 28.0],
+                                                        egui::TextEdit::singleline(&mut state.settings.filter_up_keyword)
+                                                            .hint_text("实时过滤 UP 主名称..."),
+                                                    );
+                                                    let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    sanitize_ime(&mut state.settings.filter_up_keyword, enter || r.lost_focus());
+                                                    if r.changed() || enter {
                                                         state.save_settings();
                                                     }
                                                 });
-                                                ui.add_space(6.0);
+                                                ui.add_space(10.0);
                                                 ui.horizontal(|ui| {
-                                                    ui.text_edit_singleline(&mut state.new_block_title_input);
-                                                    if m3_button(ui, tokens, "+ 标题词", M3BtnVariant::Tonal).clicked()
+                                                    let r = ui.add_sized(
+                                                        [input_btn_w, 32.0],
+                                                        egui::TextEdit::singleline(&mut state.new_block_title_input)
+                                                            .hint_text("添加永久屏蔽标题词..."),
+                                                    );
+                                                    let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    sanitize_ime(&mut state.new_block_title_input, enter || r.lost_focus());
+                                                    if (enter || m3_button(ui, tokens, "+ 标题词", M3BtnVariant::Tonal).clicked())
                                                         && !state.new_block_title_input.trim().is_empty()
                                                     {
-                                                        state.settings.filter_blocked_titles.push(
-                                                            state.new_block_title_input.trim().to_string(),
-                                                        );
-                                                        state.new_block_title_input.clear();
-                                                        state.save_settings();
-                                                    }
-                                                });
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let mut remove_idx = None;
-                                                    for (i, kw) in state.settings.filter_blocked_titles.iter().enumerate() {
-                                                        if ui.small_button(format!("{} ×", kw)).clicked() {
-                                                            remove_idx = Some(i);
+                                                        let kw = state.new_block_title_input.trim().replace('\'', "");
+                                                        if !kw.is_empty() {
+                                                            state.settings.filter_blocked_titles.push(kw);
+                                                            state.new_block_title_input.clear();
+                                                            state.save_settings();
                                                         }
                                                     }
-                                                    if let Some(i) = remove_idx {
-                                                        state.settings.filter_blocked_titles.remove(i);
-                                                        state.save_settings();
-                                                    }
                                                 });
+                                                if !state.settings.filter_blocked_titles.is_empty() {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        let mut remove_idx = None;
+                                                        for (i, kw) in state.settings.filter_blocked_titles.iter().enumerate() {
+                                                            if ui.small_button(format!("{} ×", kw)).clicked() {
+                                                                remove_idx = Some(i);
+                                                            }
+                                                        }
+                                                        if let Some(i) = remove_idx {
+                                                            state.settings.filter_blocked_titles.remove(i);
+                                                            state.save_settings();
+                                                        }
+                                                    });
+                                                }
+                                                ui.add_space(6.0);
                                                 ui.horizontal(|ui| {
-                                                    ui.text_edit_singleline(&mut state.new_block_up_input);
-                                                    if m3_button(ui, tokens, "+ UP 主", M3BtnVariant::Tonal).clicked()
+                                                    let r = ui.add_sized(
+                                                        [input_btn_w, 32.0],
+                                                        egui::TextEdit::singleline(&mut state.new_block_up_input)
+                                                            .hint_text("添加永久屏蔽 UP 主..."),
+                                                    );
+                                                    let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                    sanitize_ime(&mut state.new_block_up_input, enter || r.lost_focus());
+                                                    if (enter || m3_button(ui, tokens, "+ UP 主", M3BtnVariant::Tonal).clicked())
                                                         && !state.new_block_up_input.trim().is_empty()
                                                     {
-                                                        state.settings.filter_blocked_ups.push(
-                                                            state.new_block_up_input.trim().to_string(),
-                                                        );
-                                                        state.new_block_up_input.clear();
-                                                        state.save_settings();
-                                                    }
-                                                    if state.nav_user.is_login
-                                                        && m3_button(ui, tokens, "导入黑名单", M3BtnVariant::Text).clicked()
-                                                    {
-                                                        state.send(AppCmd::ImportBlacklist);
-                                                    }
-                                                });
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let mut remove_idx = None;
-                                                    for (i, up) in state.settings.filter_blocked_ups.iter().enumerate() {
-                                                        if ui.small_button(format!("{} ×", up)).clicked() {
-                                                            remove_idx = Some(i);
+                                                        let up = state.new_block_up_input.trim().replace('\'', "");
+                                                        if !up.is_empty() {
+                                                            state.settings.filter_blocked_ups.push(up);
+                                                            state.new_block_up_input.clear();
+                                                            state.save_settings();
                                                         }
                                                     }
-                                                    if let Some(i) = remove_idx {
-                                                        state.settings.filter_blocked_ups.remove(i);
-                                                        state.save_settings();
-                                                    }
                                                 });
+                                                if state.nav_user.is_login {
+                                                    ui.add_space(4.0);
+                                                    if m3_button(ui, tokens, "从账号导入黑名单", M3BtnVariant::Text).clicked() {
+                                                        state.send(AppCmd::ImportBlacklist);
+                                                    }
+                                                }
+                                                if !state.settings.filter_blocked_ups.is_empty() {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        let mut remove_idx = None;
+                                                        for (i, up) in state.settings.filter_blocked_ups.iter().enumerate() {
+                                                            if ui.small_button(format!("{} ×", up)).clicked() {
+                                                                remove_idx = Some(i);
+                                                            }
+                                                        }
+                                                        if let Some(i) = remove_idx {
+                                                            state.settings.filter_blocked_ups.remove(i);
+                                                            state.save_settings();
+                                                        }
+                                                    });
+                                                }
                                             });
                                     });
                             },
@@ -766,7 +815,47 @@ fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens,
     }
 }
 
+/// Soft multi-band top-edge gradient feather (frosted opacity fade) over scrolling content bounds.
+pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
+    let fade_h = 22.0_f32.min(rect.height() * 0.2);
+    if fade_h <= 2.0 {
+        return;
+    }
+    let steps = 14usize;
+    let band_h = fade_h / steps as f32;
+    for i in 0..steps {
+        let t = 1.0 - (i as f32 / steps as f32);
+        let alpha = (t * t * 238.0).round().clamp(0.0, 255.0) as u8;
+        if alpha > 0 {
+            let y0 = rect.top() + i as f32 * band_h;
+            let band = Rect::from_min_max(
+                pos2(rect.left(), y0),
+                pos2(rect.right(), y0 + band_h + 0.5),
+            );
+            painter.rect_filled(
+                band,
+                0.0,
+                Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha),
+            );
+        }
+    }
+}
+
 fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
+    let in_embedded = !state.embedded_stack.is_empty();
+    let show_filter = !in_embedded && matches!(state.page, PageKey::Home | PageKey::Region);
+    if !show_filter && state.show_filter_popup {
+        state.show_filter_popup = false;
+    }
+    let show_refresh = !matches!(state.page, PageKey::Settings) || in_embedded;
+    let show_theme = !matches!(state.page, PageKey::Settings) || in_embedded;
+    let show_messages = !matches!(state.page, PageKey::Messages) || in_embedded;
+    let show_player = state.player.kind != crate::state::PlayerKind::None;
+
+    if !show_filter && !show_refresh && !show_theme && !show_messages && !show_player {
+        return;
+    }
+
     let unread = state.unread.reply + state.unread.at + state.unread.like + state.unread.im_follow;
     Area::new(Id::new("bili_floating_cluster"))
         .order(Order::Foreground)
@@ -775,7 +864,7 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
 
-                if state.player.kind != crate::state::PlayerKind::None {
+                if show_player {
                     if floating_tool_btn(
                         ui,
                         tokens,
@@ -787,40 +876,51 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                     .0
                     {
                         state.player.window_open = true;
+                        state.player.closing = false;
+                        state.player.close_started = None;
                     }
                 }
-                if floating_tool_btn(ui, tokens, M3Icon::Refresh, "刷新当前页面 (F5)", None, 0).0 {
+                if show_refresh
+                    && floating_tool_btn(ui, tokens, M3Icon::Refresh, "刷新当前页面 (F5)", None, 0).0
+                {
                     refresh_current_page(state);
                 }
-                let theme_icon = if tokens.is_dark { M3Icon::Sun } else { M3Icon::Moon };
-                if floating_tool_btn(ui, tokens, theme_icon, "切换深色 / 浅色主题", None, 0).0 {
-                    state.settings.theme_mode = if tokens.is_dark {
-                        bili_core::ThemeMode::Light
-                    } else {
-                        bili_core::ThemeMode::Dark
-                    };
-                    state.save_settings();
+                if show_theme {
+                    let theme_icon = if tokens.is_dark { M3Icon::Sun } else { M3Icon::Moon };
+                    if floating_tool_btn(ui, tokens, theme_icon, "切换深色 / 浅色主题", None, 0).0 {
+                        state.settings.theme_mode = if tokens.is_dark {
+                            bili_core::ThemeMode::Light
+                        } else {
+                            bili_core::ThemeMode::Dark
+                        };
+                        state.save_settings();
+                    }
                 }
-                if floating_tool_btn(ui, tokens, M3Icon::Mail, "消息中心", None, unread).0 {
+                if show_messages
+                    && floating_tool_btn(ui, tokens, M3Icon::Mail, "消息中心", None, unread).0
+                {
                     switch_page(state, ctx, PageKey::Messages);
                     state.send(AppCmd::LoadImSessions);
+                    state.msg_feed_loading = true;
                     state.send(AppCmd::LoadMsgFeed("reply".into()));
                 }
-                let (f_clicked, f_rect) = floating_tool_btn(
-                    ui,
-                    tokens,
-                    M3Icon::Filter,
-                    "屏蔽词过滤",
-                    if state.show_filter_popup {
-                        Some(tokens.primary_container)
-                    } else {
-                        None
-                    },
-                    0,
-                );
-                state.anchor_filter_btn = Some(f_rect);
-                if f_clicked {
-                    state.show_filter_popup = !state.show_filter_popup;
+                if show_filter {
+                    let (f_clicked, f_rect) = floating_tool_btn(
+                        ui,
+                        tokens,
+                        M3Icon::Filter,
+                        "屏蔽词过滤",
+                        if state.show_filter_popup {
+                            Some(tokens.primary_container)
+                        } else {
+                            None
+                        },
+                        0,
+                    );
+                    state.anchor_filter_btn = Some(f_rect);
+                    if f_clicked {
+                        state.show_filter_popup = !state.show_filter_popup;
+                    }
                 }
             });
         });

@@ -4,10 +4,13 @@ use egui::{CornerRadius, Id, RichText, Sense, vec2};
 
 use crate::state::{AppCmd, AppState, SearchTab};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, m3_button, m3_card,
+    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_polygon_loader, m3_button, m3_card,
     m3_expandable_search_bar_with_hint, m3_icon_text_button, m3_sliding_tabs, spring, spring_reset,
 };
-use crate::ui::{paint_circle_avatar, render_bangumi_grid, render_live_grid, render_video_grid};
+use crate::ui::{
+    paint_circle_avatar, paint_top_scroll_fade, render_bangumi_grid, render_live_grid,
+    render_video_grid,
+};
 
 pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     if !state.nav_user.is_login {
@@ -33,25 +36,29 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
         total_rect.max,
     );
 
-    // Left column: Following UP list + Collapsible M3 Search Pill (replaces plain "筛选 UP" box)
+    // Left column: Following UP list + Collapsible M3 Search Pill (fixed 40px header height!)
     ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
         ui.set_clip_rect(left_rect);
-        ui.horizontal_centered(|ui| {
-            if !state.dynamic_up_search_expanded {
-                ui.label(RichText::new("关注列表").size(16.0).color(tokens.on_surface));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let _ = m3_expandable_search_bar_with_hint(
-                    ui,
-                    tokens,
-                    Id::new("dyn-up-expand-search"),
-                    &mut state.dynamic_up_search,
-                    &mut state.dynamic_up_search_expanded,
-                    "搜索关注 UP...",
-                    (left_w - 8.0).clamp(150.0, 232.0),
-                );
-            });
-        });
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 40.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                if !state.dynamic_up_search_expanded {
+                    ui.label(RichText::new("关注列表").size(16.0).color(tokens.on_surface));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let _ = m3_expandable_search_bar_with_hint(
+                        ui,
+                        tokens,
+                        Id::new("dyn-up-expand-search"),
+                        &mut state.dynamic_up_search,
+                        &mut state.dynamic_up_search_expanded,
+                        "搜索关注 UP...",
+                        (left_w - 8.0).clamp(150.0, 232.0),
+                    );
+                });
+            },
+        );
         ui.add_space(8.0);
 
         egui::ScrollArea::vertical()
@@ -63,6 +70,8 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                     && !all_sel
                 {
                     state.dynamic_selected_mid = None;
+                    state.dynamic_items.clear();
+                    state.dynamic_loading = true;
                     state.dynamic_slide_dir = -1.0;
                     spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
                     state.send(AppCmd::LoadDynamic {
@@ -90,23 +99,29 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.horizontal_centered(|ui| {
-                                let tex = state.request_image(&up.face, ui.ctx());
-                                let _ = paint_circle_avatar(ui, tokens, tex, 26.0, &up.uname);
-                                ui.add_space(6.0);
-                                let fg = if selected { tokens.primary } else { tokens.on_surface };
-                                ui.label(RichText::new(&up.uname).size(13.0).color(fg));
-                                if up.has_update {
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                        ui.painter().circle_filled(dot_r.center(), 3.5, tokens.primary);
-                                    });
-                                }
-                            });
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), 28.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let tex = state.request_image(&up.face, ui.ctx());
+                                    let _ = paint_circle_avatar(ui, tokens, tex, 26.0, &up.uname);
+                                    ui.add_space(6.0);
+                                    let fg = if selected { tokens.primary } else { tokens.on_surface };
+                                    ui.label(RichText::new(&up.uname).size(13.0).color(fg));
+                                    if up.has_update {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                            ui.painter().circle_filled(dot_r.center(), 3.5, tokens.primary);
+                                        });
+                                    }
+                                },
+                            );
                         });
                     let resp = ui.interact(row.response.rect, Id::new(("dyn_up_row", up.mid)), Sense::click());
                     if resp.clicked() && !selected {
                         state.dynamic_selected_mid = Some(up.mid);
+                        state.dynamic_items.clear();
+                        state.dynamic_loading = true;
                         state.dynamic_slide_dir = 1.0;
                         spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
                         state.send(AppCmd::LoadDynamic {
@@ -172,6 +187,18 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                 if slide_t < 0.995 {
                     ui.set_opacity(((slide_t - 0.05) / 0.95).clamp(0.0, 1.0));
                 }
+                if state.dynamic_loading {
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("dyn-loading-poly"),
+                        feed_rect.center(),
+                        18.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                } else {
                 egui::ScrollArea::vertical()
                     .id_salt("dyn_feed_scroll")
                     .show(ui, |ui| {
@@ -198,24 +225,28 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                         } else {
                             for d in items {
                                 m3_card(ui, tokens, |ui| {
-                                    ui.horizontal_centered(|ui| {
-                                        let tex = state.request_image(&d.author_face, ui.ctx());
-                                        if paint_circle_avatar(ui, tokens, tex, 34.0, &d.author_name).clicked() {
-                                            state.open_user_space(d.author_mid);
-                                        }
-                                        ui.add_space(6.0);
-                                        if ui
-                                            .link(RichText::new(&d.author_name).size(14.0).color(tokens.on_surface))
-                                            .clicked()
-                                        {
-                                            state.open_user_space(d.author_mid);
-                                        }
-                                        ui.label(
-                                            RichText::new(&d.pub_time)
-                                                .size(12.0)
-                                                .color(tokens.on_surface_variant),
-                                        );
-                                    });
+                                    ui.allocate_ui_with_layout(
+                                        vec2(ui.available_width(), 36.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            let tex = state.request_image(&d.author_face, ui.ctx());
+                                            if paint_circle_avatar(ui, tokens, tex, 34.0, &d.author_name).clicked() {
+                                                state.open_user_space(d.author_mid);
+                                            }
+                                            ui.add_space(6.0);
+                                            if ui
+                                                .link(RichText::new(&d.author_name).size(14.0).color(tokens.on_surface))
+                                                .clicked()
+                                            {
+                                                state.open_user_space(d.author_mid);
+                                            }
+                                            ui.label(
+                                                RichText::new(&d.pub_time)
+                                                    .size(12.0)
+                                                    .color(tokens.on_surface_variant),
+                                            );
+                                        },
+                                    );
                                     if !d.text.is_empty() {
                                         ui.add_space(6.0);
                                         ui.label(&d.text);
@@ -304,6 +335,8 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             }
                         }
                     });
+                }
+                paint_top_scroll_fade(ui.painter(), feed_rect, tokens.surface);
             },
         );
     });

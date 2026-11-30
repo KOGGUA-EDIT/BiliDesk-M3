@@ -7,6 +7,8 @@ mod imp {
     use std::ffi::c_void;
     use std::sync::{Mutex, OnceLock};
 
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: u32 = 1;
     const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -265,6 +267,17 @@ mod imp {
                     DWMWA_TRANSITIONS_FORCEDISABLED,
                     &disable as *const i32 as *const c_void,
                     std::mem::size_of::<i32>() as u32,
+                )
+            };
+            // Disable Windows' delayed DWM non-client drop shadow on transparent player window
+            // so our own Vulkan shadow fades 100% in lockstep with window content on open & close!
+            let ncrp: u32 = DWMNCRP_DISABLED;
+            let _ = unsafe {
+                (api.dwm_set_attr)(
+                    hwnd,
+                    DWMWA_NCRENDERING_POLICY,
+                    &ncrp as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
                 )
             };
         }

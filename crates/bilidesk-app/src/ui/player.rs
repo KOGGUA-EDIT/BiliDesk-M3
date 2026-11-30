@@ -129,19 +129,21 @@ pub fn render_player_viewport(
         let screen_rect = vp_ctx.screen_rect();
         handle_frameless_resize(vp_ctx, screen_rect, vp_maximized || state.player.fullscreen);
 
-        // Paint synchronized rounded surface + soft shadow on transparent Vulkan canvas
+        // Paint synchronized rounded surface + multi-layer MD3 drop shadow on transparent Vulkan canvas
+        // (Windows DWM delayed drop shadow is disabled via DWMNCRP_DISABLED, so shadow & content move in 100% lockstep!)
         let win_r: u8 = if vp_maximized || state.player.fullscreen { 0 } else { 14 };
         let bg_painter = vp_ctx.layer_painter(LayerId::background());
         if win_r > 0 {
-            // Synchronized soft inner-edge elevation halo/shadow
-            let sh_a = ((if tokens.is_dark { 56.0 } else { 32.0 }) * window_alpha).round() as u8;
-            if sh_a > 0 {
-                bg_painter.rect_stroke(
-                    screen_rect.shrink(0.5),
-                    CornerRadius::same(win_r),
-                    Stroke::new(1.5, Color32::from_rgba_unmultiplied(0, 0, 0, sh_a)),
-                    StrokeKind::Inside,
-                );
+            let base_a = if tokens.is_dark { 42.0 } else { 24.0 } * window_alpha.clamp(0.0, 1.0);
+            for (i, expand) in [8.0_f32, 5.0, 2.5].iter().enumerate() {
+                let a = (base_a * (0.30 + i as f32 * 0.25)).round().clamp(0.0, 255.0) as u8;
+                if a > 0 {
+                    bg_painter.rect_filled(
+                        screen_rect.shrink(1.0).expand(*expand * 0.12),
+                        CornerRadius::same(win_r),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, a),
+                    );
+                }
             }
         }
         let surf_col = Color32::from_rgba_unmultiplied(
@@ -382,7 +384,7 @@ pub fn render_player_viewport(
             )))
             .show(vp_ctx, |ui| {
                 ui.set_opacity(window_alpha);
-                render_video_stage(state, ui, tokens, &vr_ref);
+                render_video_stage(state, ui, tokens, &vr_ref, window_alpha);
             });
 
         // Modals (Coin / Fav / Download — anchored near their trigger buttons!)
@@ -404,6 +406,7 @@ fn render_video_stage(
     ui: &mut egui::Ui,
     tokens: &Md3Tokens,
     video_renderer: &Arc<Mutex<VideoTextureRenderer>>,
+    window_alpha: f32,
 ) {
     let total_rect = ui.available_rect_before_wrap();
     let ctrl_h = if state.player.mini_window { 42.0 } else { 76.0 };
@@ -525,13 +528,17 @@ fn render_video_stage(
             target_h,
             state.player.fullscreen,
         );
-        ui.painter().rect_filled(video_rect, 0.0, Color32::from_rgb(12, 12, 16));
+        ui.painter().rect_filled(
+            video_rect,
+            0.0,
+            Color32::from_rgba_unmultiplied(12, 12, 16, (window_alpha * 255.0).round() as u8),
+        );
         if let Some(tid) = tex_id {
             ui.painter().image(
                 tid,
                 video_rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (window_alpha * 255.0).round() as u8),
             );
         } else {
             draw_m3_polygon_loader(
@@ -697,36 +704,6 @@ fn render_video_stage(
         }
     }
 
-    // Immediate loading indicator overlay when user clicks a related video / switches episode!
-    if state.player.loading_bvid.is_some() {
-        let overlay = ui.painter();
-        let pill_rect = Rect::from_center_size(video_rect.center(), vec2(220.0, 56.0));
-        overlay.rect_filled(pill_rect, CornerRadius::same(16), Color32::from_black_alpha(185));
-        draw_m3_polygon_loader(
-            ui.ctx(),
-            overlay,
-            Id::new("player-loading-poly"),
-            pos2(pill_rect.left() + 30.0, pill_rect.center().y),
-            12.0,
-            ui.ctx().input(|i| i.time as f32),
-            tokens.primary,
-        );
-        let msg = if state.player.loading_title.is_empty() {
-            "正在加载视频...".to_string()
-        } else {
-            let s: String = state.player.loading_title.chars().take(12).collect();
-            format!("加载中 · {}…", s)
-        };
-        overlay.text(
-            pos2(pill_rect.left() + 52.0, pill_rect.center().y),
-            Align2::LEFT_CENTER,
-            msg,
-            FontId::new(13.0, font_medium()),
-            Color32::WHITE,
-        );
-        ui.ctx().request_repaint();
-    }
-
     // Bottom Control Bar:
     // - Windowed: docked cleanly beneath video_rect
     // - Fullscreen: floats over bottom of video_rect and auto-hides smoothly after 2.5s of pointer inactivity!
@@ -762,17 +739,15 @@ fn render_video_stage(
         ui.ctx().request_repaint_after(Duration::from_millis(120));
     }
 
-    if ctrl_alpha > 0.015 {
-        let bg_a = if state.player.fullscreen {
-            (ctrl_alpha * 215.0).round() as u8
-        } else {
-            255
-        };
+    let eff_ctrl_alpha = (ctrl_alpha * window_alpha).clamp(0.0, 1.0);
+    if eff_ctrl_alpha > 0.01 {
+        let base_a = if state.player.fullscreen { 215.0 } else { 255.0 };
+        let bg_a = (eff_ctrl_alpha * base_a).round().clamp(0.0, 255.0) as u8;
         ui.painter()
             .rect_filled(ctrl_rect, 0.0, Color32::from_rgba_unmultiplied(18, 18, 24, bg_a));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
-            ui.set_opacity(ctrl_alpha);
-            if ctrl_alpha < 0.2 {
+            ui.set_opacity(eff_ctrl_alpha);
+            if eff_ctrl_alpha < 0.2 {
                 ui.disable();
             }
             ui.vertical(|ui| {
@@ -1443,8 +1418,10 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     }
     ui.add_space(10.0);
 
-    // Symmetric horizontal slide + opacity fade between 简介 and 评论!
+    // Lock parent panel rect FIRST so sliding child NEVER stretches or resizes the SidePanel!
     let content_rect = ui.available_rect_before_wrap();
+    let _ = ui.allocate_rect(content_rect, Sense::hover());
+
     let trans_t = if state.player.prev_info_tab.is_some() {
         let t = spring(
             ui.ctx(),
@@ -1468,22 +1445,20 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         let out_alpha = (1.0 - t_clamped * 1.45).clamp(0.0, 1.0);
         if out_alpha > 0.01 {
             let out_rect = Rect::from_min_size(
-                content_rect.min + vec2(-32.0 * dir * t_clamped, 0.0),
+                content_rect.min + vec2(-22.0 * dir * t_clamped, 0.0),
                 content_rect.size(),
             );
-            ui.scope_builder(
+            let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("player-info-stable", prev))
                     .max_rect(out_rect),
-                |ui| {
-                    ui.set_clip_rect(content_rect);
-                    ui.set_min_width(content_rect.width());
-                    ui.set_max_width(content_rect.width());
-                    ui.set_opacity(out_alpha);
-                    ui.disable();
-                    render_vod_info_tab_body(state, ui, tokens, prev);
-                },
             );
+            child.set_clip_rect(content_rect);
+            child.set_min_width(content_rect.width());
+            child.set_max_width(content_rect.width());
+            child.set_opacity(out_alpha);
+            child.disable();
+            render_vod_info_tab_body(state, &mut child, tokens, prev);
         }
     }
 
@@ -1495,26 +1470,25 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     };
     let in_rect = if t_clamped < 0.999 {
         Rect::from_min_size(
-            content_rect.min + vec2(34.0 * dir * (1.0 - t_clamped), 0.0),
+            content_rect.min + vec2(24.0 * dir * (1.0 - t_clamped), 0.0),
             content_rect.size(),
         )
     } else {
         content_rect
     };
-    ui.scope_builder(
+    let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("player-info-stable", cur))
             .max_rect(in_rect),
-        |ui| {
-            ui.set_clip_rect(content_rect);
-            ui.set_min_width(content_rect.width());
-            ui.set_max_width(content_rect.width());
-            if in_alpha < 0.999 {
-                ui.set_opacity(in_alpha);
-            }
-            render_vod_info_tab_body(state, ui, tokens, cur);
-        },
     );
+    child.set_clip_rect(content_rect);
+    child.set_min_width(content_rect.width());
+    child.set_max_width(content_rect.width());
+    if in_alpha < 0.999 {
+        child.set_opacity(in_alpha);
+    }
+    render_vod_info_tab_body(state, &mut child, tokens, cur);
+    crate::ui::paint_top_scroll_fade(ui.painter(), content_rect, tokens.surface);
 }
 
 fn render_vod_info_tab_body(
@@ -2406,16 +2380,36 @@ fn render_vod_info_tab_body(
         ui.add_space(6.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let comments = state.player.comments.clone();
+            let thread_col = Color32::from_rgba_unmultiplied(
+                tokens.on_surface_variant.r(),
+                tokens.on_surface_variant.g(),
+                tokens.on_surface_variant.b(),
+                72,
+            );
+            let thread_stroke = Stroke::new(1.35_f32, thread_col);
+
             for c in comments {
                 let avatar_tex = state.request_image(&c.avatar, ui.ctx());
+                let is_expanded = state.player.expanded_replies.contains_key(&c.rpid);
+                let is_loading_rep = state.player.loading_replies.contains(&c.rpid);
+                let sub_list: Vec<bili_api::CommentItem> = if let Some(exp) = state.player.expanded_replies.get(&c.rpid) {
+                    exp.clone()
+                } else {
+                    c.sub_replies.clone()
+                };
+                let has_thread = !sub_list.is_empty() || c.rcount > 0 || is_loading_rep;
+
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(10.0)
                     .show(ui, |ui| {
+                        let mut root_av_rect = Rect::NOTHING;
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if paint_circle_avatar(ui, tokens, avatar_tex, 30.0, &c.uname).clicked() {
+                            let av_resp = paint_circle_avatar(ui, tokens, avatar_tex, 30.0, &c.uname);
+                            root_av_rect = av_resp.rect;
+                            if av_resp.clicked() {
                                 state.open_user_space(c.mid);
                             }
                             ui.vertical(|ui| {
@@ -2485,6 +2479,210 @@ fn render_vod_info_tab_body(
                                 });
                             });
                         });
+
+                        // YouTube-style threaded sub-replies (with curved L-connectors & nested reply-to-reply!)
+                        if has_thread {
+                            let trunk_x = root_av_rect.center().x;
+                            let trunk_top_y = root_av_rect.bottom() + 4.0;
+                            let mut last_branch_y = trunk_top_y;
+                            let mut prev_l1_av: Option<(i64, Rect)> = None;
+                            let mut prev_l2_last_y: Option<(f32, f32, f32)> = None; // (x, top_y, bottom_y)
+
+                            // Helper to paint a smooth rounded L-branch from (x, y_center) to (target_x, y_center)
+                            let paint_curved_branch = |painter: &egui::Painter, x: f32, target_x: f32, y: f32| {
+                                let r = 8.0_f32.min((target_x - x).max(2.0) * 0.6);
+                                let mut pts = Vec::with_capacity(8);
+                                pts.push(pos2(x, y - r));
+                                for k in 1..=5 {
+                                    let a = std::f32::consts::PI - (k as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+                                    pts.push(pos2(x + r + a.cos() * r, (y - r) + a.sin() * r));
+                                }
+                                pts.push(pos2(target_x, y));
+                                painter.add(egui::Shape::line(pts, thread_stroke));
+                            };
+
+                            ui.add_space(6.0);
+                            for sub in &sub_list {
+                                // Detect nested reply-to-reply: parent points to another reply in this thread
+                                let is_nested = sub.parent != 0
+                                    && sub.parent != c.rpid
+                                    && (sub.message.starts_with("回复 @")
+                                        || prev_l1_av.is_some_and(|(pid, _)| pid == sub.parent));
+                                let indent_px = if is_nested { 50.0 } else { 30.0 };
+                                let sub_tex = state.request_image(&sub.avatar, ui.ctx());
+                                let mut sub_av_rect = Rect::NOTHING;
+
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(indent_px);
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let av_r = paint_circle_avatar(ui, tokens, sub_tex, 22.0, &sub.uname);
+                                    sub_av_rect = av_r.rect;
+                                    if av_r.clicked() {
+                                        state.open_user_space(sub.mid);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(&sub.uname)
+                                                            .font(FontId::new(12.0, font_medium()))
+                                                            .color(tokens.on_surface),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.open_user_space(sub.mid);
+                                            }
+                                            if sub.is_up {
+                                                ui.label(
+                                                    RichText::new("UP")
+                                                        .color(tokens.primary)
+                                                        .strong()
+                                                        .size(10.5),
+                                                );
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(&sub.message)
+                                                .size(12.5)
+                                                .color(tokens.on_surface),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .small_button(format!(
+                                                    "{}{}",
+                                                    if sub.is_liked { "已赞 " } else { "赞 " },
+                                                    sub.like_count
+                                                ))
+                                                .clicked()
+                                            {
+                                                state.send(AppCmd::LikeComment {
+                                                    oid,
+                                                    comment_type: 1,
+                                                    rpid: sub.rpid,
+                                                    like: !sub.is_liked,
+                                                });
+                                            }
+                                            if ui.small_button("回复").clicked() {
+                                                state.player.reply_target =
+                                                    Some((c.rpid, sub.rpid, sub.uname.clone()));
+                                                state.player.comment_input = format!("回复 @{} : ", sub.uname);
+                                            }
+                                        });
+                                    });
+                                });
+
+                                let cy = sub_av_rect.center().y;
+                                if is_nested {
+                                    if let Some((_, p_rect)) = prev_l1_av {
+                                        let sub_x = p_rect.center().x;
+                                        let sub_top = p_rect.bottom() + 2.0;
+                                        paint_curved_branch(ui.painter(), sub_x, sub_av_rect.left() - 3.0, cy);
+                                        match prev_l2_last_y {
+                                            Some((x, t, b)) if (x - sub_x).abs() < 1.0 => {
+                                                prev_l2_last_y = Some((x, t, b.max(cy - 8.0)));
+                                            }
+                                            _ => {
+                                                if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
+                                                    if ob > ot {
+                                                        ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
+                                                    }
+                                                }
+                                                prev_l2_last_y = Some((sub_x, sub_top, cy - 8.0));
+                                            }
+                                        }
+                                    } else {
+                                        paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
+                                        last_branch_y = last_branch_y.max(cy - 8.0);
+                                    }
+                                } else {
+                                    // Flush previous L2 vertical trunk before starting a new L1 node
+                                    if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
+                                        if ob > ot {
+                                            ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
+                                        }
+                                    }
+                                    paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
+                                    last_branch_y = last_branch_y.max(cy - 8.0);
+                                    prev_l1_av = Some((sub.rpid, sub_av_rect));
+                                }
+                                ui.add_space(4.0);
+                            }
+
+                            if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
+                                if ob > ot {
+                                    ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
+                                }
+                            }
+
+                            // Expand / Load more / Collapse sub-replies controls
+                            ui.horizontal(|ui| {
+                                ui.add_space(30.0);
+                                if is_loading_rep {
+                                    let (lr, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                                    draw_m3_polygon_loader(
+                                        ui.ctx(),
+                                        ui.painter(),
+                                        Id::new(("sub-rep-poly", c.rpid)),
+                                        lr.center(),
+                                        7.5,
+                                        ui.ctx().input(|i| i.time as f32),
+                                        tokens.primary,
+                                    );
+                                    ui.label(RichText::new("正在加载回复...").size(12.0).color(tokens.on_surface_variant));
+                                    ui.ctx().request_repaint();
+                                } else if !is_expanded && c.rcount > sub_list.len() as i64 {
+                                    if m3_button(
+                                        ui,
+                                        tokens,
+                                        &format!("展开全部 {} 条回复", c.rcount),
+                                        M3BtnVariant::Text,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.player.loading_replies.insert(c.rpid);
+                                        state.send(AppCmd::LoadSubReplies {
+                                            oid,
+                                            comment_type: 1,
+                                            root_rpid: c.rpid,
+                                            page: 1,
+                                        });
+                                    }
+                                } else if is_expanded {
+                                    let has_more = state
+                                        .player
+                                        .reply_has_more
+                                        .get(&c.rpid)
+                                        .copied()
+                                        .unwrap_or(false);
+                                    if has_more
+                                        && m3_button(ui, tokens, "加载更多回复", M3BtnVariant::Text).clicked()
+                                    {
+                                        let next_pg =
+                                            state.player.reply_pages.get(&c.rpid).copied().unwrap_or(1) + 1;
+                                        state.player.loading_replies.insert(c.rpid);
+                                        state.send(AppCmd::LoadSubReplies {
+                                            oid,
+                                            comment_type: 1,
+                                            root_rpid: c.rpid,
+                                            page: next_pg,
+                                        });
+                                    }
+                                    if m3_button(ui, tokens, "收起回复", M3BtnVariant::Text).clicked() {
+                                        state.player.expanded_replies.remove(&c.rpid);
+                                    }
+                                }
+                            });
+
+                            if last_branch_y > trunk_top_y {
+                                ui.painter().line_segment(
+                                    [pos2(trunk_x, trunk_top_y), pos2(trunk_x, last_branch_y)],
+                                    thread_stroke,
+                                );
+                            }
+                        }
                     });
                 ui.add_space(6.0);
             }

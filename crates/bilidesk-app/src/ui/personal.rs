@@ -4,10 +4,13 @@ use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, pos
 
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_icon, font_medium, m3_button, m3_card,
-    m3_icon_text_button, m3_sliding_icon_tabs, m3_sliding_tabs, spring, spring_reset,
+    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_polygon_loader, font_medium, m3_button,
+    m3_card, m3_icon_text_button, m3_sliding_icon_tabs, m3_sliding_tabs, spring, spring_reset,
 };
-use crate::ui::{paint_circle_avatar, render_bangumi_grid, render_live_grid, render_video_grid};
+use crate::ui::{
+    paint_circle_avatar, paint_top_scroll_fade, render_bangumi_grid, render_live_grid,
+    render_video_grid,
+};
 
 fn format_msg_time(ts: i64) -> String {
     if ts <= 0 {
@@ -95,99 +98,107 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
         return;
     }
 
-    // Symmetrical User Profile Header Card (true circular avatar + balanced left/right layout)
+    // Symmetrical User Profile Header Card (fixed compact 68px height so tabs show cleanly below!)
     m3_card(ui, tokens, |ui| {
-        ui.horizontal_centered(|ui| {
-            let face_url = state.nav_user.face.clone();
-            let uname = state.nav_user.uname.clone();
-            let tex = state.request_image(&face_url, ui.ctx());
-            if paint_circle_avatar(ui, tokens, tex, 64.0, &uname).clicked() {
-                let mid = state.nav_user.mid;
-                state.open_user_space(mid);
-            }
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 68.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                let face_url = state.nav_user.face.clone();
+                let uname = state.nav_user.uname.clone();
+                let tex = state.request_image(&face_url, ui.ctx());
+                if paint_circle_avatar(ui, tokens, tex, 60.0, &uname).clicked() {
+                    let mid = state.nav_user.mid;
+                    state.open_user_space(mid);
+                }
 
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .link(
-                            RichText::new(&state.nav_user.uname)
-                                .font(FontId::new(20.0, font_medium()))
-                                .color(tokens.on_surface),
-                        )
-                        .clicked()
-                    {
-                        let mid = state.nav_user.mid;
-                        state.open_user_space(mid);
-                    }
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
                     ui.add_space(6.0);
-                    egui::Frame::NONE
-                        .fill(tokens.primary_container)
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("Lv.{}", state.nav_user.level))
-                                    .size(12.0)
-                                    .color(tokens.primary),
-                            );
-                        });
-                });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("硬币 {:.0} · UID {}", state.nav_user.money, state.nav_user.mid))
+                    ui.horizontal(|ui| {
+                        if ui
+                            .link(
+                                RichText::new(&state.nav_user.uname)
+                                    .font(FontId::new(20.0, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .clicked()
+                        {
+                            let mid = state.nav_user.mid;
+                            state.open_user_space(mid);
+                        }
+                        ui.add_space(6.0);
+                        egui::Frame::NONE
+                            .fill(tokens.primary_container)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("Lv.{}", state.nav_user.level))
+                                        .size(12.0)
+                                        .color(tokens.primary),
+                                );
+                            });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "硬币 {:.0} · UID {}",
+                            state.nav_user.money, state.nav_user.mid
+                        ))
                         .size(13.0)
                         .color(tokens.on_surface_variant),
-                );
-            });
+                    );
+                });
 
-            // Right-aligned symmetrical stat pills
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mid = state.nav_user.mid;
-                if m3_button(
-                    ui,
-                    tokens,
-                    &format!("粉丝 {}", format_count(state.nav_user.follower)),
-                    M3BtnVariant::Tonal,
-                )
-                .clicked()
-                {
-                    state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 2 });
-                    state.send(AppCmd::LoadFollowers { mid, page: 1 });
-                }
-                ui.add_space(6.0);
-                if m3_button(
-                    ui,
-                    tokens,
-                    &format!("关注 {}", format_count(state.nav_user.following)),
-                    M3BtnVariant::Tonal,
-                )
-                .clicked()
-                {
-                    state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 1 });
-                    state.send(AppCmd::LoadFollowings {
-                        mid,
-                        page: 1,
-                        keyword: String::new(),
-                    });
-                }
-                ui.add_space(6.0);
-                if m3_button(
-                    ui,
-                    tokens,
-                    &format!("动态 {}", format_count(state.nav_user.dynamic_count)),
-                    M3BtnVariant::Tonal,
-                )
-                .clicked()
-                {
-                    state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 0 });
-                    state.send(AppCmd::LoadDynamic {
-                        host_mid: Some(mid),
-                        reset: true,
-                    });
-                }
-            });
-        });
+                // Right-aligned symmetrical stat pills
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mid = state.nav_user.mid;
+                    if m3_button(
+                        ui,
+                        tokens,
+                        &format!("粉丝 {}", format_count(state.nav_user.follower)),
+                        M3BtnVariant::Tonal,
+                    )
+                    .clicked()
+                    {
+                        state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 2 });
+                        state.send(AppCmd::LoadFollowers { mid, page: 1 });
+                    }
+                    ui.add_space(6.0);
+                    if m3_button(
+                        ui,
+                        tokens,
+                        &format!("关注 {}", format_count(state.nav_user.following)),
+                        M3BtnVariant::Tonal,
+                    )
+                    .clicked()
+                    {
+                        state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 1 });
+                        state.send(AppCmd::LoadFollowings {
+                            mid,
+                            page: 1,
+                            keyword: String::new(),
+                        });
+                    }
+                    ui.add_space(6.0);
+                    if m3_button(
+                        ui,
+                        tokens,
+                        &format!("动态 {}", format_count(state.nav_user.dynamic_count)),
+                        M3BtnVariant::Tonal,
+                    )
+                    .clicked()
+                    {
+                        state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 0 });
+                        state.send(AppCmd::LoadDynamic {
+                            host_mid: Some(mid),
+                            reset: true,
+                        });
+                    }
+                });
+            },
+        );
     });
 
     ui.add_space(12.0);
@@ -359,6 +370,8 @@ pub fn render_favorites_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &M
             {
                 state.fav_selected_id = f.id;
                 state.fav_page = 1;
+                state.fav_videos.clear();
+                state.fav_loading = true;
                 state.send(AppCmd::LoadFavFolderVideos {
                     media_id: f.id,
                     keyword: state.fav_search.clone(),
@@ -401,6 +414,20 @@ pub fn render_favorites_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &M
     ui.separator();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        if state.fav_loading {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), Sense::hover());
+            draw_m3_polygon_loader(
+                ui.ctx(),
+                ui.painter(),
+                Id::new("fav-loading-poly"),
+                r.center(),
+                18.0,
+                ui.ctx().input(|i| i.time as f32),
+                tokens.primary,
+            );
+            ui.ctx().request_repaint();
+            return;
+        }
         let items = state.fav_videos.clone();
         render_video_grid(state, ui, tokens, &items, false);
         ui.horizontal(|ui| {
@@ -550,9 +577,21 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
     ) {
         match state.msg_tab {
             0 => state.send(AppCmd::LoadImSessions),
-            1 => state.send(AppCmd::LoadMsgFeed("reply".into())),
-            2 => state.send(AppCmd::LoadMsgFeed("at".into())),
-            3 => state.send(AppCmd::LoadMsgFeed("like".into())),
+            1 => {
+                state.msg_feed_reply.clear();
+                state.msg_feed_loading = true;
+                state.send(AppCmd::LoadMsgFeed("reply".into()));
+            }
+            2 => {
+                state.msg_feed_at.clear();
+                state.msg_feed_loading = true;
+                state.send(AppCmd::LoadMsgFeed("at".into()));
+            }
+            3 => {
+                state.msg_feed_like.clear();
+                state.msg_feed_loading = true;
+                state.send(AppCmd::LoadMsgFeed("like".into()));
+            }
             _ => {}
         }
     }
@@ -653,10 +692,14 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                             Sense::click(),
                         );
                         if resp.clicked() {
-                            state.im_selected_talker = s.talker_id;
-                            state.send(AppCmd::LoadImMessages {
-                                talker_id: s.talker_id,
-                            });
+                            if state.im_selected_talker != s.talker_id {
+                                state.im_selected_talker = s.talker_id;
+                                state.im_messages.clear();
+                                state.im_loading = true;
+                                state.send(AppCmd::LoadImMessages {
+                                    talker_id: s.talker_id,
+                                });
+                            }
                         }
                         ui.add_space(6.0);
                     }
@@ -687,6 +730,26 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(chat_rect), |ui| {
                 ui.set_clip_rect(chat_rect);
+                if state.im_loading {
+                    let center = chat_rect.center();
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("im-chat-loading-poly"),
+                        center - vec2(0.0, 12.0),
+                        18.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.painter().text(
+                        center + vec2(0.0, 22.0),
+                        egui::Align2::CENTER_CENTER,
+                        "正在加载对话...",
+                        FontId::proportional(12.5),
+                        tokens.on_surface_variant,
+                    );
+                    ui.ctx().request_repaint();
+                } else {
                 egui::ScrollArea::vertical()
                     .id_salt("im_chat_msgs")
                     .stick_to_bottom(true)
@@ -714,7 +777,12 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                     }
 
                                     ui.add_space(6.0);
-                                    ui.vertical(|ui| {
+                                    let col_layout = if is_me {
+                                        egui::Layout::top_down(egui::Align::Max)
+                                    } else {
+                                        egui::Layout::top_down(egui::Align::Min)
+                                    };
+                                    ui.with_layout(col_layout, |ui| {
                                         if !ts_str.is_empty() {
                                             ui.label(
                                                 RichText::new(&ts_str)
@@ -815,6 +883,8 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                             ui.add_space(6.0);
                         }
                     });
+                }
+                paint_top_scroll_fade(ui.painter(), chat_rect, tokens.surface);
             });
 
             // Always pinned to the bottom of the right pane!
@@ -863,6 +933,20 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
             _ => state.msg_feed_like.clone(),
         };
         let is_reply_tab = state.msg_tab == 1;
+        let feed_rect = ui.available_rect_before_wrap();
+        if state.msg_feed_loading && items.is_empty() {
+            draw_m3_polygon_loader(
+                ui.ctx(),
+                ui.painter(),
+                Id::new("msg-feed-loading-poly"),
+                feed_rect.center(),
+                18.0,
+                ui.ctx().input(|i| i.time as f32),
+                tokens.primary,
+            );
+            ui.ctx().request_repaint();
+            return;
+        }
         egui::ScrollArea::vertical().id_salt(("msg_feed_scroll", state.msg_tab)).show(ui, |ui| {
             for (idx, it) in items.iter().enumerate() {
                 egui::Frame::NONE

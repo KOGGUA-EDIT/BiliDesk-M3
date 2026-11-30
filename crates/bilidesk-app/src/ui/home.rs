@@ -2,10 +2,10 @@ use egui::{Id, RichText, vec2};
 
 use crate::state::{AppCmd, AppState, HomeTab};
 use crate::theme::{
-    M3BtnVariant, Md3Tokens, SpringSpec, m3_button, m3_filter_chip, m3_sliding_tabs, spring,
-    spring_reset,
+    M3BtnVariant, Md3Tokens, SpringSpec, draw_m3_polygon_loader, m3_button, m3_filter_chip,
+    m3_sliding_tabs, spring, spring_reset,
 };
-use crate::ui::{render_bangumi_grid, render_live_grid, render_video_grid};
+use crate::ui::{paint_top_scroll_fade, render_bangumi_grid, render_live_grid, render_video_grid};
 
 fn home_tab_index(tab: HomeTab) -> i32 {
     match tab {
@@ -90,7 +90,7 @@ pub fn render_home_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
             let out_rect = content_rect.translate(vec2(-40.0 * dir * t_clamped, 0.0));
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .id_salt(("home-tab-out", prev as usize))
+                    .id_salt(("home-tab-stable", prev as usize))
                     .max_rect(out_rect),
                 |ui| {
                     ui.set_clip_rect(content_rect);
@@ -103,22 +103,30 @@ pub fn render_home_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
     }
 
     let cur = state.home_tab;
-    if t_clamped < 0.999 {
-        let in_alpha = ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0);
-        let in_rect = content_rect.translate(vec2(42.0 * dir * (1.0 - t_clamped), 0.0));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt(("home-tab-in", cur as usize))
-                .max_rect(in_rect),
-            |ui| {
-                ui.set_clip_rect(content_rect);
-                ui.set_opacity(in_alpha);
-                render_home_tab_body(state, ui, tokens, cur);
-            },
-        );
+    let in_alpha = if t_clamped < 0.999 {
+        ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0)
     } else {
-        render_home_tab_body(state, ui, tokens, cur);
-    }
+        1.0
+    };
+    let in_rect = if t_clamped < 0.999 {
+        content_rect.translate(vec2(42.0 * dir * (1.0 - t_clamped), 0.0))
+    } else {
+        content_rect
+    };
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("home-tab-stable", cur as usize))
+            .max_rect(in_rect),
+        |ui| {
+            ui.set_clip_rect(content_rect);
+            if in_alpha < 0.999 {
+                ui.set_opacity(in_alpha);
+            }
+            render_home_tab_body(state, ui, tokens, cur);
+        },
+    );
+    // Soft top-edge gradient feather transition above scrolling grid
+    paint_top_scroll_fade(ui.painter(), content_rect, tokens.surface);
 }
 
 fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens, tab: HomeTab) {

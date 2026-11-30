@@ -152,6 +152,7 @@ pub enum AppCmd {
     SwitchLiveQuality(i32),
     PlayLocal { path: PathBuf, record_history: bool },
     LoadComments { oid: i64, comment_type: i32, mode: i32, reset: bool },
+    LoadSubReplies { oid: i64, comment_type: i32, root_rpid: i64, page: i32 },
     PostComment { oid: i64, comment_type: i32, message: String, root: Option<i64>, parent: Option<i64> },
     LikeComment { oid: i64, comment_type: i32, rpid: i64, like: bool },
     DeleteComment { oid: i64, comment_type: i32, rpid: i64 },
@@ -232,6 +233,7 @@ pub enum AppEvt {
     },
     LiveDanmakuReceived(LiveDanmakuMessage),
     CommentsLoaded { page: CommentPage, reset: bool },
+    SubRepliesLoaded { root_rpid: i64, page: i32, replies: Vec<CommentItem> },
     EmotesLoaded(Vec<EmotePackage>),
     SubtitleCuesLoaded { track: SubtitleTrack, cues: Vec<SubtitleCue> },
     DownloadUpdated(DownloadProgress),
@@ -278,6 +280,10 @@ pub struct PlayerViewState {
     pub comment_is_end: bool,
     pub comment_input: String,
     pub reply_target: Option<(i64, i64, String)>,
+    pub expanded_replies: HashMap<i64, Vec<CommentItem>>,
+    pub loading_replies: HashSet<i64>,
+    pub reply_pages: HashMap<i64, i32>,
+    pub reply_has_more: HashMap<i64, bool>,
     pub emotes: Vec<EmotePackage>,
     pub show_emote_panel: bool,
 
@@ -390,6 +396,10 @@ impl Default for PlayerViewState {
             comment_is_end: true,
             comment_input: String::new(),
             reply_target: None,
+            expanded_replies: HashMap::new(),
+            loading_replies: HashSet::new(),
+            reply_pages: HashMap::new(),
+            reply_has_more: HashMap::new(),
             emotes: Vec::new(),
             show_emote_panel: false,
 
@@ -510,6 +520,7 @@ pub struct AppState {
     pub dynamic_up_search: String,
     pub dynamic_up_search_expanded: bool,
     pub dynamic_slide_dir: f32,
+    pub dynamic_loading: bool,
 
     // Search
     pub search_input: String,
@@ -546,6 +557,7 @@ pub struct AppState {
     pub fav_search: String,
     pub fav_new_folder_name: String,
     pub fav_new_folder_private: bool,
+    pub fav_loading: bool,
 
     pub watch_later_items: Vec<VideoItem>,
     pub local_cache_files: Vec<LocalMediaFile>,
@@ -559,10 +571,12 @@ pub struct AppState {
     pub im_sessions: Vec<ImSession>,
     pub im_selected_talker: i64,
     pub im_messages: Vec<ImMessage>,
+    pub im_loading: bool,
     pub im_input: String,
     pub msg_feed_reply: Vec<MsgFeedItem>,
     pub msg_feed_at: Vec<MsgFeedItem>,
     pub msg_feed_like: Vec<MsgFeedItem>,
+    pub msg_feed_loading: bool,
     pub msg_reply_target_id: Option<i64>,
     pub msg_reply_input: String,
     pub mine_tab: usize,
@@ -717,6 +731,7 @@ impl AppState {
             dynamic_up_search: String::new(),
             dynamic_up_search_expanded: false,
             dynamic_slide_dir: 1.0,
+            dynamic_loading: false,
             search_input: String::new(),
             search_submitted: String::new(),
             search_tab: SearchTab::Video,
@@ -746,6 +761,7 @@ impl AppState {
             fav_search: String::new(),
             fav_new_folder_name: String::new(),
             fav_new_folder_private: false,
+            fav_loading: false,
             watch_later_items: Vec::new(),
             local_cache_files: Vec::new(),
             sub_tab: 0,
@@ -756,10 +772,12 @@ impl AppState {
             im_sessions: Vec::new(),
             im_selected_talker: 0,
             im_messages: Vec::new(),
+            im_loading: false,
             im_input: String::new(),
             msg_feed_reply: Vec::new(),
             msg_feed_at: Vec::new(),
             msg_feed_like: Vec::new(),
+            msg_feed_loading: false,
             msg_reply_target_id: None,
             msg_reply_input: String::new(),
             mine_tab: 0,
@@ -943,6 +961,7 @@ impl AppState {
                     }
                 }
                 AppEvt::DynamicLoaded { items, offset, has_more, reset } => {
+                    self.dynamic_loading = false;
                     if reset {
                         self.dynamic_items = items;
                     } else {
@@ -1025,6 +1044,7 @@ impl AppState {
                     self.fav_folders = folders;
                 }
                 AppEvt::FavVideosLoaded { items, total, .. } => {
+                    self.fav_loading = false;
                     self.fav_videos = items;
                     self.fav_total = total;
                 }
@@ -1042,14 +1062,18 @@ impl AppState {
                 AppEvt::ImMessagesLoaded { talker_id, messages } => {
                     if self.im_selected_talker == talker_id {
                         self.im_messages = messages;
+                        self.im_loading = false;
                     }
                 }
-                AppEvt::MsgFeedLoaded { kind, items } => match kind.as_str() {
-                    "reply" => self.msg_feed_reply = items,
-                    "at" => self.msg_feed_at = items,
-                    "like" => self.msg_feed_like = items,
-                    _ => {}
-                },
+                AppEvt::MsgFeedLoaded { kind, items } => {
+                    self.msg_feed_loading = false;
+                    match kind.as_str() {
+                        "reply" => self.msg_feed_reply = items,
+                        "at" => self.msg_feed_at = items,
+                        "like" => self.msg_feed_like = items,
+                        _ => {}
+                    }
+                }
                 AppEvt::UserSpaceLoaded(u) => self.space_user = Some(u),
                 AppEvt::SpaceVideosLoaded { items, total } => {
                     self.space_videos = items;
@@ -1209,8 +1233,31 @@ impl AppState {
                         let mut all = page.top_comments;
                         all.extend(page.replies);
                         self.player.comments = all;
+                        self.player.expanded_replies.clear();
+                        self.player.loading_replies.clear();
+                        self.player.reply_pages.clear();
+                        self.player.reply_has_more.clear();
                     } else {
                         self.player.comments.extend(page.replies);
+                    }
+                }
+                AppEvt::SubRepliesLoaded {
+                    root_rpid,
+                    page,
+                    replies,
+                } => {
+                    self.player.loading_replies.remove(&root_rpid);
+                    let has_more = replies.len() >= 20;
+                    self.player.reply_pages.insert(root_rpid, page);
+                    self.player.reply_has_more.insert(root_rpid, has_more);
+                    if page <= 1 {
+                        self.player.expanded_replies.insert(root_rpid, replies);
+                    } else {
+                        self.player
+                            .expanded_replies
+                            .entry(root_rpid)
+                            .or_default()
+                            .extend(replies);
                     }
                 }
                 AppEvt::EmotesLoaded(pkgs) => self.player.emotes = pkgs,
@@ -1873,6 +1920,29 @@ async fn handle_cmd(
         } => {
             if let Ok(page) = client.get_comments(oid, comment_type, mode, None).await {
                 send(AppEvt::CommentsLoaded { page, reset });
+            }
+        }
+        AppCmd::LoadSubReplies {
+            oid,
+            comment_type,
+            root_rpid,
+            page,
+        } => {
+            if let Ok(replies) = client
+                .get_comment_replies(oid, comment_type, root_rpid, page)
+                .await
+            {
+                send(AppEvt::SubRepliesLoaded {
+                    root_rpid,
+                    page,
+                    replies,
+                });
+            } else {
+                send(AppEvt::SubRepliesLoaded {
+                    root_rpid,
+                    page,
+                    replies: Vec::new(),
+                });
             }
         }
         AppCmd::PostComment {
