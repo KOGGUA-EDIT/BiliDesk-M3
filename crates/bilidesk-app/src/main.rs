@@ -127,6 +127,13 @@ impl eframe::App for BiliDeskApp {
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 3 {
+                // Trigger a 1px invisible resize during transparent warmup frames so glow/winit
+                // forces an immediate WindowEvent::Resized & full-DPI glViewport update!
+                if self.splash_frames == 1 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1281.0, 800.0)));
+                } else if self.splash_frames == 2 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
+                }
                 spring_reset(ctx, Id::new("m3-splash-pop"), 0.0, 2.4);
                 spring_reset(ctx, Id::new("m3-splash-enter"), 0.0, 0.0);
                 spring_reset(ctx, Id::new("m3-splash-expand"), 0.0, 0.0);
