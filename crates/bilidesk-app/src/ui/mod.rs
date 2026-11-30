@@ -16,8 +16,9 @@ use egui::{
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
     M3BtnVariant, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction, draw_window_controls,
-    font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail, spring, STATE_HOVER,
-    TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
+    font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail, spring, spring_reset,
+    STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM,
+    TYPE_LABEL_SMALL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,11 +29,43 @@ enum RailDest {
     Settings,
 }
 
+fn page_order_index(p: PageKey) -> i32 {
+    match p {
+        PageKey::Home | PageKey::Region | PageKey::Search => 0,
+        PageKey::Dynamic => 1,
+        PageKey::Mine
+        | PageKey::History
+        | PageKey::Favorites
+        | PageKey::WatchLater
+        | PageKey::Cache
+        | PageKey::Subscription
+        | PageKey::Messages => 2,
+        PageKey::Settings => 3,
+    }
+}
+
+pub fn switch_page(state: &mut AppState, ctx: &egui::Context, next: PageKey) {
+    if state.page == next && state.embedded_stack.is_empty() {
+        return;
+    }
+    let dir = if page_order_index(next) >= page_order_index(state.page) {
+        1.0
+    } else {
+        -1.0
+    };
+    state.prev_page = Some(state.page);
+    state.page_trans_dir = dir;
+    state.page = next;
+    state.embedded_stack.clear();
+    spring_reset(ctx, Id::new("bili-page-trans"), 0.0, 0.0);
+}
+
 pub fn render_main_window(
     state: &mut AppState,
     ctx: &egui::Context,
     tokens: &Md3Tokens,
     is_maximized: bool,
+    hide_rail_logo: bool,
 ) {
     // Poll QR login every 2 seconds when login modal is open
     if state.show_login_modal {
@@ -77,15 +110,17 @@ pub fn render_main_window(
             ui.vertical_centered(|ui| {
                 // Top-left original BiliDesk rounded cat logo (Monet-recolored!)
                 let (logo_rect, logo_resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
-                if let Some(ref tex) = state.monet_logo_tex {
-                    ui.painter().image(
-                        tex.id(),
-                        logo_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                } else {
-                    ui.painter().rect_filled(logo_rect, CornerRadius::same(12), tokens.primary);
+                if !hide_rail_logo {
+                    if let Some(ref tex) = state.monet_logo_tex {
+                        ui.painter().image(
+                            tex.id(),
+                            logo_rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter().rect_filled(logo_rect, CornerRadius::same(12), tokens.primary);
+                    }
                 }
                 if logo_resp.on_hover_text("点击展开/收起全部分区导航").clicked() {
                     state.show_partition_overlay = !state.show_partition_overlay;
@@ -113,11 +148,10 @@ pub fn render_main_window(
                     (RailDest::Settings, RailIcon::Settings, "设置"),
                 ];
                 if m3_nav_rail(ui, tokens, &rail_items, &mut rail_cur) {
-                    state.embedded_stack.clear();
                     match rail_cur {
-                        RailDest::Home => state.page = PageKey::Home,
+                        RailDest::Home => switch_page(state, ctx, PageKey::Home),
                         RailDest::Dynamic => {
-                            state.page = PageKey::Dynamic;
+                            switch_page(state, ctx, PageKey::Dynamic);
                             if state.dynamic_items.is_empty() {
                                 state.send(AppCmd::LoadDynamicPortal);
                                 state.send(AppCmd::LoadDynamic {
@@ -127,12 +161,12 @@ pub fn render_main_window(
                             }
                         }
                         RailDest::Mine => {
-                            state.page = PageKey::Mine;
+                            switch_page(state, ctx, PageKey::Mine);
                             if state.fav_folders.is_empty() && state.nav_user.is_login {
                                 state.send(AppCmd::LoadFavFolders);
                             }
                         }
-                        RailDest::Settings => state.page = PageKey::Settings,
+                        RailDest::Settings => switch_page(state, ctx, PageKey::Settings),
                     }
                 }
             });
@@ -300,7 +334,7 @@ pub fn render_main_window(
             });
     }
 
-    // Main Content Area
+    // Main Content Area with Symmetric Vertical Page Transition (outgoing up+fade-out, incoming up+fade-in)
     egui::CentralPanel::default()
         .frame(
             egui::Frame::NONE
@@ -308,6 +342,7 @@ pub fn render_main_window(
                 .inner_margin(egui::Margin::symmetric(20, 6)),
         )
         .show(ctx, |ui| {
+            let content_rect = ui.available_rect_before_wrap();
             if let Some(embedded) = state.embedded_stack.last().cloned() {
                 match embedded {
                     EmbeddedPage::UserSpace(mid) => personal::render_user_space(state, ui, tokens, mid),
@@ -320,19 +355,62 @@ pub fn render_main_window(
                     }
                 }
             } else {
-                match state.page {
-                    PageKey::Home => home::render_home_page(state, ui, tokens),
-                    PageKey::Region => home::render_region_page(state, ui, tokens),
-                    PageKey::Dynamic => browse::render_dynamic_page(state, ui, tokens),
-                    PageKey::Search => browse::render_search_page(state, ui, tokens),
-                    PageKey::Mine => personal::render_mine_page(state, ui, tokens),
-                    PageKey::History => personal::render_history_page(state, ui, tokens),
-                    PageKey::Favorites => personal::render_favorites_page(state, ui, tokens),
-                    PageKey::WatchLater => personal::render_watch_later_page(state, ui, tokens),
-                    PageKey::Cache => personal::render_cache_page(state, ui, tokens),
-                    PageKey::Subscription => personal::render_subscription_page(state, ui, tokens),
-                    PageKey::Messages => personal::render_messages_page(state, ui, tokens),
-                    PageKey::Settings => settings::render_settings_page(state, ui, tokens),
+                let trans_t = if state.prev_page.is_some() {
+                    let t = spring(
+                        ctx,
+                        Id::new("bili-page-trans"),
+                        1.0,
+                        SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+                    );
+                    if t >= 0.992 {
+                        state.prev_page = None;
+                        1.0
+                    } else {
+                        t
+                    }
+                } else {
+                    1.0
+                };
+
+                let t_clamped = trans_t.clamp(0.0, 1.0);
+                let dir = state.page_trans_dir;
+
+                // Outgoing page: slides up (-28dp * dir * t) and fades out (1.0 -> 0.0)
+                if let Some(prev) = state.prev_page {
+                    let out_alpha = (1.0 - t_clamped * 1.4).clamp(0.0, 1.0);
+                    if out_alpha > 0.01 {
+                        let out_rect = content_rect.translate(vec2(0.0, -28.0 * dir * t_clamped));
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt(("page-out", prev as usize))
+                                .max_rect(out_rect),
+                            |ui| {
+                                ui.set_clip_rect(content_rect);
+                                ui.set_opacity(out_alpha);
+                                ui.disable();
+                                render_page_body(state, ui, tokens, prev);
+                            },
+                        );
+                    }
+                }
+
+                // Incoming page: slides up from below (+30dp * dir * (1-t)) and fades in (0.0 -> 1.0)
+                let cur = state.page;
+                if t_clamped < 0.999 {
+                    let in_alpha = ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0);
+                    let in_rect = content_rect.translate(vec2(0.0, 30.0 * dir * (1.0 - t_clamped)));
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt(("page-in", cur as usize))
+                            .max_rect(in_rect),
+                        |ui| {
+                            ui.set_clip_rect(content_rect);
+                            ui.set_opacity(in_alpha);
+                            render_page_body(state, ui, tokens, cur);
+                        },
+                    );
+                } else {
+                    render_page_body(state, ui, tokens, cur);
                 }
             }
         });
@@ -516,6 +594,23 @@ pub fn render_main_window(
     }
 }
 
+fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens, page: PageKey) {
+    match page {
+        PageKey::Home => home::render_home_page(state, ui, tokens),
+        PageKey::Region => home::render_region_page(state, ui, tokens),
+        PageKey::Dynamic => browse::render_dynamic_page(state, ui, tokens),
+        PageKey::Search => browse::render_search_page(state, ui, tokens),
+        PageKey::Mine => personal::render_mine_page(state, ui, tokens),
+        PageKey::History => personal::render_history_page(state, ui, tokens),
+        PageKey::Favorites => personal::render_favorites_page(state, ui, tokens),
+        PageKey::WatchLater => personal::render_watch_later_page(state, ui, tokens),
+        PageKey::Cache => personal::render_cache_page(state, ui, tokens),
+        PageKey::Subscription => personal::render_subscription_page(state, ui, tokens),
+        PageKey::Messages => personal::render_messages_page(state, ui, tokens),
+        PageKey::Settings => settings::render_settings_page(state, ui, tokens),
+    }
+}
+
 fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
     let unread = state.unread.reply + state.unread.at + state.unread.like + state.unread.im_follow;
     Area::new(Id::new("bili_floating_cluster"))
@@ -526,14 +621,14 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                 ui.spacing_mut().item_spacing.y = 8.0;
 
                 if state.player.kind != crate::state::PlayerKind::None {
-                    if floating_tool_btn(ui, tokens, "▶", "回到播放器", Some(tokens.primary_container), 0) {
+                    if floating_tool_btn(ui, tokens, "播", "回到播放器", Some(tokens.primary_container), 0) {
                         state.player.window_open = true;
                     }
                 }
-                if floating_tool_btn(ui, tokens, "↻", "刷新当前页面 (F5)", None, 0) {
+                if floating_tool_btn(ui, tokens, "刷", "刷新当前页面 (F5)", None, 0) {
                     refresh_current_page(state);
                 }
-                let theme_glyph = if tokens.is_dark { "☀" } else { "☾" };
+                let theme_glyph = if tokens.is_dark { "亮" } else { "暗" };
                 if floating_tool_btn(ui, tokens, theme_glyph, "切换深色 / 浅色主题", None, 0) {
                     state.settings.theme_mode = if tokens.is_dark {
                         bili_core::ThemeMode::Light
@@ -542,13 +637,12 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                     };
                     state.save_settings();
                 }
-                if floating_tool_btn(ui, tokens, "✉", "消息中心", None, unread) {
-                    state.embedded_stack.clear();
-                    state.page = PageKey::Messages;
+                if floating_tool_btn(ui, tokens, "信", "消息中心", None, unread) {
+                    switch_page(state, ctx, PageKey::Messages);
                     state.send(AppCmd::LoadImSessions);
                     state.send(AppCmd::LoadMsgFeed("reply".into()));
                 }
-                if floating_tool_btn(ui, tokens, "⛨", "屏蔽词过滤", None, 0) {
+                if floating_tool_btn(ui, tokens, "滤", "屏蔽词过滤", None, 0) {
                     state.show_filter_popup = !state.show_filter_popup;
                 }
             });
@@ -694,6 +788,57 @@ pub fn draw_qrcode(ui: &mut egui::Ui, data: &str, size: f32) {
     }
 }
 
+/// Paint a true rounded-corner cover image with M3 hover animation:
+/// - Under-layer shadow plate (same size, 1 tonal step brighter) shifts toward bottom-right (+5,+5).
+/// - Cover image scales up slightly (+2.5%) and lifts toward top-left (-3.5,-3.5).
+pub fn paint_rounded_hover_cover(
+    ui: &egui::Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    base_rect: Rect,
+    hovered: bool,
+    tex: Option<egui::TextureId>,
+    radius: u8,
+) -> Rect {
+    let hov_t = spring(
+        ui.ctx(),
+        id,
+        if hovered { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+    );
+    let t = hov_t.clamp(0.0, 1.2);
+    let r = CornerRadius::same(radius);
+
+    // 1. Brighter tonal shadow plate shifting toward bottom-right
+    if t > 0.01 {
+        let shadow_rect = base_rect.translate(vec2(5.5 * t, 5.5 * t));
+        let alpha = (t.min(1.0) * 235.0).round() as u8;
+        let plate_col = Color32::from_rgba_unmultiplied(
+            tokens.surface_container_highest.r(),
+            tokens.surface_container_highest.g(),
+            tokens.surface_container_highest.b(),
+            alpha,
+        );
+        ui.painter().rect_filled(shadow_rect, r, plate_col);
+    }
+
+    // 2. Cover image slightly scaled up & shifted toward top-left
+    let scale = 1.0 + 0.024 * t;
+    let draw_size = base_rect.size() * scale;
+    let draw_center = base_rect.center() + vec2(-3.5 * t, -3.5 * t);
+    let draw_rect = Rect::from_center_size(draw_center, draw_size);
+
+    if let Some(tid) = tex {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().add(egui::Shape::Rect(
+            egui::epaint::RectShape::filled(draw_rect, r, Color32::WHITE).with_texture(tid, uv),
+        ));
+    } else {
+        ui.painter().rect_filled(draw_rect, r, tokens.surface_container_high);
+    }
+    draw_rect
+}
+
 /// Original BiliDesk-style Borderless Video Card Grid:
 /// Pure vertical layout: 16:9 rounded cover (with corner view/duration pills) + 2-line title + author.
 pub fn render_video_grid(
@@ -745,34 +890,21 @@ pub fn render_video_grid(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_width(card_w);
-                        let (rect, resp) =
+                        let (base_rect, resp) =
                             ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        let r = CornerRadius::same(12);
-
-                        // Cover image or tonal placeholder (zero borders!)
-                        if let Some(tid) = tex {
-                            ui.painter().image(
-                                tid,
-                                rect,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            ui.painter().rect_filled(rect, r, tokens.surface_container_high);
-                        }
-
-                        // Subtle hover highlight veil
-                        if resp.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                r,
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-                            );
-                        }
+                        let rect = paint_rounded_hover_cover(
+                            ui,
+                            tokens,
+                            resp.id.with("vhov"),
+                            base_rect,
+                            resp.hovered(),
+                            tex,
+                            12,
+                        );
 
                         // Bottom-left view count pill (matching original BiliDesk)
                         if v.view_count > 0 {
-                            let view_s = format!("▶ {}", format_count(v.view_count));
+                            let view_s = format!("播放 {}", format_count(v.view_count));
                             let vg = ui.painter().layout_no_wrap(
                                 view_s,
                                 FontId::proportional(TYPE_LABEL_SMALL),
@@ -906,21 +1038,20 @@ pub fn render_live_grid(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_width(card_w);
-                        let (rect, resp) =
+                        let (base_rect, resp) =
                             ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        if let Some(tid) = tex {
-                            ui.painter().image(
-                                tid,
-                                rect,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            ui.painter().rect_filled(rect, CornerRadius::same(12), tokens.surface_container_high);
-                        }
+                        let rect = paint_rounded_hover_cover(
+                            ui,
+                            tokens,
+                            resp.id.with("lhov"),
+                            base_rect,
+                            resp.hovered(),
+                            tex,
+                            12,
+                        );
 
                         // Bottom-left online pill + bottom-right LIVE pill
-                        let on_s = format!("▶ {}", format_count(r.online));
+                        let on_s = format!("人气 {}", format_count(r.online));
                         let og = ui.painter().layout_no_wrap(on_s, FontId::proportional(TYPE_LABEL_SMALL), Color32::WHITE);
                         let opill = Rect::from_min_size(
                             pos2(rect.left() + 6.0, rect.bottom() - og.size().y - 10.0),
@@ -992,18 +1123,17 @@ pub fn render_bangumi_grid(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_width(card_w);
-                        let (rect, resp) =
+                        let (base_rect, resp) =
                             ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        if let Some(tid) = tex {
-                            ui.painter().image(
-                                tid,
-                                rect,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            ui.painter().rect_filled(rect, CornerRadius::same(12), tokens.surface_container_high);
-                        }
+                        let _ = paint_rounded_hover_cover(
+                            ui,
+                            tokens,
+                            resp.id.with("bhov"),
+                            base_rect,
+                            resp.hovered(),
+                            tex,
+                            12,
+                        );
                         if resp.clicked() {
                             open_sid = Some(b.season_id);
                         }

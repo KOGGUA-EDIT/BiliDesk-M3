@@ -523,6 +523,10 @@ pub struct AppState {
     pub search_expanded: bool,
     pub monet_logo_tex: Option<egui::TextureHandle>,
     pub monet_logo_color: egui::Color32,
+    pub prev_page: Option<PageKey>,
+    pub page_trans_dir: f32,
+    pub prev_settings_tab: Option<usize>,
+    pub settings_trans_dir: f32,
 }
 
 impl AppState {
@@ -695,6 +699,10 @@ impl AppState {
             search_expanded: false,
             monet_logo_tex: None,
             monet_logo_color: egui::Color32::TRANSPARENT,
+            prev_page: None,
+            page_trans_dir: 1.0,
+            prev_settings_tab: None,
+            settings_trans_dir: 1.0,
         };
 
         app.send(AppCmd::InitSession);

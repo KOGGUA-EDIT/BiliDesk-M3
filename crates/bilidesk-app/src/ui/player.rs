@@ -12,7 +12,9 @@ use parking_lot::Mutex;
 
 use crate::state::{AppCmd, AppState, PlayerKind};
 use crate::theme::{
-    color_from_u32, m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, Md3Tokens,
+    M3BtnVariant, Md3Tokens, WindowChromeAction, color_from_u32, draw_window_controls,
+    font_medium, handle_frameless_resize, m3_button, m3_slider_f32, m3_slider_u32, m3_sliding_tabs,
+    m3_switch_row,
 };
 use crate::video::{windows_gl_get_proc_address, GlVideoRenderer};
 
@@ -51,15 +53,15 @@ pub fn render_player_viewport(
 
     let mut builder = ViewportBuilder::default()
         .with_title(title)
+        .with_decorations(false)
         .with_min_inner_size([320.0, 200.0]);
 
     if state.player.mini_window {
         builder = builder
             .with_inner_size([420.0, 236.0])
-            .with_always_on_top()
-            .with_decorations(false);
+            .with_always_on_top();
     } else {
-        builder = builder.with_inner_size([1280.0, 760.0]);
+        builder = builder.with_inner_size([1240.0, 720.0]);
     }
 
     let vp_id = ViewportId::from_hash_of("bilidesk_player_viewport");
@@ -74,6 +76,9 @@ pub fn render_player_viewport(
             return;
         }
 
+        let vp_maximized = vp_ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        handle_frameless_resize(vp_ctx, vp_ctx.screen_rect(), vp_maximized || state.player.fullscreen);
+
         // Sync fullscreen state with viewport
         vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
 
@@ -86,34 +91,63 @@ pub fn render_player_viewport(
         let show_right_panel =
             !state.player.fullscreen && !state.player.fill_window && !state.player.mini_window;
 
-        // Top bar (hidden in Fullscreen and MiniWindow)
+        // Custom Frameless M3 Player Title Bar (with Monet cat logo + drag + window controls!)
         if !state.player.fullscreen && !state.player.mini_window {
             egui::TopBottomPanel::top("player_top_bar")
-                .exact_height(42.0)
+                .show_separator_line(false)
+                .exact_height(46.0)
                 .frame(
                     egui::Frame::NONE
                         .fill(tokens.surface_container_low)
-                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                        .inner_margin(egui::Margin::symmetric(12, 7)),
                 )
                 .show(vp_ctx, |ui| {
-                    ui.horizontal(|ui| {
+                    let bar_rect = ui.max_rect();
+                    let drag_rect = Rect::from_min_max(
+                        bar_rect.min,
+                        Pos2::new(bar_rect.right() - 120.0, bar_rect.bottom()),
+                    );
+                    let drag_resp = ui.interact(
+                        drag_rect,
+                        egui::Id::new("player-title-drag"),
+                        Sense::click_and_drag(),
+                    );
+                    if drag_resp.double_clicked() {
+                        vp_ctx.send_viewport_cmd(ViewportCommand::Maximized(!vp_maximized));
+                    } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                        vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+
+                    ui.horizontal_centered(|ui| {
+                        // Top-left Monet original BiliDesk cat logo
+                        let (logo_r, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
+                        if let Some(ref tex) = state.monet_logo_tex {
+                            ui.painter().image(
+                                tex.id(),
+                                logo_r,
+                                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        ui.add_space(6.0);
+
                         // Prev / Next history buttons (Alt+Left / Alt+Right)
                         ui.add_enabled_ui(state.player.history_stack.can_back(), |ui| {
-                            if ui.button("← 上一个").clicked() {
+                            if ui.small_button("上一部").clicked() {
                                 if let Some(t) = state.player.history_stack.back() {
                                     navigate_player_target(state, t);
                                 }
                             }
                         });
                         ui.add_enabled_ui(state.player.history_stack.can_forward(), |ui| {
-                            if ui.button("下一个 →").clicked() {
+                            if ui.small_button("下一部").clicked() {
                                 if let Some(t) = state.player.history_stack.forward() {
                                     navigate_player_target(state, t);
                                 }
                             }
                         });
 
-                        ui.separator();
+                        ui.add_space(6.0);
                         let cur_title = match state.player.kind {
                             PlayerKind::Video => state
                                 .player
@@ -129,29 +163,44 @@ pub fn render_player_viewport(
                                 .unwrap_or("直播间"),
                             _ => "本地视频",
                         };
-                        let short: String = cur_title.chars().take(48).collect();
-                        ui.label(RichText::new(short).strong());
+                        let short: String = cur_title.chars().take(42).collect();
+                        ui.label(
+                            RichText::new(short)
+                                .font(FontId::new(14.0, font_medium()))
+                                .color(tokens.on_surface),
+                        );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("✖ 关闭").clicked() {
-                                close_player_window(state);
+                            // Custom frameless Minimize / Maximize / Close buttons
+                            match draw_window_controls(ui, tokens, vp_maximized) {
+                                WindowChromeAction::Minimize => {
+                                    vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                }
+                                WindowChromeAction::ToggleMaximize => {
+                                    vp_ctx.send_viewport_cmd(ViewportCommand::Maximized(!vp_maximized));
+                                }
+                                WindowChromeAction::Close => {
+                                    close_player_window(state);
+                                }
+                                WindowChromeAction::None => {}
                             }
+                            ui.add_space(8.0);
                             if ui
-                                .selectable_label(state.player.mini_window, "🗗 小窗置顶")
+                                .selectable_label(state.player.mini_window, "小窗置顶")
                                 .clicked()
                             {
                                 state.player.mini_window = !state.player.mini_window;
                                 state.player.fullscreen = false;
                             }
                             if ui
-                                .selectable_label(state.player.fill_window, "⬌ 铺满窗口")
+                                .selectable_label(state.player.fill_window, "铺满窗口")
                                 .clicked()
                             {
                                 state.player.fill_window = !state.player.fill_window;
                             }
                             if state.player.kind == PlayerKind::Video
                                 && ui
-                                    .selectable_label(state.player.listen_mode, "🎧 听视频")
+                                    .selectable_label(state.player.listen_mode, "听视频")
                                     .clicked()
                             {
                                 state.player.listen_mode = !state.player.listen_mode;
@@ -164,9 +213,10 @@ pub fn render_player_viewport(
                 });
         }
 
-        // Right Info Panel (Video Info/Comments OR Live Anchor/Chat)
+        // Right Info Panel (Video Info/Comments OR Live Anchor/Chat — borderless!)
         if show_right_panel {
             egui::SidePanel::right("player_info_panel")
+                .show_separator_line(false)
                 .resizable(true)
                 .default_width(360.0)
                 .min_width(280.0)
@@ -211,7 +261,7 @@ fn render_video_stage(
     gl_renderer: &Arc<Mutex<GlVideoRenderer>>,
 ) {
     let total_rect = ui.available_rect_before_wrap();
-    let ctrl_h = if state.player.mini_window { 36.0 } else { 58.0 };
+    let ctrl_h = if state.player.mini_window { 40.0 } else { 72.0 };
     let video_rect = Rect::from_min_max(
         total_rect.min,
         Pos2::new(total_rect.max.x, (total_rect.max.y - ctrl_h).max(total_rect.min.y + 80.0)),
@@ -278,7 +328,7 @@ fn render_video_stage(
         ui.painter().text(
             video_rect.center(),
             egui::Align2::CENTER_CENTER,
-            format!("🎧 正在听视频 · {}", format_duration(st.position as i64)),
+            format!("听视频模式 · {}", format_duration(st.position as i64)),
             FontId::proportional(20.0),
             tokens.primary,
         );
@@ -303,7 +353,8 @@ fn render_video_stage(
                     guard.ensure_fbo(gl, w, h);
                     if let Some(fbo) = guard.fbo {
                         let fbo_id = fbo.0.get() as i32;
-                        let _ = mpv.render_to_fbo(fbo_id, w, h, false);
+                        // flip_y = true so OpenGL bottom-left FBO renders right-side-up!
+                        let _ = mpv.render_to_fbo(fbo_id, w, h, true);
                         // Blit our FBO cleanly into the exact video rectangle on screen
                         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
                         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
@@ -509,11 +560,11 @@ fn render_video_stage(
                 }
             }
 
-            // Control buttons row
+            // Control buttons row (zero unsupported emoji -> zero '?')
             ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                let play_lbl = if mpv_state.paused { "▶" } else { "⏸" };
-                if ui.button(play_lbl).clicked() {
+                ui.add_space(8.0);
+                let play_lbl = if mpv_state.paused { "播放" } else { "暂停" };
+                if ui.small_button(play_lbl).clicked() {
                     if let Some(mpv) = &state.mpv {
                         let _ = mpv.toggle_pause();
                     }
@@ -529,37 +580,37 @@ fn render_video_stage(
                         .size(12.0),
                     );
                 } else {
-                    ui.label(RichText::new("🔴 LIVE").color(tokens.primary).strong());
+                    ui.label(RichText::new("LIVE").color(tokens.primary).strong());
                 }
 
                 // Chapters popup button
                 if state.player.chapters.len() >= 2 && !state.player.mini_window {
-                    if ui.small_button("📑 章节").clicked() {
+                    if ui.small_button("章节").clicked() {
                         state.player.show_chapter_popup = !state.player.show_chapter_popup;
                     }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if state.player.mini_window {
                         if ui.small_button("还原").clicked() {
                             state.player.mini_window = false;
                         }
-                        if ui.small_button("✖").clicked() {
+                        if ui.small_button("关闭").clicked() {
                             close_player_window(state);
                         }
                         return;
                     }
 
-                    if ui.small_button(if state.player.fullscreen { "退出全屏" } else { "⛶ 全屏" }).clicked() {
+                    if ui.small_button(if state.player.fullscreen { "退出全屏" } else { "全屏" }).clicked() {
                         state.player.fullscreen = !state.player.fullscreen;
                     }
 
                     // Volume
                     let mute_lbl = if mpv_state.muted || state.settings.player_volume <= 0.1 {
-                        "🔇"
+                        "静音"
                     } else {
-                        "🔊"
+                        "音量"
                     };
                     if ui.small_button(mute_lbl).clicked() {
                         if let Some(mpv) = &state.mpv {
@@ -809,7 +860,7 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             ui.label(RichText::new(&detail.title).strong().size(15.0));
             ui.label(
                 RichText::new(format!(
-                    "▶ {} · 弹幕 {} · {}",
+                    "播放 {} · 弹幕 {} · {}",
                     format_count(detail.view),
                     format_count(detail.danmaku),
                     detail.bvid
@@ -817,11 +868,11 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 .size(12.0)
                 .color(tokens.on_surface_variant),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // UP Card
             ui.horizontal(|ui| {
-                if ui.link(RichText::new(&detail.author_name).strong()).clicked() {
+                if ui.link(RichText::new(&detail.author_name).font(FontId::new(14.0, font_medium()))).clicked() {
                     state.open_user_space(detail.author_mid);
                 }
                 let follow_lbl = if detail.is_following_up { "已关注" } else { "+ 关注" };
@@ -837,38 +888,39 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 }
             });
 
-            ui.add_space(6.0);
-            // 2 rows of 3 actions: Like / Coin / Fav + WatchLater / Share / Download
+            ui.add_space(8.0);
+            // 2 clean rows of actions (zero emoji -> zero '?')
             ui.horizontal(|ui| {
                 let like_lbl = if detail.is_liked {
-                    format!("👍 已赞 {}", format_count(detail.like))
+                    format!("已赞 {}", format_count(detail.like))
                 } else {
-                    format!("👍 {}", format_count(detail.like))
+                    format!("点赞 {}", format_count(detail.like))
                 };
-                if ui.button(like_lbl).clicked() {
+                if m3_button(ui, tokens, &like_lbl, if detail.is_liked { M3BtnVariant::Filled } else { M3BtnVariant::Tonal }).clicked() {
                     state.spawn_video_like();
                 }
-                if ui.button("🔥 一键三连").clicked() {
+                if m3_button(ui, tokens, "一键三连", M3BtnVariant::Tonal).clicked() {
                     state.spawn_video_triple();
                 }
-                if ui.button(format!("🪙 {}", format_count(detail.coin))).clicked() {
+                if m3_button(ui, tokens, &format!("投币 {}", format_count(detail.coin)), M3BtnVariant::Tonal).clicked() {
                     state.player.show_coin_modal = true;
                 }
             });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button(format!("⭐ {}", format_count(detail.favorite))).clicked() {
+                if ui.small_button(format!("收藏 {}", format_count(detail.favorite))).clicked() {
                     state.player.show_fav_modal = true;
                     state.send(AppCmd::LoadFavFolders);
                 }
-                if ui.button("📺 稍后再看").clicked() {
+                if ui.small_button("稍后再看").clicked() {
                     state.send(AppCmd::AddWatchLater(detail.aid));
                 }
-                if ui.button("🔗 复制链接").clicked() {
+                if ui.small_button("复制链接").clicked() {
                     ui.ctx()
                         .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
                     state.show_toast("已复制视频链接");
                 }
-                if ui.button("⬇ 下载").clicked() {
+                if ui.small_button("下载").clicked() {
                     state.player.show_download_modal = true;
                 }
             });
@@ -924,18 +976,80 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 }
             }
 
-            // Related videos
+            // Related videos with rounded cover thumbnails!
             if state.settings.show_related_videos && !state.player.related.is_empty() {
-                ui.separator();
-                ui.label(RichText::new("相关推荐").strong());
+                ui.add_space(10.0);
+                ui.label(RichText::new("相关推荐").font(FontId::new(14.0, font_medium())).color(tokens.on_surface));
+                ui.add_space(6.0);
                 let rel = state.player.related.clone();
+                let mut pick_rel: Option<(String, i64)> = None;
                 for v in rel.iter().take(20) {
-                    if ui
-                        .selectable_label(false, format!("▶ {} · {}", v.title, v.author_name))
-                        .clicked()
-                    {
-                        state.open_video(v.bvid.clone(), v.cid);
-                    }
+                    let tex = state.request_image(&v.cover, ui.ctx());
+                    let resp = ui
+                        .horizontal(|ui| {
+                            let (thumb_rect, thumb_resp) =
+                                ui.allocate_exact_size(Vec2::new(112.0, 63.0), Sense::click());
+                            let r = CornerRadius::same(8);
+                            if let Some(tid) = tex {
+                                let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                                ui.painter().add(egui::Shape::Rect(
+                                    egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
+                                        .with_texture(tid, uv),
+                                ));
+                            } else {
+                                ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
+                            }
+                            if v.duration_sec > 0 {
+                                let ds = format_duration(v.duration_sec);
+                                let dg = ui.painter().layout_no_wrap(ds, FontId::proportional(10.0), Color32::WHITE);
+                                let pill = Rect::from_min_size(
+                                    Pos2::new(thumb_rect.right() - dg.size().x - 10.0, thumb_rect.bottom() - dg.size().y - 6.0),
+                                    dg.size() + Vec2::new(6.0, 2.0),
+                                );
+                                ui.painter().rect_filled(pill, CornerRadius::same(4), Color32::from_black_alpha(170));
+                                ui.painter().galley(pill.min + Vec2::new(3.0, 1.0), dg, Color32::WHITE);
+                            }
+                            if thumb_resp.clicked() {
+                                pick_rel = Some((v.bvid.clone(), v.cid));
+                            }
+
+                            ui.vertical(|ui| {
+                                let t_short: String = if v.title.chars().count() > 28 {
+                                    format!("{}…", v.title.chars().take(27).collect::<String>())
+                                } else {
+                                    v.title.clone()
+                                };
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(t_short)
+                                                .size(13.0)
+                                                .color(tokens.on_surface),
+                                        )
+                                        .wrap()
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    pick_rel = Some((v.bvid.clone(), v.cid));
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · 播放 {}",
+                                        v.author_name,
+                                        format_count(v.view_count)
+                                    ))
+                                    .size(11.0)
+                                    .color(tokens.on_surface_variant),
+                                );
+                            });
+                        })
+                        .response;
+                    let _ = resp;
+                    ui.add_space(6.0);
+                }
+                if let Some((bvid, cid)) = pick_rel {
+                    state.open_video(bvid, cid);
                 }
             }
         });
@@ -962,7 +1076,7 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 [(ui.available_width() - 95.0).max(120.0), 30.0],
                 egui::TextEdit::singleline(&mut state.player.comment_input).hint_text("发一条友善的评论..."),
             );
-            if ui.small_button("😀").clicked() {
+            if ui.small_button("表情").clicked() {
                 state.player.show_emote_panel = !state.player.show_emote_panel;
             }
             if ui.button("发送").clicked() && !state.player.comment_input.trim().is_empty() && oid > 0 {
@@ -1018,7 +1132,7 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                         });
                         ui.label(&c.message);
                         ui.horizontal(|ui| {
-                            if ui.small_button(format!("👍 {}", c.like_count)).clicked() {
+                            if ui.small_button(format!("赞 {}", c.like_count)).clicked() {
                                 state.send(AppCmd::LikeComment {
                                     oid,
                                     comment_type: 1,

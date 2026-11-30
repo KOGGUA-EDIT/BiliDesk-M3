@@ -7,10 +7,11 @@ use egui::{Id, RichText};
 use crate::state::{AppCmd, AppState};
 use crate::theme::{
     configure_fonts, m3_button, m3_card, m3_filter_chip, m3_reveal_dropdown, m3_slider_u32,
-    m3_sliding_tabs, m3_switch_row, M3BtnVariant, Md3Tokens,
+    m3_sliding_tabs, m3_switch_row, spring, spring_reset, M3BtnVariant, Md3Tokens, SpringSpec,
 };
 
 pub fn render_settings_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
+    let prev_idx = state.settings_tab;
     ui.horizontal(|ui| {
         let tabs = [
             (0usize, "通用"),
@@ -19,13 +20,89 @@ pub fn render_settings_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
             (3, "数据管理"),
             (4, "关于"),
         ];
-        m3_sliding_tabs(ui, tokens, Id::new("settings-tabs"), &tabs, &mut state.settings_tab);
+        if m3_sliding_tabs(ui, tokens, Id::new("settings-tabs"), &tabs, &mut state.settings_tab) {
+            state.prev_settings_tab = Some(prev_idx);
+            state.settings_trans_dir = if state.settings_tab >= prev_idx { 1.0 } else { -1.0 };
+            spring_reset(ui.ctx(), Id::new("settings-tab-trans"), 0.0, 0.0);
+        }
     });
     ui.add_space(14.0);
 
+    let trans_t = if state.prev_settings_tab.is_some() {
+        let t = spring(
+            ui.ctx(),
+            Id::new("settings-tab-trans"),
+            1.0,
+            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+        );
+        if t >= 0.992 {
+            state.prev_settings_tab = None;
+            1.0
+        } else {
+            t
+        }
+    } else {
+        1.0
+    };
+
+    let t = trans_t.clamp(0.0, 1.0);
+    let dir = state.settings_trans_dir;
+    let area_rect = ui.available_rect_before_wrap();
     let mut changed = false;
 
-    egui::ScrollArea::vertical().show(ui, |ui| match state.settings_tab {
+    // Outgoing settings tab: slides left/right (-36dp * dir * t) and fades out
+    if let Some(old_tab) = state.prev_settings_tab {
+        let out_alpha = (1.0 - t * 1.45).clamp(0.0, 1.0);
+        if out_alpha > 0.01 {
+            let out_rect = area_rect.translate(egui::vec2(-36.0 * dir * t, 0.0));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("set-out", old_tab))
+                    .max_rect(out_rect),
+                |ui| {
+                    ui.set_clip_rect(area_rect);
+                    ui.set_opacity(out_alpha);
+                    ui.disable();
+                    render_settings_tab_body(state, ui, tokens, old_tab, &mut false);
+                },
+            );
+        }
+    }
+
+    // Incoming settings tab: slides in from opposite side (+36dp * dir * (1-t)) and fades in
+    let cur_tab = state.settings_tab;
+    if t < 0.999 {
+        let in_alpha = ((t - 0.06) / 0.94).clamp(0.0, 1.0);
+        let in_rect = area_rect.translate(egui::vec2(36.0 * dir * (1.0 - t), 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(("set-in", cur_tab))
+                .max_rect(in_rect),
+            |ui| {
+                ui.set_clip_rect(area_rect);
+                ui.set_opacity(in_alpha);
+                render_settings_tab_body(state, ui, tokens, cur_tab, &mut changed);
+            },
+        );
+    } else {
+        render_settings_tab_body(state, ui, tokens, cur_tab, &mut changed);
+    }
+
+    if changed {
+        state.settings.sanitize();
+        state.save_settings();
+    }
+}
+
+fn render_settings_tab_body(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    tab: usize,
+    out_changed: &mut bool,
+) {
+    let mut changed = false;
+    egui::ScrollArea::vertical().id_salt(("set-scroll", tab)).show(ui, |ui| match tab {
         0 => {
             m3_card(ui, tokens, |ui| {
                 ui.label(RichText::new("外观与莫奈取色").size(16.0).color(tokens.on_surface));
@@ -365,7 +442,6 @@ pub fn render_settings_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
     });
 
     if changed {
-        state.settings.sanitize();
-        state.save_settings();
+        *out_changed = true;
     }
 }

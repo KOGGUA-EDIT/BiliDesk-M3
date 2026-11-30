@@ -402,23 +402,29 @@ pub fn m3_expandable_search_bar(
 
     let mut submitted = None;
 
-    // TextEdit inside the left portion of the expanding pill
+    // TextEdit inside the left portion of the expanding pill (vertically centered!)
     if exp_t > 0.25 {
+        let line_h = 22.0_f32;
+        let cy = pill_rect.center().y;
         let text_rect = Rect::from_min_max(
-            pos2(pill_rect.left() + 14.0, pill_rect.top() + 4.0),
-            pos2((pill_rect.right() - h - 4.0).max(pill_rect.left() + 20.0), pill_rect.bottom() - 4.0),
+            pos2(pill_rect.left() + 16.0, cy - line_h * 0.5),
+            pos2((pill_rect.right() - h - 2.0).max(pill_rect.left() + 24.0), cy + line_h * 0.5),
         );
         let edit_id = id.with("input");
         let resp = ui
             .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
                 ui.set_clip_rect(text_rect);
-                ui.add_sized(
-                    text_rect.size(),
-                    egui::TextEdit::singleline(query)
-                        .id(edit_id)
-                        .frame(false)
-                        .hint_text("搜索视频、直播、番剧、UP 主或 BV 号..."),
-                )
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(query)
+                            .id(edit_id)
+                            .frame(false)
+                            .vertical_align(egui::Align::Center)
+                            .font(FontId::proportional(TYPE_BODY_MEDIUM))
+                            .hint_text("搜索视频、直播、番剧、UP 主或 BV 号..."),
+                    )
+                })
+                .inner
             })
             .inner;
 
@@ -435,6 +441,16 @@ pub fn m3_expandable_search_bar(
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             *expanded = false;
         }
+    }
+
+    // Collapse when clicking anywhere outside the search pill!
+    if *expanded
+        && !icon_resp.clicked()
+        && ctx.input(|i| i.pointer.any_pressed())
+        && let Some(ptr) = ctx.pointer_latest_pos()
+        && !pill_rect.contains(ptr)
+    {
+        *expanded = false;
     }
 
     // Draw magnifying glass icon on the FAR RIGHT
