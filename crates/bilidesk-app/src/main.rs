@@ -138,6 +138,10 @@ impl eframe::App for BiliDeskApp {
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 2 {
+                if self.splash_frames == 1 && (screen_rect.width() < 840.0 || screen_rect.height() < 600.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(140.0, 80.0)));
+                }
                 platform::sync_windows_dwm_chrome(tokens.is_dark);
                 pop_t = 0.72;
                 fly_t = 0.0;
@@ -287,6 +291,7 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let options = eframe::NativeOptions {
+        centered: true,
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("BiliDesk-Q")
