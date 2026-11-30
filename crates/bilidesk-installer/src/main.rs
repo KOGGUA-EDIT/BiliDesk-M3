@@ -143,7 +143,7 @@ impl eframe::App for InstallerApp {
         let outer_frame = egui::Frame::NONE
             .fill(bg)
             .corner_radius(CornerRadius::same(16))
-            .stroke(Stroke::new(1.0, outline));
+            .stroke(Stroke::new(1.0_f32, outline));
 
         egui::CentralPanel::default().frame(outer_frame).show(ctx, |ui| {
             // Top draggable bar with minimal close button
@@ -167,13 +167,13 @@ impl eframe::App for InstallerApp {
             }
             let c = close_rect.center();
             let x_col = if close_resp.hovered() { Color32::from_rgb(255, 160, 175) } else { text_sub };
-            ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], Stroke::new(1.6, x_col));
-            ui.painter().line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)], Stroke::new(1.6, x_col));
+            ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], Stroke::new(1.6_f32, x_col));
+            ui.painter().line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)], Stroke::new(1.6_f32, x_col));
             if close_resp.clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
 
-            ui.add_space(36.0);
+            ui.add_space(24.0);
 
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(34, 4)).show(ui, |ui| {
                 // Header: Logo + Title
@@ -191,7 +191,7 @@ impl eframe::App for InstallerApp {
                     );
                 });
 
-                ui.add_space(22.0);
+                ui.add_space(18.0);
 
                 match self.stage.clone() {
                     Stage::Configure => {
@@ -248,7 +248,7 @@ impl eframe::App for InstallerApp {
                                 m3_checkbox_row(ui, "添加到开始菜单", &mut self.create_start_menu_shortcut, primary, on_primary, text_main);
                             });
 
-                        ui.add_space(22.0);
+                        ui.add_space(18.0);
 
                         let label = if self.install_dir.join("bilidesk-app.exe").exists() {
                             "更新安装"
@@ -676,7 +676,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("安装 BiliDesk-M3")
-        .with_inner_size([480.0, 420.0])
+        .with_inner_size([480.0, 480.0])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true);
