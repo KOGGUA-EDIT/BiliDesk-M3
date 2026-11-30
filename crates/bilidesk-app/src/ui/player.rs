@@ -61,7 +61,6 @@ pub fn render_player_viewport(
     let mut builder = ViewportBuilder::default()
         .with_title(title)
         .with_decorations(false)
-        .with_visible(state.player.viewport_warmup_frames >= 2)
         .with_min_inner_size([320.0, 200.0]);
 
     if state.player.mini_window {
@@ -82,13 +81,10 @@ pub fn render_player_viewport(
             .layer_painter(LayerId::background())
             .rect_filled(vp_ctx.screen_rect(), 0.0, Color32::from_rgb(14, 14, 18));
 
-        // 2-frame hidden warmup: let OpenGL swap a dark frame & DWM apply dark chrome before showing!
+        // Sync DWM dark chrome & dark class brush on first frames of player viewport
         if state.player.viewport_warmup_frames < 2 {
             state.player.viewport_warmup_frames = state.player.viewport_warmup_frames.saturating_add(1);
             crate::platform::sync_windows_dwm_chrome(tokens.is_dark);
-            if state.player.viewport_warmup_frames >= 2 {
-                vp_ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            }
             vp_ctx.request_repaint();
         }
 

@@ -125,11 +125,7 @@ impl eframe::App for BiliDeskApp {
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 2 {
-                // Hidden 2-frame warmup: finish first dark GL swap + DWM dark chrome BEFORE showing window!
                 platform::sync_windows_dwm_chrome(tokens.is_dark);
-                if self.splash_frames == 2 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                }
                 pop_t = 0.72;
                 fly_t = 0.0;
                 veil_alpha = 1.0;
@@ -282,7 +278,6 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("BiliDesk-Q")
             .with_decorations(false)
-            .with_visible(false)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([840.0, 620.0]),
         ..Default::default()
