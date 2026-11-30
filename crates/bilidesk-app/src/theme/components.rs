@@ -92,20 +92,30 @@ pub fn paint_m3_ripple_rounded(
     let alpha = ((1.0 - t).powf(1.35) * 0.26 * 255.0).round() as u8;
     if alpha > 0 {
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+        let feather_col = Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            ((alpha as f32) * 0.45).round() as u8,
+        );
         let center = clamp_to_rounded_rect(st.origin, clip_rect, corner_radius);
-        let steps = 48usize;
+        let steps = 64usize;
         let mut mesh = Mesh::default();
+        let mut perimeter = Vec::with_capacity(steps);
         mesh.colored_vertex(center, col);
         for i in 0..steps {
             let a = (i as f32 / steps as f32) * TAU;
             let raw = pos2(st.origin.x + a.cos() * radius, st.origin.y + a.sin() * radius);
             let clamped = clamp_to_rounded_rect(raw, clip_rect, corner_radius);
             mesh.colored_vertex(clamped, col);
+            perimeter.push(clamped);
         }
         for i in 0..steps {
             mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % steps) as u32);
         }
         painter.add(Shape::mesh(mesh));
+        // Anti-aliased feathered edge stroke along the clamped ripple perimeter
+        painter.add(Shape::closed_line(perimeter, Stroke::new(1.15, feather_col)));
     }
     ctx.request_repaint();
 }
@@ -284,6 +294,11 @@ pub enum M3Icon {
     Emote,
     Send,
     Equalizer,
+    Home,
+    History,
+    Folder,
+    Subscribe,
+    Reply,
 }
 
 pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, size: f32) {
@@ -630,6 +645,78 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
                 painter.rect_filled(r, CornerRadius::same(1), color);
             }
         }
+        M3Icon::Home => {
+            let pts = vec![
+                pos2(c.x, c.y - 6.4 * u),
+                pos2(c.x + 6.4 * u, c.y - 0.8 * u),
+                pos2(c.x + 4.8 * u, c.y - 0.8 * u),
+                pos2(c.x + 4.8 * u, c.y + 5.8 * u),
+                pos2(c.x - 4.8 * u, c.y + 5.8 * u),
+                pos2(c.x - 4.8 * u, c.y - 0.8 * u),
+                pos2(c.x - 6.4 * u, c.y - 0.8 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+        }
+        M3Icon::History => {
+            // Clock with counter-clockwise arrow arc
+            let r = 5.4 * u;
+            let pts: Vec<Pos2> = (0..=18)
+                .map(|i| {
+                    let a = -PI * 0.65 + (i as f32 / 18.0) * (TAU * 0.82);
+                    pos2(c.x + a.cos() * r, c.y + a.sin() * r)
+                })
+                .collect();
+            painter.add(Shape::line(pts, s));
+            painter.line_segment([c, pos2(c.x, c.y - 3.0 * u)], s);
+            painter.line_segment([c, pos2(c.x + 2.6 * u, c.y + 1.4 * u)], s);
+            // Small arrow tip near top-left
+            let tip = pos2(c.x + (-PI * 0.65).cos() * r, c.y + (-PI * 0.65).sin() * r);
+            painter.line_segment([tip, pos2(tip.x - 2.6 * u, tip.y - 0.8 * u)], s);
+            painter.line_segment([tip, pos2(tip.x + 0.6 * u, tip.y - 2.8 * u)], s);
+        }
+        M3Icon::Folder => {
+            let pts = vec![
+                pos2(c.x - 6.2 * u, c.y - 4.8 * u),
+                pos2(c.x - 1.4 * u, c.y - 4.8 * u),
+                pos2(c.x + 0.2 * u, c.y - 3.0 * u),
+                pos2(c.x + 6.2 * u, c.y - 3.0 * u),
+                pos2(c.x + 6.2 * u, c.y + 5.0 * u),
+                pos2(c.x - 6.2 * u, c.y + 5.0 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+        }
+        M3Icon::Subscribe => {
+            // Bookmark / subscription ribbon
+            let pts = vec![
+                pos2(c.x - 4.6 * u, c.y - 5.8 * u),
+                pos2(c.x + 4.6 * u, c.y - 5.8 * u),
+                pos2(c.x + 4.6 * u, c.y + 6.0 * u),
+                pos2(c.x, c.y + 2.8 * u),
+                pos2(c.x - 4.6 * u, c.y + 6.0 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+        }
+        M3Icon::Reply => {
+            // Curved reply arrow pointing left
+            let head = pos2(c.x - 5.6 * u, c.y - 1.2 * u);
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x - 2.0 * u, c.y - 4.8 * u),
+                    head,
+                    pos2(c.x - 2.0 * u, c.y + 2.4 * u),
+                ],
+                s,
+            ));
+            painter.add(Shape::line(
+                vec![
+                    head,
+                    pos2(c.x + 1.8 * u, c.y - 1.2 * u),
+                    pos2(c.x + 5.2 * u, c.y + 1.0 * u),
+                    pos2(c.x + 5.6 * u, c.y + 4.8 * u),
+                ],
+                s,
+            ));
+        }
     }
 }
 
@@ -680,11 +767,12 @@ pub fn m3_icon_button(
     } else {
         base_bg
     };
-    let r = CornerRadius::same((size * 0.35).round() as u8);
+    let r_f = (size * 0.35).round();
+    let r = CornerRadius::same(r_f as u8);
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, r, bg);
     }
-    paint_m3_ripple(ctx, ui.painter(), resp.id, rect, tokens.primary);
+    paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, tokens.primary);
     draw_m3_icon(ui.painter(), rect.center(), icon, fg, (size * 0.52).clamp(13.0, 20.0));
     resp.on_hover_text(tip)
 }
@@ -732,9 +820,10 @@ pub fn m3_icon_text_button(
     } else {
         base_bg
     };
-    let r = CornerRadius::same((h * 0.5) as u8);
+    let r_f = h * 0.5;
+    let r = CornerRadius::same(r_f as u8);
     ui.painter().rect_filled(rect, r, bg);
-    paint_m3_ripple(ctx, ui.painter(), resp.id, rect, fg);
+    paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, fg);
     draw_m3_icon(
         ui.painter(),
         pos2(rect.left() + 15.0, rect.center().y),
@@ -774,8 +863,6 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
     for (i, &(val, _, _)) in items.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 62.0), Sense::click());
         if resp.clicked() {
-            let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
-            trigger_m3_ripple(&ctx, Id::new("bili-rail-item").with(i), origin);
             if *current != val {
                 *current = val;
             }
@@ -840,7 +927,6 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
             if selected { 1.0 } else { 0.0 },
             SpringSpec::EXPRESSIVE_FAST_EFFECTS,
         );
-        paint_m3_ripple_rounded(&ctx, painter, Id::new("bili-rail-item").with(i), *rect, 14.0, tokens.primary);
         let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
         let cutout = lerp_color(tokens.surface_container_low, tokens.primary_container, sel_fx);
         draw_rail_icon(painter, pos2(rect.center().x, rect.center().y - 9.5), icon, fg, cutout, selected);
@@ -895,8 +981,6 @@ pub fn m3_sliding_tabs<T: Copy + PartialEq>(
         let r = Rect::from_min_size(pos2(cursor_x, track_rect.top() + pad), vec2(w, item_h));
         let resp = ui.interact(r, id.with(("seg", i)), Sense::click());
         if resp.clicked() {
-            let origin = resp.interact_pointer_pos().unwrap_or(r.center());
-            trigger_m3_ripple(&ctx, id.with(("seg", i)), origin);
             if *current != val {
                 *current = val;
                 changed = true;
@@ -971,7 +1055,7 @@ pub fn m3_sliding_tabs<T: Copy + PartialEq>(
         tokens.primary_container,
     );
 
-    // Layer 4: labels + ripple
+    // Layer 4: labels (no ripple on sliding pill tabs)
     for (i, (&(val, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
         let selected = val == *current;
         let sel_fx = spring(
@@ -980,9 +1064,144 @@ pub fn m3_sliding_tabs<T: Copy + PartialEq>(
             if selected { 1.0 } else { 0.0 },
             SpringSpec::EXPRESSIVE_FAST_EFFECTS,
         );
-        paint_m3_ripple(&ctx, painter, id.with(("seg", i)), *rect, tokens.primary);
         let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_fx);
         painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+    }
+
+    changed
+}
+
+/// M3 Expressive Horizontal Sliding Icon Tabs (matching left rail rhythm, zero ripple).
+pub fn m3_sliding_icon_tabs<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    items: &[(T, M3Icon, &str)],
+    current: &mut T,
+) -> bool {
+    let mut changed = false;
+    if items.is_empty() {
+        return false;
+    }
+
+    let ctx = ui.ctx().clone();
+    let font = FontId::new(TYPE_LABEL_LARGE, font_medium());
+    let item_h = 38.0;
+    let pad = 4.0;
+    let gap = 4.0;
+
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|&(_, _, label)| {
+            let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+            (galley.size().x + 48.0).max(96.0)
+        })
+        .collect();
+    let total_w: f32 =
+        widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1) as f32) + pad * 2.0;
+    let total_h = item_h + pad * 2.0;
+
+    let (track_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+
+    let mut rects = Vec::with_capacity(items.len());
+    let mut responses = Vec::with_capacity(items.len());
+    let mut cursor_x = track_rect.left() + pad;
+    for (i, (&(val, _, _), &w)) in items.iter().zip(widths.iter()).enumerate() {
+        let r = Rect::from_min_size(pos2(cursor_x, track_rect.top() + pad), vec2(w, item_h));
+        let resp = ui.interact(r, id.with(("iseg", i)), Sense::click());
+        if resp.clicked() {
+            if *current != val {
+                *current = val;
+                changed = true;
+            }
+        }
+        rects.push(r);
+        responses.push(resp);
+        cursor_x += w + gap;
+    }
+
+    let selected_idx = items.iter().position(|(v, _, _)| *v == *current).unwrap_or(0);
+    let active_rect = rects[selected_idx];
+
+    let target_rel_x = active_rect.center().x - track_rect.left();
+    let target_w = active_rect.width();
+    let (pill_rel_x, vel_x) = spring_with_velocity(
+        &ctx,
+        id.with("ipill_x"),
+        target_rel_x,
+        SpringSpec::EXPRESSIVE_SLIDE_PILL,
+    );
+    let pill_w = spring(&ctx, id.with("ipill_w"), target_w, SpringSpec::EXPRESSIVE_SLIDE_PILL);
+
+    let painter = ui.painter();
+    painter.rect_filled(
+        track_rect,
+        CornerRadius::same((total_h * 0.5).round() as u8),
+        tokens.surface_container,
+    );
+
+    for (i, (&(val, _, _), (rect, resp))) in
+        items.iter().zip(rects.iter().zip(responses.iter())).enumerate()
+    {
+        let selected = val == *current;
+        let hov = spring(
+            &ctx,
+            id.with(("ihov", i)),
+            if resp.is_pointer_button_down_on() && !selected {
+                STATE_PRESS
+            } else if resp.hovered() && !selected {
+                STATE_HOVER
+            } else {
+                0.0
+            },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        if hov > 0.002 {
+            let col = Color32::from_rgba_unmultiplied(
+                tokens.on_surface.r(),
+                tokens.on_surface.g(),
+                tokens.on_surface.b(),
+                (hov * 255.0).round() as u8,
+            );
+            painter.rect_filled(*rect, CornerRadius::same((item_h * 0.5).round() as u8), col);
+        }
+    }
+
+    let stretch = (vel_x.abs() * 0.011).clamp(0.0, 9.0);
+    let draw_w = (pill_w + stretch).max(32.0);
+    let draw_h = (item_h - stretch * 0.16).clamp(item_h - 3.0, item_h);
+    let pill_rect = Rect::from_center_size(
+        pos2(track_rect.left() + pill_rel_x, track_rect.center().y),
+        vec2(draw_w, draw_h),
+    );
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same((draw_h * 0.5).round() as u8),
+        tokens.primary_container,
+    );
+
+    for (i, (&(val, icon, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
+        let selected = val == *current;
+        let sel_fx = spring(
+            &ctx,
+            id.with(("ifx", i)),
+            if selected { 1.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
+        let galley = painter.layout_no_wrap(label.to_string(), font.clone(), fg);
+        let icon_sz = 15.0;
+        let spacing = 6.0;
+        let content_w = icon_sz + spacing + galley.size().x;
+        let start_x = rect.center().x - content_w * 0.5;
+        draw_m3_icon(painter, pos2(start_x + icon_sz * 0.5, rect.center().y), icon, fg, icon_sz);
+        painter.text(
+            pos2(start_x + icon_sz + spacing, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            fg,
+        );
     }
 
     changed
@@ -1000,6 +1219,26 @@ pub fn m3_expandable_search_bar(
     query: &mut String,
     expanded: &mut bool,
 ) -> Option<String> {
+    m3_expandable_search_bar_with_hint(
+        ui,
+        tokens,
+        id,
+        query,
+        expanded,
+        "搜索视频、直播、番剧、UP 主或 BV 号...",
+        340.0,
+    )
+}
+
+pub fn m3_expandable_search_bar_with_hint(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    query: &mut String,
+    expanded: &mut bool,
+    hint: &str,
+    expanded_w: f32,
+) -> Option<String> {
     let ctx = ui.ctx().clone();
     let exp_t = spring(
         &ctx,
@@ -1009,7 +1248,6 @@ pub fn m3_expandable_search_bar(
     );
 
     let collapsed_w = 38.0_f32;
-    let expanded_w = 340.0_f32;
     let cur_w = (collapsed_w + (expanded_w - collapsed_w) * exp_t.clamp(0.0, 1.04)).clamp(collapsed_w, expanded_w + 10.0);
     let h = 38.0_f32;
 
@@ -1069,7 +1307,7 @@ pub fn m3_expandable_search_bar(
                             .frame(false)
                             .vertical_align(egui::Align::Center)
                             .font(FontId::proportional(TYPE_BODY_MEDIUM))
-                            .hint_text("搜索视频、直播、番剧、UP 主或 BV 号..."),
+                            .hint_text(hint),
                     )
                 })
                 .inner
@@ -1355,12 +1593,13 @@ pub fn m3_button(ui: &mut Ui, tokens: &Md3Tokens, label: &str, variant: M3BtnVar
     };
 
     let pill_r = h * 0.5;
-    let r = CornerRadius::same((pill_r + (10.0 - pill_r) * press_t).clamp(6.0, pill_r).round() as u8);
+    let r_f = (pill_r + (10.0 - pill_r) * press_t).clamp(6.0, pill_r).round();
+    let r = CornerRadius::same(r_f as u8);
     let draw_rect = rect.shrink(press_t.clamp(-0.2, 1.0));
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(draw_rect, r, bg);
     }
-    paint_m3_ripple(ctx, ui.painter(), resp.id, draw_rect, fg);
+    paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, draw_rect, r_f, fg);
     ui.painter().text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
     resp
 }
@@ -1386,8 +1625,9 @@ pub fn m3_filter_chip(ui: &mut Ui, tokens: &Md3Tokens, label: &str, selected: bo
     let base_bg = lerp_color(tokens.surface_container, tokens.primary_container, sel_t);
     let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_t);
     let bg = if hov > 0.002 { Md3Tokens::state_layer(base_bg, fg, hov) } else { base_bg };
-    ui.painter().rect_filled(rect, CornerRadius::same((SHAPE_SM + sel_t * 4.0).round() as u8), bg);
-    paint_m3_ripple(ctx, ui.painter(), resp.id, rect, fg);
+    let r_f = (SHAPE_SM + sel_t * 4.0).round();
+    ui.painter().rect_filled(rect, CornerRadius::same(r_f as u8), bg);
+    paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, fg);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
     resp
 }

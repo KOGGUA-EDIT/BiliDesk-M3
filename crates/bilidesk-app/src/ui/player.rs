@@ -60,6 +60,7 @@ pub fn render_player_viewport(
     let mut builder = ViewportBuilder::default()
         .with_title(title)
         .with_decorations(false)
+        .with_transparent(true)
         .with_min_inner_size([320.0, 200.0]);
 
     if state.player.mini_window {
@@ -74,27 +75,82 @@ pub fn render_player_viewport(
     let vr_ref = video_renderer.clone();
 
     ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
-        // Apply theme & immediately fill dark backdrop on frame 1 to eliminate white flash!
         tokens.apply(vp_ctx);
-        vp_ctx
-            .layer_painter(LayerId::background())
-            .rect_filled(vp_ctx.screen_rect(), 0.0, Color32::from_rgb(14, 14, 18));
 
-        // Sync DWM dark chrome & dark class brush on first frames of player viewport
+        // Sync DWM dark chrome & disable Win32 default stretch/fade transitions on first frames
         if state.player.viewport_warmup_frames < 2 {
             state.player.viewport_warmup_frames = state.player.viewport_warmup_frames.saturating_add(1);
             crate::platform::sync_windows_dwm_chrome(tokens.is_dark);
+            // Keep first 2 frames transparent while Vulkan swapchain settles (eliminates black flash!)
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(vp_ctx, |_ui| {});
             vp_ctx.request_repaint();
-        }
-
-        // Handle OS window close button
-        if vp_ctx.input(|i| i.viewport().close_requested()) {
-            close_player_window(state);
             return;
         }
 
-        let vp_maximized = vp_ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        handle_frameless_resize(vp_ctx, vp_ctx.screen_rect(), vp_maximized || state.player.fullscreen);
+        // Handle OS window close button -> trigger synchronized fade-out instead of instant vanish!
+        if vp_ctx.input(|i| i.viewport().close_requested()) {
+            begin_close_player_window(state);
+        }
+
+        // Compute synchronized open / close animation alpha (content + shadow move in lockstep!)
+        let mut window_alpha = 1.0_f32;
+        if state.player.closing {
+            let elapsed = state
+                .player
+                .close_started
+                .map(|t| t.elapsed().as_secs_f32())
+                .unwrap_or(0.2);
+            let dur = 0.18_f32;
+            if elapsed >= dur {
+                finalize_close_player_window(state);
+                return;
+            }
+            let p = (elapsed / dur).clamp(0.0, 1.0);
+            // Smooth ease-out fade for both content & shadow simultaneously
+            window_alpha = (1.0 - p).powf(1.5);
+            vp_ctx.request_repaint();
+        } else if let Some(opened_at) = state.player.open_started {
+            let elapsed = opened_at.elapsed().as_secs_f32();
+            let dur = 0.20_f32;
+            if elapsed < dur {
+                let p = (elapsed / dur).clamp(0.0, 1.0);
+                window_alpha = 1.0 - (1.0 - p).powi(3);
+                vp_ctx.request_repaint();
+            } else {
+                state.player.open_started = None;
+            }
+        }
+
+        let vp_maximized =
+            crate::platform::is_player_window_maximized()
+                || vp_ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let screen_rect = vp_ctx.screen_rect();
+        handle_frameless_resize(vp_ctx, screen_rect, vp_maximized || state.player.fullscreen);
+
+        // Paint synchronized rounded surface + soft shadow on transparent Vulkan canvas
+        let win_r: u8 = if vp_maximized || state.player.fullscreen { 0 } else { 14 };
+        let bg_painter = vp_ctx.layer_painter(LayerId::background());
+        if win_r > 0 {
+            // Synchronized soft inner-edge elevation halo/shadow
+            let sh_a = ((if tokens.is_dark { 56.0 } else { 32.0 }) * window_alpha).round() as u8;
+            if sh_a > 0 {
+                bg_painter.rect_stroke(
+                    screen_rect.shrink(0.5),
+                    CornerRadius::same(win_r),
+                    Stroke::new(1.5, Color32::from_rgba_unmultiplied(0, 0, 0, sh_a)),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        let surf_col = Color32::from_rgba_unmultiplied(
+            tokens.surface.r(),
+            tokens.surface.g(),
+            tokens.surface.b(),
+            (window_alpha * 255.0).round() as u8,
+        );
+        bg_painter.rect_filled(screen_rect, CornerRadius::same(win_r), surf_col);
 
         // Track pointer movement for fullscreen auto-hide control bar
         if let Some(p) = vp_ctx.pointer_latest_pos() {
@@ -112,11 +168,13 @@ pub fn render_player_viewport(
             state.player.last_pointer_move = Instant::now();
         }
 
-        // Sync fullscreen state with viewport
-        vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
+        // Sync true borderless Win32 fullscreen (covers taskbar, zero blue edge, zero rightward shift!)
+        crate::platform::set_player_window_fullscreen(state.player.fullscreen, tokens.is_dark);
 
         // Keyboard shortcuts inside player viewport
-        handle_player_shortcuts(state, vp_ctx);
+        if !state.player.closing {
+            handle_player_shortcuts(state, vp_ctx);
+        }
 
         // Tick playback progress, SponsorBlock skip, and AutoPlay countdown
         tick_player_policies(state, vp_ctx);
@@ -131,17 +189,24 @@ pub fn render_player_viewport(
             SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
         );
 
-        // Custom Frameless M3 Player Title Bar (with Monet cat logo + drag + vector icons + window controls!)
+        // Custom Frameless M3 Player Title Bar (Monet cat logo + Home button + history + window controls)
         if !state.player.fullscreen && !state.player.mini_window {
+            let bar_fill = Color32::from_rgba_unmultiplied(
+                tokens.surface_container_low.r(),
+                tokens.surface_container_low.g(),
+                tokens.surface_container_low.b(),
+                (window_alpha * 255.0).round() as u8,
+            );
             egui::TopBottomPanel::top("player_top_bar")
                 .show_separator_line(false)
                 .exact_height(48.0)
                 .frame(
                     egui::Frame::NONE
-                        .fill(tokens.surface_container_low)
+                        .fill(bar_fill)
                         .inner_margin(egui::Margin::symmetric(12, 5)),
                 )
                 .show(vp_ctx, |ui| {
+                    ui.set_opacity(window_alpha);
                     let bar_rect = ui.max_rect();
                     let drag_rect = Rect::from_min_max(
                         bar_rect.min,
@@ -153,7 +218,7 @@ pub fn render_player_viewport(
                         Sense::click_and_drag(),
                     );
                     if drag_resp.double_clicked() {
-                        vp_ctx.send_viewport_cmd(ViewportCommand::Maximized(!vp_maximized));
+                        crate::platform::toggle_player_window_maximize(tokens.is_dark);
                     } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                         vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
@@ -166,10 +231,17 @@ pub fn render_player_viewport(
                                 tex.id(),
                                 logo_r,
                                 Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, (window_alpha * 255.0) as u8),
                             );
                         }
                         ui.add_space(4.0);
+
+                        // Top-left "Back to Home" house icon button!
+                        if m3_icon_button(ui, tokens, M3Icon::Home, false, 30.0, "回到首页").clicked() {
+                            state.page = crate::state::PageKey::Home;
+                            state.embedded_stack.clear();
+                            crate::platform::focus_main_window();
+                        }
 
                         // Prev / Next history vector icon buttons (Alt+Left / Alt+Right)
                         ui.add_enabled_ui(state.player.history_stack.can_back(), |ui| {
@@ -217,10 +289,10 @@ pub fn render_player_viewport(
                                     vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                                 }
                                 WindowChromeAction::ToggleMaximize => {
-                                    vp_ctx.send_viewport_cmd(ViewportCommand::Maximized(!vp_maximized));
+                                    crate::platform::toggle_player_window_maximize(tokens.is_dark);
                                 }
                                 WindowChromeAction::Close => {
-                                    close_player_window(state);
+                                    begin_close_player_window(state);
                                 }
                                 WindowChromeAction::None => {}
                             }
@@ -273,14 +345,19 @@ pub fn render_player_viewport(
 
         // Right Info Panel with smooth spring width animation for FillWindow!
         if side_w > 6.0 && !state.player.fullscreen && !state.player.mini_window {
-            let panel_alpha = ((side_w - 40.0) / 280.0).clamp(0.0, 1.0);
+            let panel_alpha = ((side_w - 40.0) / 280.0).clamp(0.0, 1.0) * window_alpha;
             egui::SidePanel::right("player_info_panel")
                 .show_separator_line(false)
                 .resizable(false)
                 .exact_width(side_w.clamp(6.0, 380.0))
                 .frame(
                     egui::Frame::NONE
-                        .fill(tokens.surface)
+                        .fill(Color32::from_rgba_unmultiplied(
+                            tokens.surface.r(),
+                            tokens.surface.g(),
+                            tokens.surface.b(),
+                            (window_alpha * 255.0).round() as u8,
+                        ))
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(vp_ctx, |ui| {
@@ -297,17 +374,25 @@ pub fn render_player_viewport(
 
         // Central Video Surface + Overlays + Control Bar
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::BLACK))
+            .frame(egui::Frame::NONE.fill(Color32::from_rgba_unmultiplied(
+                14,
+                14,
+                18,
+                (window_alpha * 255.0).round() as u8,
+            )))
             .show(vp_ctx, |ui| {
+                ui.set_opacity(window_alpha);
                 render_video_stage(state, ui, tokens, &vr_ref);
             });
 
-        // Modals (Coin / Fav / Download)
-        render_player_modals(state, vp_ctx);
+        // Modals (Coin / Fav / Download — anchored near their trigger buttons!)
+        if !state.player.closing {
+            render_player_modals(state, vp_ctx, tokens);
+        }
 
-        // Drive danmaku & video at the display's native VSync refresh rate (60/120/144/240Hz)!
+        // Drive danmaku at native VSync refresh rate while playing (background thread renders video!)
         if let Some(mpv) = &state.mpv {
-            if !mpv.state().paused {
+            if !mpv.state().paused && !state.player.closing {
                 vp_ctx.request_repaint();
             }
         }
@@ -386,9 +471,16 @@ fn render_video_stage(
         }
     }
 
-    // Render libmpv RGBA video frame directly onto Vulkan/egui texture (unless Listen-only mode)
+    // Immediately discard cached frame on rapid video switch so old video never flickers!
+    if state.player.clear_video_frame_requested {
+        state.player.clear_video_frame_requested = false;
+        video_renderer.lock().clear();
+    }
+
+    // Render libmpv RGBA video frame asynchronously onto Vulkan/egui texture (unless Listen-only mode)
+    let is_switching = state.player.loading_bvid.is_some();
     if state.player.listen_mode {
-        ui.painter().rect_filled(video_rect, 0.0, Color32::from_rgb(18, 18, 24));
+        ui.painter().rect_filled(video_rect, 0.0, tokens.surface_container_lowest);
         let st = state.mpv.as_ref().map(|m| m.state()).unwrap_or_default();
         ui.painter().text(
             video_rect.center(),
@@ -397,14 +489,43 @@ fn render_video_stage(
             FontId::proportional(20.0),
             tokens.primary,
         );
+    } else if is_switching {
+        // Pure solid placeholder + centered AA morphing polygon loader (zero stale previous video frame!)
+        ui.painter().rect_filled(video_rect, 0.0, tokens.surface_container_lowest);
+        draw_m3_polygon_loader(
+            ui.ctx(),
+            ui.painter(),
+            Id::new("player-switch-poly"),
+            video_rect.center() - vec2(0.0, 14.0),
+            20.0,
+            ui.ctx().input(|i| i.time as f32),
+            tokens.primary,
+        );
+        let msg = if state.player.loading_title.is_empty() {
+            "正在加载视频...".to_string()
+        } else {
+            format!("正在加载 · {}", state.player.loading_title)
+        };
+        ui.painter().text(
+            video_rect.center() + vec2(0.0, 24.0),
+            egui::Align2::CENTER_CENTER,
+            msg,
+            FontId::new(13.0, font_medium()),
+            tokens.on_surface_variant,
+        );
+        ui.ctx().request_repaint();
     } else if let Some(mpv) = state.mpv.clone() {
         let ppp = ui.ctx().pixels_per_point();
         let target_w = (video_rect.width() * ppp).round().max(64.0) as usize;
         let target_h = (video_rect.height() * ppp).round().max(64.0) as usize;
-        let tex_id = video_renderer
-            .lock()
-            .update_and_get(ui.ctx(), &mpv, target_w, target_h);
-        ui.painter().rect_filled(video_rect, 0.0, Color32::BLACK);
+        let tex_id = video_renderer.lock().update_and_get(
+            ui.ctx(),
+            &mpv,
+            target_w,
+            target_h,
+            state.player.fullscreen,
+        );
+        ui.painter().rect_filled(video_rect, 0.0, Color32::from_rgb(12, 12, 16));
         if let Some(tid) = tex_id {
             ui.painter().image(
                 tid,
@@ -412,6 +533,17 @@ fn render_video_stage(
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
+        } else {
+            draw_m3_polygon_loader(
+                ui.ctx(),
+                ui.painter(),
+                Id::new("player-wait-frame-poly"),
+                video_rect.center(),
+                18.0,
+                ui.ctx().input(|i| i.time as f32),
+                tokens.primary,
+            );
+            ui.ctx().request_repaint();
         }
     } else {
         ui.painter().rect_filled(video_rect, 0.0, Color32::BLACK);
@@ -900,17 +1032,25 @@ fn render_morph_popup(
     let origin = anchor_rect.unwrap_or_else(|| {
         Rect::from_center_size(pos2(bounds.right() - 120.0, ctrl_top_y + 20.0), vec2(40.0, 32.0))
     });
-    let max_h = (ctrl_top_y - bounds.top() - 24.0).max(160.0);
+    let space_above = (origin.top() - bounds.top() - 16.0).max(0.0);
+    let space_below = (bounds.bottom() - origin.bottom() - 16.0).max(0.0);
+    let place_above = space_above >= target_h.min(200.0) || space_above >= space_below;
+    let max_h = if place_above {
+        (origin.top() - bounds.top() - 20.0).max(150.0)
+    } else {
+        (bounds.bottom() - origin.bottom() - 20.0).max(150.0)
+    };
     let final_h = target_h.min(max_h);
     let target_cx = origin.center().x.clamp(
         bounds.left() + target_w * 0.5 + 12.0,
         bounds.right() - target_w * 0.5 - 12.0,
     );
-    let target_bottom = ctrl_top_y - 10.0;
-    let target_rect = Rect::from_center_size(
-        pos2(target_cx, target_bottom - final_h * 0.5),
-        vec2(target_w, final_h),
-    );
+    let target_cy = if place_above {
+        (origin.top() - 10.0 - final_h * 0.5).max(bounds.top() + final_h * 0.5 + 10.0)
+    } else {
+        (origin.bottom() + 10.0 + final_h * 0.5).min(bounds.bottom() - final_h * 0.5 - 10.0)
+    };
+    let target_rect = Rect::from_center_size(pos2(target_cx, target_cy), vec2(target_w, final_h));
 
     let t = expand_t.clamp(0.0, 1.06);
     let lerp = |a: f32, b: f32| a + (b - a) * t;
@@ -939,7 +1079,7 @@ fn render_morph_popup(
     Area::new(id)
         .order(Order::Foreground)
         .constrain(false)
-        .interactable(*open && t_clamped > 0.65)
+        .interactable(*open && t_clamped > 0.15)
         .fixed_pos(cur_rect.min)
         .show(ctx, |ui| {
             let clip = cur_rect.intersect(bounds);
@@ -978,7 +1118,7 @@ fn render_morph_popup(
     if close_req {
         *open = false;
     } else if *open
-        && t_clamped > 0.45
+        && t_clamped > 0.08
         && ctx.input(|i| i.pointer.any_pressed())
         && let Some(ptr) = ctx.pointer_latest_pos()
         && !target_rect.contains(ptr)
@@ -1327,13 +1467,18 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     if let Some(prev) = state.player.prev_info_tab {
         let out_alpha = (1.0 - t_clamped * 1.45).clamp(0.0, 1.0);
         if out_alpha > 0.01 {
-            let out_rect = content_rect.translate(vec2(-32.0 * dir * t_clamped, 0.0));
+            let out_rect = Rect::from_min_size(
+                content_rect.min + vec2(-32.0 * dir * t_clamped, 0.0),
+                content_rect.size(),
+            );
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .id_salt(("player-info-out", prev))
+                    .id_salt(("player-info-stable", prev))
                     .max_rect(out_rect),
                 |ui| {
                     ui.set_clip_rect(content_rect);
+                    ui.set_min_width(content_rect.width());
+                    ui.set_max_width(content_rect.width());
                     ui.set_opacity(out_alpha);
                     ui.disable();
                     render_vod_info_tab_body(state, ui, tokens, prev);
@@ -1343,22 +1488,33 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     }
 
     let cur = state.player.info_tab;
-    if t_clamped < 0.999 {
-        let in_alpha = ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0);
-        let in_rect = content_rect.translate(vec2(34.0 * dir * (1.0 - t_clamped), 0.0));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt(("player-info-in", cur))
-                .max_rect(in_rect),
-            |ui| {
-                ui.set_clip_rect(content_rect);
-                ui.set_opacity(in_alpha);
-                render_vod_info_tab_body(state, ui, tokens, cur);
-            },
-        );
+    let in_alpha = if t_clamped < 0.999 {
+        ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0)
     } else {
-        render_vod_info_tab_body(state, ui, tokens, cur);
-    }
+        1.0
+    };
+    let in_rect = if t_clamped < 0.999 {
+        Rect::from_min_size(
+            content_rect.min + vec2(34.0 * dir * (1.0 - t_clamped), 0.0),
+            content_rect.size(),
+        )
+    } else {
+        content_rect
+    };
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("player-info-stable", cur))
+            .max_rect(in_rect),
+        |ui| {
+            ui.set_clip_rect(content_rect);
+            ui.set_min_width(content_rect.width());
+            ui.set_max_width(content_rect.width());
+            if in_alpha < 0.999 {
+                ui.set_opacity(in_alpha);
+            }
+            render_vod_info_tab_body(state, ui, tokens, cur);
+        },
+    );
 }
 
 fn render_vod_info_tab_body(
@@ -1483,6 +1639,13 @@ fn render_vod_info_tab_body(
                     for (idx, (icon, label, active, in_triple, tip)) in items.iter().enumerate() {
                         let (slot, resp) =
                             ui.allocate_exact_size(vec2(col_w, 54.0), Sense::click_and_drag());
+                        if idx == 1 {
+                            state.player.anchor_coin = Some(slot);
+                        } else if idx == 2 {
+                            state.player.anchor_fav = Some(slot);
+                        } else if idx == 3 {
+                            state.player.anchor_download = Some(slot);
+                        }
                         let btn_id = Id::new(("bili-act-btn", idx));
 
                         // Long-press Like (idx == 0) triggers Triple Combo charge -> burst!
@@ -1643,12 +1806,32 @@ fn render_vod_info_tab_body(
 
                 match action_to_run {
                     Some(0) => state.spawn_video_like(),
-                    Some(1) => state.player.show_coin_modal = true,
-                    Some(2) => {
-                        state.player.show_fav_modal = true;
-                        state.send(AppCmd::LoadFavFolders);
+                    Some(1) => {
+                        let next = !state.player.show_coin_modal;
+                        state.player.show_fav_modal = false;
+                        state.player.show_download_modal = false;
+                        state.player.show_coin_modal = next;
+                        if next {
+                            state.player.coin_selected_count = 1;
+                            state.player.coin_also_like = true;
+                        }
                     }
-                    Some(3) => state.player.show_download_modal = true,
+                    Some(2) => {
+                        let next = !state.player.show_fav_modal;
+                        state.player.show_coin_modal = false;
+                        state.player.show_download_modal = false;
+                        state.player.show_fav_modal = next;
+                        if next {
+                            state.player.fav_modal_synced = false;
+                            state.send(AppCmd::LoadFavFolders);
+                        }
+                    }
+                    Some(3) => {
+                        let next = !state.player.show_download_modal;
+                        state.player.show_coin_modal = false;
+                        state.player.show_fav_modal = false;
+                        state.player.show_download_modal = next;
+                    }
                     Some(4) => {
                         ui.ctx()
                             .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
@@ -2388,80 +2571,297 @@ fn render_live_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
     });
 }
 
-fn render_player_modals(state: &mut AppState, ctx: &egui::Context) {
-    if state.player.show_coin_modal {
-        egui::Window::new("给视频投币")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+fn render_player_modals(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
+    let bounds = ctx.screen_rect();
+    let fallback_y = bounds.bottom() - 60.0;
+
+    // 1. Bilibili Web-style Coin Modal (anchored near Coin button!)
+    {
+        let mut show = state.player.show_coin_modal;
+        let anchor = state.player.anchor_coin;
+        let already_coins = state.player.detail.as_ref().map(|d| d.user_coins).unwrap_or(0);
+        let max_can_add = (2 - already_coins).clamp(0, 2);
+        let balance = state.nav_user.money;
+        let mut submit_coin: Option<(i32, bool)> = None;
+
+        render_morph_popup(
+            ctx,
+            tokens,
+            Id::new("player-popup-coin"),
+            &mut show,
+            anchor,
+            bounds,
+            fallback_y,
+            312.0,
+            236.0,
+            &format!("投币 · 余额 {:.0} 硬币", balance),
+            |ui, close| {
+                if max_can_add <= 0 {
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("已对该视频投满 2 枚硬币，感谢支持！")
+                                .size(13.5)
+                                .color(tokens.primary),
+                        );
+                        ui.add_space(12.0);
+                        if m3_button(ui, tokens, "知道了", M3BtnVariant::Tonal).clicked() {
+                            *close = true;
+                        }
+                    });
+                    return;
+                }
+
+                if state.player.coin_selected_count > max_can_add {
+                    state.player.coin_selected_count = max_can_add;
+                }
+                let sel_cnt = state.player.coin_selected_count.clamp(1, max_can_add);
+                ui.label(
+                    RichText::new(format!("给 UP 主投上 {} 枚硬币", sel_cnt))
+                        .size(12.5)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(8.0);
+
+                // Two side-by-side Bilibili Coin Cards (1 Coin / 2 Coins)
                 ui.horizontal(|ui| {
-                    if ui.button("投 1 枚硬币").clicked() {
-                        state.spawn_video_coin(1, true);
-                        state.player.show_coin_modal = false;
-                    }
-                    if ui.button("投 2 枚硬币").clicked() {
-                        state.spawn_video_coin(2, true);
-                        state.player.show_coin_modal = false;
-                    }
-                    if ui.button("取消").clicked() {
-                        state.player.show_coin_modal = false;
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for cnt in [1i32, 2i32] {
+                        let enabled = cnt <= max_can_add && balance >= cnt as f64;
+                        let selected = sel_cnt == cnt;
+                        let (r, resp) = ui.allocate_exact_size(vec2(134.0, 82.0), Sense::click());
+                        let bg = if selected {
+                            tokens.primary_container
+                        } else {
+                            tokens.surface_container
+                        };
+                        ui.painter().rect_filled(r, CornerRadius::same(14), bg);
+                        if selected {
+                            ui.painter().rect_stroke(
+                                r,
+                                CornerRadius::same(14),
+                                Stroke::new(1.8, tokens.primary),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let fg = if !enabled {
+                            tokens.on_surface_variant.linear_multiply(0.45)
+                        } else if selected {
+                            tokens.primary
+                        } else {
+                            tokens.on_surface
+                        };
+                        // Draw 1 or 2 coin icons
+                        let cy = r.top() + 30.0;
+                        if cnt == 1 {
+                            draw_bili_action_icon(ui.painter(), pos2(r.center().x, cy), BiliActionIcon::Coin, fg, bg, 26.0);
+                        } else {
+                            draw_bili_action_icon(ui.painter(), pos2(r.center().x - 14.0, cy), BiliActionIcon::Coin, fg, bg, 24.0);
+                            draw_bili_action_icon(ui.painter(), pos2(r.center().x + 14.0, cy), BiliActionIcon::Coin, fg, bg, 24.0);
+                        }
+                        let sub = if cnt == 1 {
+                            "1 硬币"
+                        } else if max_can_add < 2 {
+                            "已投 1 枚"
+                        } else {
+                            "2 硬币"
+                        };
+                        ui.painter().text(
+                            pos2(r.center().x, r.bottom() - 16.0),
+                            Align2::CENTER_CENTER,
+                            sub,
+                            FontId::new(13.0, font_medium()),
+                            fg,
+                        );
+                        if enabled && resp.clicked() {
+                            state.player.coin_selected_count = cnt;
+                        }
                     }
                 });
-            });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut state.player.coin_also_like, "同时点赞内容");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if m3_button(ui, tokens, "确定投币", M3BtnVariant::Filled).clicked() {
+                            submit_coin = Some((sel_cnt, state.player.coin_also_like));
+                            *close = true;
+                        }
+                    });
+                });
+            },
+        );
+        state.player.show_coin_modal = show;
+        if let Some((cnt, also_like)) = submit_coin {
+            state.spawn_video_coin(cnt, also_like);
+            if let Some(d) = state.player.detail.as_mut() {
+                d.user_coins = (d.user_coins + cnt).min(2);
+                d.coin += cnt as i64;
+                if also_like && !d.is_liked {
+                    d.is_liked = true;
+                    d.like += 1;
+                }
+            }
+        }
     }
 
-    if state.player.show_fav_modal {
-        egui::Window::new("收藏到收藏夹")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                let folders = state.fav_folders.clone();
-                let aid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
-                for f in folders {
-                    if ui.button(format!("⭐ {} ({})", f.title, f.media_count)).clicked() && aid > 0 {
-                        let c = state.client.clone();
-                        state.rt.spawn(async move {
-                            let _ = c.deal_fav_resource(aid, &[f.id], &[]).await;
-                        });
-                        state.show_toast(format!("已收藏到「{}」", f.title));
-                        state.player.show_fav_modal = false;
+    // 2. Favorite Modal (anchored near Favorite button + supports un-favoriting!)
+    {
+        let mut show = state.player.show_fav_modal;
+        let anchor = state.player.anchor_fav;
+        let folders = state.fav_folders.clone();
+        let aid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
+        let is_favored = state.player.detail.as_ref().map(|d| d.is_favored).unwrap_or(false);
+
+        if show && !state.player.fav_modal_synced && !folders.is_empty() {
+            state.player.fav_checked_ids.clear();
+            state.player.fav_initial_ids.clear();
+            for f in &folders {
+                if f.is_favored {
+                    state.player.fav_checked_ids.insert(f.id);
+                    state.player.fav_initial_ids.insert(f.id);
+                }
+            }
+            if state.player.fav_checked_ids.is_empty() && is_favored {
+                if let Some(first) = folders.first() {
+                    state.player.fav_checked_ids.insert(first.id);
+                    state.player.fav_initial_ids.insert(first.id);
+                }
+            }
+            state.player.fav_modal_synced = true;
+        }
+
+        let mut apply_fav: Option<(Vec<i64>, Vec<i64>, bool)> = None;
+        render_morph_popup(
+            ctx,
+            tokens,
+            Id::new("player-popup-fav"),
+            &mut show,
+            anchor,
+            bounds,
+            fallback_y,
+            290.0,
+            280.0,
+            "添加到收藏夹",
+            |ui, close| {
+                if folders.is_empty() {
+                    ui.label(RichText::new("正在加载收藏夹...").color(tokens.on_surface_variant));
+                } else {
+                    for f in &folders {
+                        let mut checked = state.player.fav_checked_ids.contains(&f.id);
+                        if ui
+                            .checkbox(&mut checked, format!("{} ({})", f.title, f.media_count))
+                            .changed()
+                        {
+                            if checked {
+                                state.player.fav_checked_ids.insert(f.id);
+                            } else {
+                                state.player.fav_checked_ids.remove(&f.id);
+                            }
+                        }
+                        ui.add_space(4.0);
                     }
                 }
-                if ui.button("关闭").clicked() {
-                    state.player.show_fav_modal = false;
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if is_favored && m3_button(ui, tokens, "取消收藏", M3BtnVariant::Tonal).clicked() {
+                        let all_ids: Vec<i64> = folders.iter().map(|f| f.id).collect();
+                        apply_fav = Some((Vec::new(), all_ids, false));
+                        *close = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if m3_button(ui, tokens, "确定", M3BtnVariant::Filled).clicked() {
+                            let add: Vec<i64> = state
+                                .player
+                                .fav_checked_ids
+                                .difference(&state.player.fav_initial_ids)
+                                .copied()
+                                .collect();
+                            let del: Vec<i64> = state
+                                .player
+                                .fav_initial_ids
+                                .difference(&state.player.fav_checked_ids)
+                                .copied()
+                                .collect();
+                            let now_fav = !state.player.fav_checked_ids.is_empty();
+                            apply_fav = Some((add, del, now_fav));
+                            *close = true;
+                        }
+                    });
+                });
+            },
+        );
+        state.player.show_fav_modal = show;
+        if let Some((add, del, now_fav)) = apply_fav {
+            if aid > 0 && (!add.is_empty() || !del.is_empty()) {
+                let c = state.client.clone();
+                let add_c = add.clone();
+                let del_c = del.clone();
+                state.rt.spawn(async move {
+                    let _ = c.deal_fav_resource(aid, &add_c, &del_c).await;
+                });
+                if let Some(d) = state.player.detail.as_mut() {
+                    if d.is_favored && !now_fav {
+                        d.favorite = (d.favorite - 1).max(0);
+                    } else if !d.is_favored && now_fav {
+                        d.favorite += 1;
+                    }
+                    d.is_favored = now_fav;
                 }
-            });
+                state.show_toast(if now_fav { "已更新收藏" } else { "已取消收藏" });
+            }
+        }
     }
 
-    if state.player.show_download_modal {
-        egui::Window::new("下载视频 (DASH 无损合流)")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+    // 3. Download / Cache Modal (anchored near Cache button!)
+    {
+        let mut show = state.player.show_download_modal;
+        let anchor = state.player.anchor_download;
+        let mut start_dl: Option<(i32, std::path::PathBuf)> = None;
+        render_morph_popup(
+            ctx,
+            tokens,
+            Id::new("player-popup-download"),
+            &mut show,
+            anchor,
+            bounds,
+            fallback_y,
+            310.0,
+            260.0,
+            "下载缓存 (DASH)",
+            |ui, close| {
                 let dir = state.settings.effective_download_dir(&state.paths);
-                ui.label(format!("保存位置: {}", dir.display()));
-                if ui.button("更改保存目录...").clicked() {
+                ui.label(
+                    RichText::new(format!("保存位置: {}", dir.display()))
+                        .size(11.5)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(4.0);
+                if m3_icon_text_button(ui, tokens, M3Icon::Folder, "更改保存目录", false, "选择缓存目录").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
                         state.settings.download_dir = p.to_string_lossy().into_owned();
                         state.save_settings();
                     }
                 }
-                ui.separator();
-                ui.label("选择下载清晰度:");
+                ui.add_space(8.0);
+                ui.label(RichText::new("选择清晰度:").size(12.5).color(tokens.on_surface));
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for &(qn, lbl) in QUALITY_OPTIONS {
                         let req_qn = if qn == 0 { 127 } else { qn };
-                        if ui.button(lbl).clicked() {
-                            let d = state.settings.effective_download_dir(&state.paths);
-                            state.spawn_download_video(req_qn, d);
-                            state.player.show_download_modal = false;
+                        if m3_button(ui, tokens, lbl, M3BtnVariant::Tonal).clicked() {
+                            start_dl = Some((req_qn, state.settings.effective_download_dir(&state.paths)));
+                            *close = true;
                         }
                     }
                 });
-                if ui.button("取消").clicked() {
-                    state.player.show_download_modal = false;
-                }
-            });
+            },
+        );
+        state.player.show_download_modal = show;
+        if let Some((req_qn, d)) = start_dl {
+            state.spawn_download_video(req_qn, d);
+        }
     }
 }
 
@@ -2499,7 +2899,7 @@ fn handle_player_shortcuts(state: &mut AppState, ctx: &egui::Context) {
         } else if state.player.fill_window {
             state.player.fill_window = false;
         } else {
-            close_player_window(state);
+            begin_close_player_window(state);
         }
         return;
     }
@@ -2712,11 +3112,31 @@ fn navigate_player_target(state: &mut AppState, target: PlayerTarget) {
     }
 }
 
-fn close_player_window(state: &mut AppState) {
+fn begin_close_player_window(state: &mut AppState) {
+    if state.player.closing {
+        return;
+    }
+    state.player.closing = true;
+    state.player.close_started = Some(Instant::now());
+    if state.player.fullscreen {
+        state.player.fullscreen = false;
+        crate::platform::set_player_window_fullscreen(false, true);
+    }
+    if let Some(mpv) = &state.mpv {
+        let _ = mpv.set_pause(true);
+    }
+}
+
+fn finalize_close_player_window(state: &mut AppState) {
     state.player.window_open = false;
+    state.player.closing = false;
+    state.player.close_started = None;
+    state.player.open_started = None;
     state.player.viewport_warmup_frames = 0;
     state.player.fullscreen = false;
     state.player.mini_window = false;
+    state.player.clear_video_frame_requested = true;
+    crate::platform::reset_player_window_placement();
     if let Some(cancel) = state.player.live_ws_cancel.take() {
         let _ = cancel.send(());
     }

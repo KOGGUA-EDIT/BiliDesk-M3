@@ -682,18 +682,48 @@ impl BiliClient {
                 let status = val_i64(m, "msg_status");
                 let raw = val_str(m, "content");
                 let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
-                let content_text = val_str(&parsed, "content");
+                let content_text = {
+                    let c = val_str(&parsed, "content");
+                    if !c.is_empty() {
+                        c
+                    } else {
+                        let t = val_str(&parsed, "text");
+                        if !t.is_empty() { t } else { val_str(&parsed, "summary") }
+                    }
+                };
                 let image_url = if msg_type == 2 {
-                    Some(norm_url(&val_str(&parsed, "url")))
+                    let u = norm_url(&val_str(&parsed, "url"));
+                    if u.is_empty() { None } else { Some(u) }
                 } else {
                     None
                 };
+                let share_title = val_str(&parsed, "title");
+                let share_thumb = ["thumb", "cover", "pic", "image_url"]
+                    .iter()
+                    .map(|k| norm_url(&val_str(&parsed, k)))
+                    .find(|s| !s.is_empty());
+                let share_bvid = {
+                    let b = val_str(&parsed, "bvid");
+                    if !b.is_empty() {
+                        Some(b)
+                    } else {
+                        None
+                    }
+                };
+                let share_url = ["url", "jump_uri", "uri"]
+                    .iter()
+                    .map(|k| val_str(&parsed, k))
+                    .find(|s| !s.is_empty() && msg_type != 2);
                 ImMessage {
                     sender_uid: val_i64(m, "sender_uid"),
                     msg_type,
                     timestamp: val_i64(m, "timestamp"),
                     content_text,
                     image_url,
+                    share_title,
+                    share_thumb,
+                    share_bvid,
+                    share_url,
                     msg_seqno: val_i64(m, "msg_seqno"),
                     is_recalled: status == 1 || status == 2,
                 }
@@ -805,6 +835,8 @@ impl BiliClient {
                 .and_then(|u| u.as_array())
                 .map(|a| a.len() as i64)
                 .unwrap_or(1);
+            let img_raw = norm_url(&val_str(&item_obj, "image"));
+            let image_url = if img_raw.is_empty() { None } else { Some(img_raw) };
             out.push(MsgFeedItem {
                 id,
                 user_mid: val_i64(&user, "mid"),
@@ -813,6 +845,12 @@ impl BiliClient {
                 title: val_str(&item_obj, "title"),
                 content: val_str(&item_obj, "source_content"),
                 target_uri: val_str(&item_obj, "uri"),
+                image_url,
+                subject_id: val_i64(&item_obj, "subject_id"),
+                source_id: val_i64(&item_obj, "source_id"),
+                root_id: val_i64(&item_obj, "root_id"),
+                business_id: val_i64(&item_obj, "business_id") as i32,
+                is_liked: val_i64(it, "like_state") == 1,
                 time: val_i64(it, "reply_time")
                     .max(val_i64(it, "at_time"))
                     .max(val_i64(it, "like_time")),

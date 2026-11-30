@@ -321,9 +321,24 @@ pub struct PlayerViewState {
     pub anchor_speed: Option<egui::Rect>,
     pub anchor_subtitle: Option<egui::Rect>,
     pub anchor_chapter: Option<egui::Rect>,
+    pub anchor_coin: Option<egui::Rect>,
+    pub anchor_fav: Option<egui::Rect>,
+    pub anchor_download: Option<egui::Rect>,
 
-    // Viewport warmup frames (prevent Win32 white flash on open)
+    // Bilibili web-style coin & fav modal state
+    pub coin_selected_count: i32,
+    pub coin_also_like: bool,
+    pub fav_checked_ids: HashSet<i64>,
+    pub fav_initial_ids: HashSet<i64>,
+    pub fav_modal_synced: bool,
+
+    // Viewport open/close animation & frame cache clear
     pub viewport_warmup_frames: u8,
+    pub open_started: Option<Instant>,
+    pub closing: bool,
+    pub close_started: Option<Instant>,
+    pub clear_video_frame_requested: bool,
+    pub focus_main_requested: bool,
 
     // Info tab (简介 <-> 评论) horizontal slide transition
     pub prev_info_tab: Option<usize>,
@@ -406,7 +421,20 @@ impl Default for PlayerViewState {
             anchor_speed: None,
             anchor_subtitle: None,
             anchor_chapter: None,
+            anchor_coin: None,
+            anchor_fav: None,
+            anchor_download: None,
+            coin_selected_count: 1,
+            coin_also_like: true,
+            fav_checked_ids: HashSet::new(),
+            fav_initial_ids: HashSet::new(),
+            fav_modal_synced: false,
             viewport_warmup_frames: 0,
+            open_started: None,
+            closing: false,
+            close_started: None,
+            clear_video_frame_requested: false,
+            focus_main_requested: false,
             prev_info_tab: None,
             info_tab_trans_dir: 1.0,
             triple_press_started: None,
@@ -480,6 +508,8 @@ pub struct AppState {
     pub dynamic_has_more: bool,
     pub dynamic_filter_kw: String,
     pub dynamic_up_search: String,
+    pub dynamic_up_search_expanded: bool,
+    pub dynamic_slide_dir: f32,
 
     // Search
     pub search_input: String,
@@ -533,6 +563,11 @@ pub struct AppState {
     pub msg_feed_reply: Vec<MsgFeedItem>,
     pub msg_feed_at: Vec<MsgFeedItem>,
     pub msg_feed_like: Vec<MsgFeedItem>,
+    pub msg_reply_target_id: Option<i64>,
+    pub msg_reply_input: String,
+    pub mine_tab: usize,
+    pub prev_mine_tab: Option<usize>,
+    pub mine_tab_trans_dir: f32,
 
     // User Space / Collection / Center
     pub space_user: Option<UserCard>,
@@ -680,6 +715,8 @@ impl AppState {
             dynamic_has_more: false,
             dynamic_filter_kw: String::new(),
             dynamic_up_search: String::new(),
+            dynamic_up_search_expanded: false,
+            dynamic_slide_dir: 1.0,
             search_input: String::new(),
             search_submitted: String::new(),
             search_tab: SearchTab::Video,
@@ -723,6 +760,11 @@ impl AppState {
             msg_feed_reply: Vec::new(),
             msg_feed_at: Vec::new(),
             msg_feed_like: Vec::new(),
+            msg_reply_target_id: None,
+            msg_reply_input: String::new(),
+            mine_tab: 0,
+            prev_mine_tab: None,
+            mine_tab_trans_dir: 1.0,
             space_user: None,
             space_tab: 0,
             space_videos: Vec::new(),
@@ -1263,7 +1305,18 @@ impl AppState {
         if bvid.is_empty() {
             return;
         }
+        let was_open = self.player.window_open && !self.player.closing;
         self.player.loading_bvid = Some(bvid.clone());
+        self.player.clear_video_frame_requested = true;
+        self.player.closing = false;
+        self.player.close_started = None;
+        if !was_open {
+            self.player.open_started = Some(Instant::now());
+            self.player.viewport_warmup_frames = 0;
+        }
+        if let Some(mpv) = &self.mpv {
+            let _ = mpv.stop();
+        }
         self.player.history_stack.push(PlayerTarget::Video {
             bvid: bvid.clone(),
             cid,
@@ -1280,6 +1333,17 @@ impl AppState {
         if room_id <= 0 {
             return;
         }
+        let was_open = self.player.window_open && !self.player.closing;
+        self.player.clear_video_frame_requested = true;
+        self.player.closing = false;
+        self.player.close_started = None;
+        if !was_open {
+            self.player.open_started = Some(Instant::now());
+            self.player.viewport_warmup_frames = 0;
+        }
+        if let Some(mpv) = &self.mpv {
+            let _ = mpv.stop();
+        }
         self.player
             .history_stack
             .push(PlayerTarget::Live { room_id });
@@ -1291,6 +1355,14 @@ impl AppState {
     }
 
     pub fn open_local(&mut self, path: PathBuf) {
+        let was_open = self.player.window_open && !self.player.closing;
+        self.player.clear_video_frame_requested = true;
+        self.player.closing = false;
+        self.player.close_started = None;
+        if !was_open {
+            self.player.open_started = Some(Instant::now());
+            self.player.viewport_warmup_frames = 0;
+        }
         self.player
             .history_stack
             .push(PlayerTarget::Local { path: path.clone() });

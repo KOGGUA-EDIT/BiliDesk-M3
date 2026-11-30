@@ -254,10 +254,34 @@ pub fn render_main_window(
 
                     ui.add_space(10.0);
 
-                    // Account / Login pill (vertically aligned with 38px bar centerline)
+                    // Account circular avatar button (replaces plain text pill in top bar)
                     if state.nav_user.is_login {
-                        let lbl = format!("{} · Lv.{}", state.nav_user.uname, state.nav_user.level);
-                        if m3_button(ui, tokens, &lbl, M3BtnVariant::Tonal).clicked() {
+                        let face_url = state.nav_user.face.clone();
+                        let uname = state.nav_user.uname.clone();
+                        let level = state.nav_user.level;
+                        let tex = state.request_image(&face_url, ctx);
+                        let av_resp = paint_circle_avatar(ui, tokens, tex, 36.0, &uname);
+                        let av_hov = spring(
+                            ctx,
+                            Id::new("bili-top-avatar-hov"),
+                            if av_resp.hovered() { 1.0 } else { 0.0 },
+                            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                        );
+                        if av_hov > 0.02 {
+                            let ring_col = Color32::from_rgba_unmultiplied(
+                                tokens.primary.r(),
+                                tokens.primary.g(),
+                                tokens.primary.b(),
+                                (av_hov * 180.0) as u8,
+                            );
+                            ui.painter().circle_stroke(
+                                av_resp.rect.center(),
+                                18.5,
+                                egui::Stroke::new(2.0, ring_col),
+                            );
+                        }
+                        let tip = format!("{} · Lv.{}", uname, level);
+                        if av_resp.on_hover_text(tip).clicked() {
                             let mid = state.nav_user.mid;
                             state.open_user_space(mid);
                         }
@@ -378,13 +402,16 @@ pub fn render_main_window(
                 let dir = state.page_trans_dir;
 
                 // Outgoing page: slides up (-28dp * dir * t) and fades out (1.0 -> 0.0)
+                // IMPORTANT: Use identical stable `id_salt(("bili-page-stable", page as usize))`
+                // across outgoing, incoming, and settled states so ScrollArea preserves exact
+                // scroll offset throughout the transition with zero end-of-animation jump!
                 if let Some(prev) = state.prev_page {
                     let out_alpha = (1.0 - t_clamped * 1.4).clamp(0.0, 1.0);
                     if out_alpha > 0.01 {
                         let out_rect = content_rect.translate(vec2(0.0, -28.0 * dir * t_clamped));
                         ui.scope_builder(
                             egui::UiBuilder::new()
-                                .id_salt(("page-out", prev as usize))
+                                .id_salt(("bili-page-stable", prev as usize))
                                 .max_rect(out_rect),
                             |ui| {
                                 ui.set_clip_rect(content_rect);
@@ -396,24 +423,30 @@ pub fn render_main_window(
                     }
                 }
 
-                // Incoming page: slides up from below (+30dp * dir * (1-t)) and fades in (0.0 -> 1.0)
+                // Incoming / settled page: same stable id_salt preserves live scroll offset!
                 let cur = state.page;
-                if t_clamped < 0.999 {
-                    let in_alpha = ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0);
-                    let in_rect = content_rect.translate(vec2(0.0, 30.0 * dir * (1.0 - t_clamped)));
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt(("page-in", cur as usize))
-                            .max_rect(in_rect),
-                        |ui| {
-                            ui.set_clip_rect(content_rect);
-                            ui.set_opacity(in_alpha);
-                            render_page_body(state, ui, tokens, cur);
-                        },
-                    );
+                let in_alpha = if t_clamped < 0.999 {
+                    ((t_clamped - 0.08) / 0.92).clamp(0.0, 1.0)
                 } else {
-                    render_page_body(state, ui, tokens, cur);
-                }
+                    1.0
+                };
+                let in_rect = if t_clamped < 0.999 {
+                    content_rect.translate(vec2(0.0, 30.0 * dir * (1.0 - t_clamped)))
+                } else {
+                    content_rect
+                };
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("bili-page-stable", cur as usize))
+                        .max_rect(in_rect),
+                    |ui| {
+                        ui.set_clip_rect(content_rect);
+                        if in_alpha < 0.999 {
+                            ui.set_opacity(in_alpha);
+                        }
+                        render_page_body(state, ui, tokens, cur);
+                    },
+                );
             }
         });
 
@@ -520,7 +553,7 @@ pub fn render_main_window(
             Area::new(Id::new("bili-filter-morph-area"))
                 .order(Order::Foreground)
                 .constrain(false)
-                .interactable(state.show_filter_popup && t_clamped > 0.65)
+                .interactable(state.show_filter_popup && t_clamped > 0.15)
                 .fixed_pos(cur_rect.min)
                 .show(ctx, |ui| {
                     let clip = cur_rect.intersect(screen);
@@ -632,7 +665,7 @@ pub fn render_main_window(
                 });
 
             if state.show_filter_popup
-                && t_clamped > 0.45
+                && t_clamped > 0.08
                 && ctx.input(|i| i.pointer.any_pressed())
                 && let Some(ptr) = ctx.pointer_latest_pos()
                 && !target_rect.contains(ptr)

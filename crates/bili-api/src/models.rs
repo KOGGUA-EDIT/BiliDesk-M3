@@ -506,6 +506,10 @@ pub struct ImMessage {
     pub timestamp: i64,
     pub content_text: String,
     pub image_url: Option<String>,
+    pub share_title: String,
+    pub share_thumb: Option<String>,
+    pub share_bvid: Option<String>,
+    pub share_url: Option<String>,
     pub msg_seqno: i64,
     pub is_recalled: bool,
 }
@@ -519,6 +523,12 @@ pub struct MsgFeedItem {
     pub title: String,
     pub content: String,
     pub target_uri: String,
+    pub image_url: Option<String>,
+    pub subject_id: i64,
+    pub source_id: i64,
+    pub root_id: i64,
+    pub business_id: i32,
+    pub is_liked: bool,
     pub time: i64,
     pub counts: i64,
 }
