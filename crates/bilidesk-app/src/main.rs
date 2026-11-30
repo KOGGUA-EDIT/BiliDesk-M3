@@ -127,6 +127,9 @@ impl eframe::App for BiliDeskApp {
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 1 {
+                // Force winit frameless window to apply exact 1280x800 size on frame 1
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(160.0, 90.0)));
                 platform::sync_windows_dwm_chrome(tokens.is_dark);
                 pop_t = 0.78;
                 fly_t = 0.0;
