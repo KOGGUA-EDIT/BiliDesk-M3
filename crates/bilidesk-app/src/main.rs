@@ -191,7 +191,9 @@ impl eframe::App for BiliDeskApp {
             let hide_rail_logo = !self.splash_done;
             ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
         } else {
-            ctx.layer_painter(LayerId::background()).rect_filled(screen_rect, 0.0, tokens.surface);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(tokens.surface))
+                .show(ctx, |_ui| {});
         }
 
         // Seamless Scale-Expand Card + Hero Logo overlay during launch
