@@ -132,7 +132,10 @@ pub fn render_home_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
 fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens, tab: HomeTab) {
     egui::ScrollArea::vertical()
         .id_salt(("home_scroll", tab as usize))
-        .show(ui, |ui| match tab {
+        .show(ui, |ui| {
+            // Breathing margin so the first row sits completely below the top scroll fade when at rest
+            ui.add_space(14.0);
+            match tab {
             HomeTab::Recommend => {
                 let items = state.recommend_items.clone();
                 render_video_grid(state, ui, tokens, &items, true);
@@ -246,6 +249,7 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                 let index = state.bangumi_index.clone();
                 render_bangumi_grid(state, ui, tokens, &index);
             }
+        }
         });
 }
 

@@ -311,8 +311,24 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             .cloned()
                             .collect();
 
+                        ui.add_space(14.0);
                         if state.settings.follow_card_wall {
-                            let vids: Vec<_> = items.into_iter().filter_map(|d| d.video).collect();
+                            let vids: Vec<_> = items
+                                .into_iter()
+                                .filter_map(|d| {
+                                    let mut v = d.video?;
+                                    if v.author_face.is_empty() {
+                                        v.author_face = d.author_face;
+                                    }
+                                    if v.author_name.is_empty() {
+                                        v.author_name = d.author_name;
+                                    }
+                                    if v.author_mid == 0 {
+                                        v.author_mid = d.author_mid;
+                                    }
+                                    Some(v)
+                                })
+                                .collect();
                             render_video_grid(state, ui, tokens, &vids, false);
                         } else {
                             for d in items {

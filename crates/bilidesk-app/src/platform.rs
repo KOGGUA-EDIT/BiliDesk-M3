@@ -16,6 +16,7 @@ mod imp {
     const GWL_EXSTYLE: i32 = -20;
 
     const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
     const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
     const WS_CAPTION: isize = 0x00C0_0000;
@@ -246,7 +247,8 @@ mod imp {
 
     /// Enforce pure frameless `WS_POPUP` (matching vismos) so Windows NEVER adds a rectangular
     /// system drop shadow during launch/open/close and NEVER falls back to Win7 Classic borders!
-    unsafe fn apply_dwm_borderless(api: &WinApi, hwnd: Hwnd, _round: bool, dark_mode: bool, disable_transitions: bool) {
+    /// Uses native Win11 rounded corners when windowed (`round = true`) and square corners when maximized/fullscreen.
+    unsafe fn apply_dwm_borderless(api: &WinApi, hwnd: Hwnd, round: bool, dark_mode: bool, disable_transitions: bool) {
         if let (Some(get_style), Some(set_style)) = (api.get_window_long_ptr, api.set_window_long_ptr) {
             let style = unsafe { get_style(hwnd, GWL_STYLE) };
             let ex_style = unsafe { get_style(hwnd, GWL_EXSTYLE) };
@@ -272,8 +274,8 @@ mod imp {
         }
 
         // Keep DWM rendering ENABLED (never DWMNCRP_DISABLED which shows Win7 Classic borders!),
-        // and explicitly suppress Win11's 1px DWM border & system corner shadow frame.
-        let corner_pref: u32 = DWMWCP_DONOTROUND;
+        // apply Win11 rounded corners when windowed & square corners when maximized/fullscreen.
+        let corner_pref: u32 = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
         let _ = unsafe {
             (api.dwm_set_attr)(
                 hwnd,

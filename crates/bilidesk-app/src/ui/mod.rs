@@ -817,7 +817,7 @@ fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens,
 
 /// True GPU-interpolated smooth top-edge gradient feather (zero horizontal banding!).
 pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
-    let fade_h = 20.0_f32.min(rect.height() * 0.18);
+    let fade_h = 16.0_f32.min(rect.height() * 0.16);
     if fade_h <= 2.0 {
         return;
     }
