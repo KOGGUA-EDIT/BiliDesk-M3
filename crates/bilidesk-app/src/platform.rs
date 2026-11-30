@@ -335,7 +335,7 @@ mod imp {
             if title.is_empty() {
                 return 1;
             }
-            let is_main = title == "BiliDesk-Q";
+            let is_main = title == "BiliDesk-M3" || title == "BiliDesk-Q";
             if ctx.want_main {
                 if is_main {
                     ctx.found = hwnd;
@@ -383,7 +383,7 @@ mod imp {
             }
 
             let title = window_title(ctx.api, hwnd);
-            let is_player = !title.is_empty() && title != "BiliDesk-Q";
+            let is_player = !title.is_empty() && title != "BiliDesk-M3" && title != "BiliDesk-Q";
 
             let zoomed = (ctx.api.is_zoomed)(hwnd) != 0;
             let mut w_rect = RectWin::default();

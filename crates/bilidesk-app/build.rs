@@ -4,6 +4,16 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=../../libs/libmpv-2.dll");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+
+    #[cfg(windows)]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/icon.ico");
+        res.set("ProductName", "BiliDesk-M3");
+        res.set("FileDescription", "BiliDesk-M3 - Material Design 3 Expressive Bilibili Client");
+        let _ = res.compile();
+    }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let src_dll = manifest_dir.join("..").join("..").join("libs").join("libmpv-2.dll");

@@ -329,22 +329,38 @@ fn main() -> eframe::Result<()> {
         setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::VULKAN;
     }
 
+    let app_icon = image::load_from_memory(include_bytes!("../assets/logo.png"))
+        .ok()
+        .map(|img| {
+            let rgba = img.resize_exact(128, 128, image::imageops::FilterType::Lanczos3).to_rgba8();
+            egui::IconData {
+                width: rgba.width(),
+                height: rgba.height(),
+                rgba: rgba.into_raw(),
+            }
+        });
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("BiliDesk-M3")
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_position([160.0, 90.0])
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([840.0, 620.0]);
+    if let Some(icon) = app_icon {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
         persist_window: false,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("BiliDesk-Q")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_position([160.0, 90.0])
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([840.0, 620.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "BiliDesk-Q",
+        "BiliDesk-M3",
         options,
         Box::new(|cc| Ok(Box::new(BiliDeskApp::new(cc)))),
     )

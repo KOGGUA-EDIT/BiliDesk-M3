@@ -1,37 +1,89 @@
-# BiliDesk-Q
+<div align="center">
+  <img src="crates/bilidesk-app/assets/logo.svg" width="128" height="128" alt="BiliDesk-M3 Logo" />
+  <h1>BiliDesk-M3</h1>
+  <p><strong>基于 Material Design 3 Expressive 设计语言的哔哩哔哩桌面客户端</strong></p>
+  <p>拥有美观、快乐的动效与原生 Vulkan + libmpv 性能，致力于打造一个美丽、轻快的应用。</p>
 
-基于 [ABING1111/BiliDesk](https://github.com/ABING1111/BiliDesk) 功能完整重写的纯 Rust 哔哩哔哩第三方桌面客户端。
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg?style=flat-square" alt="AGPL-3.0" /></a>
+    <img src="https://img.shields.io/badge/Rust-2024-orange.svg?style=flat-square&logo=rust" alt="Rust" />
+    <img src="https://img.shields.io/badge/Renderer-Vulkan%20%2F%20wgpu-purple.svg?style=flat-square" alt="Vulkan" />
+    <img src="https://img.shields.io/badge/Player-libmpv-green.svg?style=flat-square" alt="libmpv" />
+    <img src="https://img.shields.io/badge/Design-Material%203%20Expressive-D0BCFF.svg?style=flat-square" alt="M3E" />
+  </p>
+</div>
 
-技术栈：**Rust · egui (`eframe` + OpenGL) · `libmpv`**
+---
 
-## 架构设计（接口与 UI 彻底解耦）
+## ✨ 特性亮点
 
-为了让后续大改 **Material Design 3 (MD3)** 视觉与动效时**完全不需要动后端接口和播放器代码**，项目采用四层独立 Cargo Workspace：
+- 🎨 **Material Design 3 Expressive 视觉与动效**
+  - 莫奈动态取色（含单色阶 SVG Logo 实时跟随主题色相变化）
+  - 物理弹簧驱动的滑块胶囊、圆润涟漪反馈、M3E 八瓣波浪多边形加载器
+  - 原生无边框透明圆角窗口（Windows 纯 `WS_POPUP` + Vulkan 直绘 14px 圆角，无系统边框闪烁）
+- ⚡ **极致流畅的原生性能**
+  - 纯 Rust 编写，4-crate 解耦架构（`bili-api` / `bili-core` / `bili-mpv` / `bilidesk-app`）
+  - `libmpv` 独立后台渲染线程播放，支持硬解、高码率 DASH、弹幕引擎、空降助手与独立播放器窗口
+- 🧩 **完整 B 站桌面端体验**
+  - 首页推荐 / 热门 / 直播 / 影视 / 追番、动态流 & 视频卡片墙、搜索与历史记录
+  - 个人中心、收藏夹管理、消息中心（私信聊天 / 回复 / @我 / 收到的赞）
+  - 评论区支持展开多级楼中楼与 YouTube 风格引导线、网页版同款投币/收藏/缓存弹窗
+- 📦 **MD3 极简安装器**
+  - 配套独立 `bilidesk-installer`，无繁杂向导，仅保留安装目录与快捷方式选项，用户级静默安装免 UAC 弹窗
+
+---
+
+## 📥 下载与安装
+
+前往右侧 **[Releases](../../releases)** 页面下载对应平台的最新版本：
+
+- **Windows (x64)**：推荐下载 `BiliDesk-M3-Setup-Windows-x64.exe`（MD3 极简图形安装器），或选择绿色便携版 `.zip`
+- **macOS (Apple Silicon)**：下载 `BiliDesk-M3-macOS-arm64.tar.gz`（需通过 Homebrew 安装 `mpv`：`brew install mpv`）
+- **Linux (x86_64)**：下载 `BiliDesk-M3-Linux-x86_64.tar.gz`（需系统安装 `libmpv`：`sudo apt install libmpv2` 或对应发行版包）
+
+---
+
+## 🛠️ 本地从源码构建
+
+### 环境要求
+
+- [Rust](https://www.rust-lang.org/)（支持 Rust 2024 edition）
+- `libmpv` 动态库：
+  - **Windows**：将 `libmpv-2.dll` 放置于仓库根目录 `libs/libmpv-2.dll`（`build.rs` 会自动复制到输出目录）
+  - **macOS**：`brew install mpv`
+  - **Linux (Debian/Ubuntu)**：`sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev`
+
+### 编译运行
+
+```bash
+# 运行主程序
+cargo run --release -p bilidesk-app
+
+# 构建 MD3 安装器（内置单文件载荷，需先构建 release 主程序）
+cargo build --release -p bilidesk-app
+cargo build --release -p bilidesk-installer --features embedded-payload
+```
+
+---
+
+## 🏗️ 项目结构
 
 ```text
 crates/
-├── bili-api/        # 纯 B 站 HTTP/WS 接口层（WBI 签名、扫码登录、全量 API、直播弹幕 WS、SponsorBlock、DASH 下载），零 UI 依赖
-├── bili-core/       # 纯业务逻辑层（配置、快捷键、弹幕排版引擎、续播/连播/长按倍速策略、链接解析、本地缓存扫描），零 UI 依赖
-├── bili-mpv/        # 纯 libmpv-2.dll 动态加载与控制层（OpenGL FBO 渲染、DASH 音视频双流、听视频模式），零 egui 依赖
-└── bilidesk-app/    # 纯 egui 表现层
-    ├── src/theme/   # MD3 颜色/圆角/间距 Token（后续大改 MD3 样式的核心入口）
-    ├── src/video/   # OpenGL FBO + WGL 桥接，将 libmpv 视频直出到 egui 任意矩形区域
-    ├── src/state/   # Tokio 异步命令/事件桥接，UI 线程永不阻塞
-    └── src/ui/      # 首页、动态、分区、搜索、番剧、我的、历史、收藏、稍后再看、缓存、订阅、消息、空间、设置、独立播放器窗口
+├── bili-api/            # B 站 Web/App 接口、WBI 签名与数据模型
+├── bili-core/           # 凭据、配置、缓存、播放进度、弹幕与空降助手核心逻辑
+├── bili-mpv/            # libmpv 动态加载与渲染桥接
+├── bilidesk-app/        # egui + wgpu (Vulkan) Material Design 3 Expressive 主界面
+└── bilidesk-installer/  # MD3 极简图形安装器
 ```
 
-## 运行与构建
+---
 
-1. 确保 `libs/libmpv-2.dll` 存在（构建脚本 `crates/bilidesk-app/build.rs` 会自动将其复制到 `target/<profile>/` 输出目录）。
-2. 运行单元测试：
-   ```powershell
-   cargo test --workspace
-   ```
-3. 启动客户端：
-   ```powershell
-   cargo run --release
-   ```
+## 🙏 致谢
 
-## 开源协议
+- 灵感与功能参考源自 [ABING1111/BiliDesk](https://github.com/ABING1111/BiliDesk)
+- 界面设计遵循 [Material Design 3 Expressive](https://m3.material.io/)
 
-GPL-3.0-or-later
+## 📄 开源协议
+
+本项目采用 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 协议开源。

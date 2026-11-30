@@ -375,44 +375,33 @@ pub fn configure_fonts(ctx: &egui::Context, custom_family: &str) {
     ctx.set_fonts(build_cjk_fonts(custom_family));
 }
 
-/// Build the original BiliDesk rounded cat logo dynamically Monet-recolored to `primary`!
+/// Build the monochrome tonal BiliDesk-M3 logo dynamically Monet-recolored to `primary`!
 pub fn build_monet_logo_texture(ctx: &egui::Context, primary: Color32) -> Option<egui::TextureHandle> {
     const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
     let img = image::load_from_memory(LOGO_BYTES).ok()?;
     let resized = img.resize_exact(128, 128, image::imageops::FilterType::Lanczos3).to_rgba8();
     let (target_h, target_s, _) = rgb_to_hsl(primary);
 
-    let w = resized.width() as f32;
-    let h = resized.height() as f32;
-    let corner_r = 28.0_f32;
     let mut out = Vec::with_capacity((128 * 128 * 4) as usize);
 
-    for (y, row) in resized.rows().enumerate() {
-        for (x, px) in row.enumerate() {
+    for row in resized.rows() {
+        for px in row {
             let [r, g, b, a] = px.0;
-            // Rounded square alpha mask
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let dx = (corner_r - fx).max(0.0).max(fx - (w - corner_r));
-            let dy = (corner_r - fy).max(0.0).max(fy - (h - corner_r));
-            let dist = (dx * dx + dy * dy).sqrt();
-            let mask_alpha = ((corner_r - dist + 0.5).clamp(0.0, 1.0) * a as f32).round() as u8;
-
-            // Recolor saturated pink/magenta background & accents to active Monet primary hue!
-            let (ph, ps, pl) = rgb_to_hsl(Color32::from_rgb(r, g, b));
-            let is_pink_bg = ps > 0.30 && (ph >= 300.0 || ph <= 22.0);
-            let is_blue_accent = ps > 0.35 && (185.0..=230.0).contains(&ph);
-
-            let final_col = if is_pink_bg {
-                hsl_to_rgb(target_h, (ps * 0.65 + target_s * 0.35).clamp(0.28, 0.90), pl)
-            } else if is_blue_accent {
-                let tert_h = (target_h + 180.0) % 360.0;
-                hsl_to_rgb(tert_h, (ps * 0.75).clamp(0.30, 0.85), pl)
+            if a == 0 {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            // Pure monochrome tonal remapping: preserve luminance hierarchy, adopt Monet hue!
+            let (_ph, ps, pl) = rgb_to_hsl(Color32::from_rgb(r, g, b));
+            let tonal_s = if pl < 0.16 {
+                (target_s * 0.35).clamp(0.12, 0.32)
+            } else if pl > 0.85 {
+                (target_s * 0.72).clamp(0.25, 0.80)
             } else {
-                Color32::from_rgb(r, g, b)
+                (ps * 0.45 + target_s * 0.55).clamp(0.22, 0.88)
             };
-
-            out.extend_from_slice(&[final_col.r(), final_col.g(), final_col.b(), mask_alpha]);
+            let final_col = hsl_to_rgb(target_h, tonal_s, pl);
+            out.extend_from_slice(&[final_col.r(), final_col.g(), final_col.b(), a]);
         }
     }
 
