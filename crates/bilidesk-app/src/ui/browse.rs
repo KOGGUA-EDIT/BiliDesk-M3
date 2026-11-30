@@ -4,8 +4,9 @@ use egui::{CornerRadius, Id, RichText, Sense, vec2};
 
 use crate::state::{AppCmd, AppState, SearchTab};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_polygon_loader, m3_button, m3_card,
-    m3_expandable_search_bar_with_hint, m3_icon_text_button, m3_sliding_tabs, spring, spring_reset,
+    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_icon, draw_m3_polygon_loader, lerp_color,
+    m3_button, m3_card, m3_expandable_search_bar_with_hint, m3_icon_text_button, m3_sliding_tabs,
+    spring, spring_reset, spring_with_velocity, STATE_HOVER,
 };
 use crate::ui::{
     paint_circle_avatar, paint_top_scroll_fade, render_bangumi_grid, render_live_grid,
@@ -64,78 +65,169 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
         egui::ScrollArea::vertical()
             .id_salt("dyn_up_list")
             .show(ui, |ui| {
-                let all_sel = state.dynamic_selected_mid.is_none();
-                if m3_icon_text_button(ui, tokens, M3Icon::Home, "全部动态", all_sel, "查看所有关注的动态")
-                    .clicked()
-                    && !all_sel
-                {
-                    state.dynamic_selected_mid = None;
-                    state.dynamic_items.clear();
-                    state.dynamic_loading = true;
-                    state.dynamic_slide_dir = -1.0;
-                    spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
-                    state.send(AppCmd::LoadDynamic {
-                        host_mid: None,
-                        reset: true,
-                    });
-                }
-                ui.add_space(6.0);
-
+                // Build unified row list: [None ("全部动态"), Some(up)...] with ONE shared bouncy sliding pill!
                 let kw = state.dynamic_up_search.to_lowercase();
                 let portal = state.dynamic_portal.clone();
-                for up in portal {
-                    if !kw.is_empty() && !up.uname.to_lowercase().contains(&kw) {
-                        continue;
-                    }
-                    let selected = state.dynamic_selected_mid == Some(up.mid);
-                    let bg = if selected {
-                        tokens.primary_container
+                let filtered: Vec<_> = portal
+                    .into_iter()
+                    .filter(|up| kw.is_empty() || up.uname.to_lowercase().contains(&kw))
+                    .collect();
+
+                let row_h = 38.0_f32;
+                let gap_y = 4.0_f32;
+                let row_w = ui.available_width().max(140.0);
+                let total_rows = 1 + filtered.len();
+                let mut rects = Vec::with_capacity(total_rows);
+                let mut resps = Vec::with_capacity(total_rows);
+                let mut selected_idx = 0usize;
+
+                for idx in 0..total_rows {
+                    let (r, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+                    let is_sel = if idx == 0 {
+                        state.dynamic_selected_mid.is_none()
                     } else {
-                        egui::Color32::TRANSPARENT
+                        state.dynamic_selected_mid == Some(filtered[idx - 1].mid)
                     };
-                    let row = egui::Frame::NONE
-                        .fill(bg)
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), 28.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let tex = state.request_image(&up.face, ui.ctx());
-                                    let _ = paint_circle_avatar(ui, tokens, tex, 26.0, &up.uname);
-                                    ui.add_space(6.0);
-                                    let fg = if selected { tokens.primary } else { tokens.on_surface };
-                                    ui.label(RichText::new(&up.uname).size(13.0).color(fg));
-                                    if up.has_update {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                            ui.painter().circle_filled(dot_r.center(), 3.5, tokens.primary);
-                                        });
-                                    }
-                                },
+                    if is_sel {
+                        selected_idx = idx;
+                    }
+                    rects.push(r);
+                    resps.push(resp);
+                    if idx + 1 < total_rows {
+                        ui.add_space(gap_y);
+                    }
+                }
+
+                // Shared bouncy vertical sliding pill indicator (like left Nav Rail!)
+                if let Some(sel_r) = rects.get(selected_idx) {
+                    let target_rel_y = sel_r.center().y - rects[0].top();
+                    let (pill_rel_y, vel_y) = spring_with_velocity(
+                        ui.ctx(),
+                        Id::new("dyn-up-pill-y"),
+                        target_rel_y,
+                        SpringSpec::EXPRESSIVE_SLIDE_PILL,
+                    );
+                    let stretch = (vel_y.abs() * 0.010).clamp(0.0, 7.0);
+                    let pill_rect = egui::Rect::from_center_size(
+                        egui::pos2(sel_r.center().x, rects[0].top() + pill_rel_y),
+                        vec2(row_w, (row_h + stretch).min(row_h + 7.0)),
+                    );
+                    ui.painter().rect_filled(
+                        pill_rect,
+                        CornerRadius::same(12),
+                        tokens.primary_container,
+                    );
+                }
+
+                // Draw hover layers + row contents on top of the shared sliding pill
+                let mut pick_mid: Option<Option<i64>> = None;
+                for idx in 0..total_rows {
+                    let r = rects[idx];
+                    let resp = &resps[idx];
+                    let is_sel = idx == selected_idx;
+                    let hov = spring(
+                        ui.ctx(),
+                        Id::new(("dyn-up-hov", idx)),
+                        if resp.hovered() && !is_sel { STATE_HOVER } else { 0.0 },
+                        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                    );
+                    if hov > 0.002 {
+                        ui.painter().rect_filled(
+                            r,
+                            CornerRadius::same(12),
+                            egui::Color32::from_rgba_unmultiplied(
+                                tokens.on_surface.r(),
+                                tokens.on_surface.g(),
+                                tokens.on_surface.b(),
+                                (hov * 255.0).round() as u8,
+                            ),
+                        );
+                    }
+                    let sel_fx = spring(
+                        ui.ctx(),
+                        Id::new(("dyn-up-fx", idx)),
+                        if is_sel { 1.0 } else { 0.0 },
+                        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                    );
+                    let fg = lerp_color(tokens.on_surface, tokens.primary, sel_fx);
+
+                    if idx == 0 {
+                        draw_m3_icon(
+                            ui.painter(),
+                            egui::pos2(r.left() + 20.0, r.center().y),
+                            M3Icon::Home,
+                            fg,
+                            15.0,
+                        );
+                        ui.painter().text(
+                            egui::pos2(r.left() + 38.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "全部动态",
+                            egui::FontId::new(13.5, crate::theme::font_medium()),
+                            fg,
+                        );
+                        if resp.clicked() && !is_sel {
+                            pick_mid = Some(None);
+                        }
+                    } else {
+                        let up = &filtered[idx - 1];
+                        let av_rect = egui::Rect::from_center_size(
+                            egui::pos2(r.left() + 20.0, r.center().y),
+                            vec2(26.0, 26.0),
+                        );
+                        if let Some(tid) = state.request_image(&up.face, ui.ctx()) {
+                            ui.painter().add(egui::Shape::Rect(
+                                egui::epaint::RectShape::filled(
+                                    av_rect,
+                                    CornerRadius::same(13),
+                                    egui::Color32::WHITE,
+                                )
+                                .with_texture(
+                                    tid,
+                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                ),
+                            ));
+                        } else {
+                            ui.painter().circle_filled(av_rect.center(), 13.0, tokens.surface_container_high);
+                        }
+                        let short_name: String = up.uname.chars().take(12).collect();
+                        ui.painter().text(
+                            egui::pos2(r.left() + 40.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            short_name,
+                            egui::FontId::proportional(13.0),
+                            fg,
+                        );
+                        if up.has_update {
+                            ui.painter().circle_filled(
+                                egui::pos2(r.right() - 12.0, r.center().y),
+                                3.5,
+                                tokens.primary,
                             );
-                        });
-                    let resp = ui.interact(row.response.rect, Id::new(("dyn_up_row", up.mid)), Sense::click());
-                    if resp.clicked() && !selected {
-                        state.dynamic_selected_mid = Some(up.mid);
-                        state.dynamic_items.clear();
-                        state.dynamic_loading = true;
-                        state.dynamic_slide_dir = 1.0;
-                        spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
-                        state.send(AppCmd::LoadDynamic {
-                            host_mid: Some(up.mid),
-                            reset: true,
+                        }
+                        if resp.clicked() && !is_sel {
+                            pick_mid = Some(Some(up.mid));
+                        }
+                        let up_mid = up.mid;
+                        resp.context_menu(|ui| {
+                            if ui.button("打开 UP 主主页").clicked() {
+                                state.open_user_space(up_mid);
+                                ui.close_menu();
+                            }
                         });
                     }
-                    resp.context_menu(|ui| {
-                        if ui.button("打开 UP 主主页").clicked() {
-                            state.open_user_space(up.mid);
-                            ui.close_menu();
-                        }
+                }
+
+                if let Some(next_mid) = pick_mid {
+                    state.dynamic_slide_dir = if next_mid.is_none() { -1.0 } else { 1.0 };
+                    state.dynamic_selected_mid = next_mid;
+                    state.dynamic_items.clear();
+                    state.dynamic_loading = true;
+                    spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
+                    state.send(AppCmd::LoadDynamic {
+                        host_mid: next_mid,
+                        reset: true,
                     });
-                    ui.add_space(3.0);
                 }
             });
     });

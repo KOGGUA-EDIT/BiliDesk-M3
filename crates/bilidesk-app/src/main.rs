@@ -60,6 +60,8 @@ impl BiliDeskApp {
         let system_dark = cc.egui_ctx.style().visuals.dark_mode;
         let tokens = Md3Tokens::from_settings(&state.settings, system_dark);
         tokens.apply(&cc.egui_ctx);
+        // Immediately enforce pure WS_POPUP before frame 1 so Windows NEVER shows a rectangular border shadow on launch!
+        platform::sync_windows_dwm_chrome(tokens.is_dark);
         state.monet_logo_tex = build_monet_logo_texture(&cc.egui_ctx, tokens.primary);
         state.monet_logo_color = tokens.primary;
 

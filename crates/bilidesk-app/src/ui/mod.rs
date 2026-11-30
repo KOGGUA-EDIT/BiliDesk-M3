@@ -815,30 +815,35 @@ fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens,
     }
 }
 
-/// Soft multi-band top-edge gradient feather (frosted opacity fade) over scrolling content bounds.
+/// True GPU-interpolated smooth top-edge gradient feather (zero horizontal banding!).
 pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
-    let fade_h = 22.0_f32.min(rect.height() * 0.2);
+    let fade_h = 20.0_f32.min(rect.height() * 0.18);
     if fade_h <= 2.0 {
         return;
     }
-    let steps = 14usize;
-    let band_h = fade_h / steps as f32;
-    for i in 0..steps {
-        let t = 1.0 - (i as f32 / steps as f32);
-        let alpha = (t * t * 238.0).round().clamp(0.0, 255.0) as u8;
-        if alpha > 0 {
-            let y0 = rect.top() + i as f32 * band_h;
-            let band = Rect::from_min_max(
-                pos2(rect.left(), y0),
-                pos2(rect.right(), y0 + band_h + 0.5),
-            );
-            painter.rect_filled(
-                band,
-                0.0,
-                Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha),
-            );
-        }
-    }
+    let x0 = rect.left();
+    let x1 = rect.right();
+    let y0 = rect.top();
+    let ym = y0 + fade_h * 0.45;
+    let y1 = y0 + fade_h;
+
+    let c_top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 245);
+    let c_mid = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 88);
+    let c_bot = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(x0, y0), c_top); // 0
+    mesh.colored_vertex(pos2(x1, y0), c_top); // 1
+    mesh.colored_vertex(pos2(x0, ym), c_mid); // 2
+    mesh.colored_vertex(pos2(x1, ym), c_mid); // 3
+    mesh.colored_vertex(pos2(x0, y1), c_bot); // 4
+    mesh.colored_vertex(pos2(x1, y1), c_bot); // 5
+
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    mesh.add_triangle(2, 3, 4);
+    mesh.add_triangle(3, 5, 4);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {

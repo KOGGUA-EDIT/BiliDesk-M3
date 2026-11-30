@@ -83,8 +83,9 @@ impl VideoTextureRenderer {
         target_h: usize,
         is_fullscreen: bool,
     ) -> Option<egui::TextureId> {
-        let max_w = if is_fullscreen { 1920 } else { 1280 };
-        let max_h = if is_fullscreen { 1080 } else { 720 };
+        // Keep SW texture upload lean so UI animations/interactions stay silky-smooth during playback
+        let max_w = if is_fullscreen { 1600 } else { 960 };
+        let max_h = if is_fullscreen { 900 } else { 540 };
         let w = (target_w.clamp(64, max_w) / 2) * 2;
         let h = (target_h.clamp(64, max_h) / 2) * 2;
 
@@ -108,6 +109,7 @@ impl VideoTextureRenderer {
                 .name("bilidesk-mpv-sw-render".into())
                 .spawn(move || {
                     let mut rgba_buf = Vec::new();
+                    let mut last_render = std::time::Instant::now() - std::time::Duration::from_millis(32);
                     let (lock, cv) = &*bridge_w;
                     loop {
                         let (rw, rh, gen_id) = {
@@ -127,6 +129,14 @@ impl VideoTextureRenderer {
                             st.dirty = false;
                             (st.target_w, st.target_h, st.generation)
                         };
+
+                        // Pace software frame uploads to <=60fps so GPU staging never starves UI interaction
+                        let min_gap = std::time::Duration::from_millis(16);
+                        let elapsed = last_render.elapsed();
+                        if elapsed < min_gap {
+                            thread::sleep(min_gap - elapsed);
+                        }
+                        last_render = std::time::Instant::now();
 
                         if let Ok(updated) = mpv_w.render_to_rgba(rw, rh, &mut rgba_buf) {
                             if updated && rgba_buf.len() == rw * rh * 4 {

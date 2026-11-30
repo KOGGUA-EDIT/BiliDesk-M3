@@ -392,9 +392,14 @@ pub fn render_player_viewport(
             render_player_modals(state, vp_ctx, tokens);
         }
 
-        // Drive danmaku at native VSync refresh rate while playing (background thread renders video!)
+        // Drive high-rate repaint ONLY when danmaku is actively scrolling; otherwise let
+        // background mpv frame arrivals & user interaction drive repaints (prevents UI frame drops!)
         if let Some(mpv) = &state.mpv {
-            if !mpv.state().paused && !state.player.closing {
+            if !mpv.state().paused
+                && !state.player.closing
+                && state.settings.danmaku_enabled
+                && !state.player.listen_mode
+            {
                 vp_ctx.request_repaint();
             }
         }
@@ -518,9 +523,8 @@ fn render_video_stage(
         );
         ui.ctx().request_repaint();
     } else if let Some(mpv) = state.mpv.clone() {
-        let ppp = ui.ctx().pixels_per_point();
-        let target_w = (video_rect.width() * ppp).round().max(64.0) as usize;
-        let target_h = (video_rect.height() * ppp).round().max(64.0) as usize;
+        let target_w = video_rect.width().round().max(64.0) as usize;
+        let target_h = video_rect.height().round().max(64.0) as usize;
         let tex_id = video_renderer.lock().update_and_get(
             ui.ctx(),
             &mpv,
@@ -697,6 +701,8 @@ fn render_video_stage(
                                 }
                                 if ui.small_button("取消").clicked() {
                                     state.player.autoplay_countdown = None;
+                                    state.player.autoplay_cancelled_for_cid =
+                                        Some(state.player.current_cid);
                                 }
                             });
                         });
@@ -2392,12 +2398,14 @@ fn render_vod_info_tab_body(
                 let avatar_tex = state.request_image(&c.avatar, ui.ctx());
                 let is_expanded = state.player.expanded_replies.contains_key(&c.rpid);
                 let is_loading_rep = state.player.loading_replies.contains(&c.rpid);
+                // Collapsed by default: only render threaded sub-replies AFTER user clicks "展开回复"!
                 let sub_list: Vec<bili_api::CommentItem> = if let Some(exp) = state.player.expanded_replies.get(&c.rpid) {
                     exp.clone()
                 } else {
-                    c.sub_replies.clone()
+                    Vec::new()
                 };
-                let has_thread = !sub_list.is_empty() || c.rcount > 0 || is_loading_rep;
+                let reply_count = c.rcount.max(c.sub_replies.len() as i64);
+                let has_thread = is_expanded || reply_count > 0 || is_loading_rep;
 
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
@@ -2633,11 +2641,11 @@ fn render_vod_info_tab_body(
                                     );
                                     ui.label(RichText::new("正在加载回复...").size(12.0).color(tokens.on_surface_variant));
                                     ui.ctx().request_repaint();
-                                } else if !is_expanded && c.rcount > sub_list.len() as i64 {
+                                } else if !is_expanded && reply_count > 0 {
                                     if m3_button(
                                         ui,
                                         tokens,
-                                        &format!("展开全部 {} 条回复", c.rcount),
+                                        &format!("展开 {} 条回复", reply_count),
                                         M3BtnVariant::Text,
                                     )
                                     .clicked()
@@ -3244,11 +3252,19 @@ fn tick_player_policies(state: &mut AppState, _ctx: &egui::Context) {
             }
         }
 
-        // Auto-play next on EOF
+        // Auto-play next strictly at true video end (never mid-video via 95% ratio, and respect user Cancel!)
+        let settled = state.player.loading_bvid.is_none()
+            && state.player.video_loaded_at.elapsed() >= Duration::from_secs(3);
+        let not_cancelled =
+            state.player.autoplay_cancelled_for_cid != Some(state.player.current_cid);
+        let at_true_end = st.duration > 10.0
+            && st.position > 3.0
+            && (st.eof_reached || (st.duration - st.position) <= 1.2);
         if state.settings.auto_play_next
+            && settled
+            && not_cancelled
             && state.player.autoplay_countdown.is_none()
-            && (st.eof_reached || is_near_end(st.position, st.duration))
-            && st.duration > 10.0
+            && at_true_end
         {
             if let Some(next) = pick_next_autoplay_video(state) {
                 state.player.autoplay_countdown = Some((next, Instant::now() + Duration::from_secs(5)));

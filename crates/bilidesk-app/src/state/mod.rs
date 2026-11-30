@@ -226,6 +226,16 @@ pub enum AppEvt {
         videoshot: Option<VideoshotData>,
         sponsors: Vec<SponsorSegment>,
     },
+    VideoExtrasLoaded {
+        bvid: String,
+        cid: i64,
+        related: Vec<VideoItem>,
+        subtitles: Vec<SubtitleTrack>,
+        chapters: Vec<ChapterPoint>,
+        danmaku: Vec<DanmakuItem>,
+        videoshot: Option<VideoshotData>,
+        sponsors: Vec<SponsorSegment>,
+    },
     VideoQualitySwitched(PlayUrlResult),
     LivePrepared {
         room: LiveRoomItem,
@@ -309,6 +319,8 @@ pub struct PlayerViewState {
 
     // Auto-play countdown
     pub autoplay_countdown: Option<(VideoItem, Instant)>,
+    pub autoplay_cancelled_for_cid: Option<i64>,
+    pub video_loaded_at: Instant,
 
     // History stack (Alt+Left / Alt+Right)
     pub history_stack: PlayerHistoryStack,
@@ -421,6 +433,8 @@ impl Default for PlayerViewState {
             rate_before_ff: 1.0,
             osd_notice: None,
             autoplay_countdown: None,
+            autoplay_cancelled_for_cid: None,
+            video_loaded_at: Instant::now(),
             history_stack: PlayerHistoryStack::default(),
             loading_bvid: None,
             loading_title: String::new(),
@@ -1144,6 +1158,9 @@ impl AppState {
 
                     self.start_mpv_from_playurl(&detail.bvid, &playurl, start_sec);
                     self.player.playurl = Some(playurl);
+                    self.player.autoplay_countdown = None;
+                    self.player.autoplay_cancelled_for_cid = None;
+                    self.player.video_loaded_at = Instant::now();
 
                     // Auto-load preferred subtitle if enabled
                     if self.settings.subtitle_enabled {
@@ -1165,6 +1182,40 @@ impl AppState {
                         mode: self.player.comment_mode,
                         reset: true,
                     });
+                }
+                AppEvt::VideoExtrasLoaded {
+                    bvid,
+                    cid,
+                    related,
+                    subtitles,
+                    chapters,
+                    danmaku,
+                    videoshot,
+                    sponsors,
+                } => {
+                    let matches_cur = self
+                        .player
+                        .detail
+                        .as_ref()
+                        .is_some_and(|d| d.bvid == bvid && self.player.current_cid == cid);
+                    if matches_cur {
+                        self.player.related = related;
+                        self.player.chapters = chapters;
+                        self.player.videoshot = videoshot;
+                        self.player.sponsors = sponsors;
+                        self.player.danmaku_engine.load_vod(danmaku);
+                        if self.settings.subtitle_enabled && self.player.active_subtitle.is_none() {
+                            if let Some(tr) = subtitles
+                                .iter()
+                                .find(|t| t.lan == self.settings.subtitle_lan)
+                                .or_else(|| subtitles.first())
+                                .cloned()
+                            {
+                                self.send(AppCmd::LoadSubtitleTrack(tr));
+                            }
+                        }
+                        self.player.subtitles = subtitles;
+                    }
                 }
                 AppEvt::VideoQualitySwitched(playurl) => {
                     let cur_pos = self.mpv.as_ref().map(|m| m.state().position);
@@ -1871,25 +1922,47 @@ async fn handle_cmd(
                 Vec::new()
             };
 
-            let (related, v2_meta, danmaku, videoshot, sponsors) = tokio::join!(
-                client.get_related_videos(&detail.bvid),
-                client.get_player_v2_meta(&detail.bvid, real_cid),
-                client.get_video_danmaku(real_cid, detail.duration_sec),
-                client.get_videoshot(detail.aid, real_cid),
-                client.get_sponsor_segments(&detail.bvid, real_cid, &sponsor_cats),
-            );
+            let bvid_bg = detail.bvid.clone();
+            let aid_bg = detail.aid;
+            let dur_bg = detail.duration_sec;
 
-            let (subtitles, chapters, _) = v2_meta.unwrap_or_default();
+            // Start playback IMMEDIATELY with detail + playurl (zero blocking on SponsorBlock/danmaku!)
             send(AppEvt::VideoPrepared {
                 detail,
                 cid: real_cid,
                 playurl,
-                related: related.unwrap_or_default(),
-                subtitles,
-                chapters,
-                danmaku: danmaku.unwrap_or_default(),
-                videoshot: videoshot.ok(),
-                sponsors: sponsors.unwrap_or_default(),
+                related: Vec::new(),
+                subtitles: Vec::new(),
+                chapters: Vec::new(),
+                danmaku: Vec::new(),
+                videoshot: None,
+                sponsors: Vec::new(),
+            });
+
+            // Fetch non-blocking extras (related, danmaku, subtitles, chapters, videoshot, sponsorblock) concurrently in background
+            let c_bg = client.clone();
+            let tx_bg = tx.clone();
+            let ctx_bg = ctx.clone();
+            tokio::spawn(async move {
+                let (related, v2_meta, danmaku, videoshot, sponsors) = tokio::join!(
+                    c_bg.get_related_videos(&bvid_bg),
+                    c_bg.get_player_v2_meta(&bvid_bg, real_cid),
+                    c_bg.get_video_danmaku(real_cid, dur_bg),
+                    c_bg.get_videoshot(aid_bg, real_cid),
+                    c_bg.get_sponsor_segments(&bvid_bg, real_cid, &sponsor_cats),
+                );
+                let (subtitles, chapters, _) = v2_meta.unwrap_or_default();
+                let _ = tx_bg.send(AppEvt::VideoExtrasLoaded {
+                    bvid: bvid_bg,
+                    cid: real_cid,
+                    related: related.unwrap_or_default(),
+                    subtitles,
+                    chapters,
+                    danmaku: danmaku.unwrap_or_default(),
+                    videoshot: videoshot.ok(),
+                    sponsors: sponsors.unwrap_or_default(),
+                });
+                ctx_bg.request_repaint();
             });
         }
         AppCmd::SwitchVideoQuality(qn) => {

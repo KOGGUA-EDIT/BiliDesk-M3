@@ -7,32 +7,40 @@ mod imp {
     use std::ffi::c_void;
     use std::sync::{Mutex, OnceLock};
 
-    const DWMWA_NCRENDERING_POLICY: u32 = 2;
-    const DWMNCRP_DISABLED: u32 = 1;
     const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const GCLP_HBRBACKGROUND: i32 = -10;
     const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
 
     const DWMWCP_DONOTROUND: u32 = 1;
-    const DWMWCP_ROUND: u32 = 2;
     const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
     const WS_CAPTION: isize = 0x00C0_0000;
     const WS_THICKFRAME: isize = 0x0004_0000;
+    const WS_BORDER: isize = 0x0080_0000;
+    const WS_DLGFRAME: isize = 0x0040_0000;
+    const WS_SYSMENU: isize = 0x0008_0000;
     const WS_MAXIMIZE: isize = 0x0100_0000;
     const WS_POPUP: isize = 0x8000_0000u32 as isize;
     const WS_VISIBLE: isize = 0x1000_0000;
+
+    const WS_EX_DLGMODALFRAME: isize = 0x0000_0001;
+    const WS_EX_WINDOWEDGE: isize = 0x0000_0100;
+    const WS_EX_CLIENTEDGE: isize = 0x0000_0200;
 
     const HWND_TOP: *mut c_void = 0 as *mut c_void;
     const HWND_TOPMOST: *mut c_void = (-1isize) as *mut c_void;
     const HWND_NOTOPMOST: *mut c_void = (-2isize) as *mut c_void;
 
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_FRAMECHANGED: u32 = 0x0020;
     const SWP_SHOWWINDOW: u32 = 0x0040;
-    const SWP_NOACTIVATE: u32 = 0x0010;
     const SW_RESTORE: i32 = 9;
 
     type Hwnd = *mut c_void;
@@ -231,8 +239,36 @@ mod imp {
         }
     }
 
-    unsafe fn apply_dwm_borderless(api: &WinApi, hwnd: Hwnd, round: bool, dark_mode: bool, disable_transitions: bool) {
-        let corner_pref: u32 = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    /// Enforce pure frameless `WS_POPUP` (matching vismos) so Windows NEVER adds a rectangular
+    /// system drop shadow during launch/open/close and NEVER falls back to Win7 Classic borders!
+    unsafe fn apply_dwm_borderless(api: &WinApi, hwnd: Hwnd, _round: bool, dark_mode: bool, disable_transitions: bool) {
+        if let (Some(get_style), Some(set_style)) = (api.get_window_long_ptr, api.set_window_long_ptr) {
+            let style = unsafe { get_style(hwnd, GWL_STYLE) };
+            let ex_style = unsafe { get_style(hwnd, GWL_EXSTYLE) };
+            let bad_style = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU;
+            let bad_ex = WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME;
+            if (style & bad_style) != 0 || (ex_style & bad_ex) != 0 || (style & WS_POPUP) == 0 {
+                let new_style = (style & !bad_style) | WS_POPUP;
+                let new_ex = ex_style & !bad_ex;
+                let _ = unsafe { set_style(hwnd, GWL_STYLE, new_style) };
+                let _ = unsafe { set_style(hwnd, GWL_EXSTYLE, new_ex) };
+                let _ = unsafe {
+                    (api.set_window_pos)(
+                        hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                };
+            }
+        }
+
+        // Keep DWM rendering ENABLED (never DWMNCRP_DISABLED which shows Win7 Classic borders!),
+        // and explicitly suppress Win11's 1px DWM border & system corner shadow frame.
+        let corner_pref: u32 = DWMWCP_DONOTROUND;
         let _ = unsafe {
             (api.dwm_set_attr)(
                 hwnd,
@@ -267,17 +303,6 @@ mod imp {
                     DWMWA_TRANSITIONS_FORCEDISABLED,
                     &disable as *const i32 as *const c_void,
                     std::mem::size_of::<i32>() as u32,
-                )
-            };
-            // Disable Windows' delayed DWM non-client drop shadow on transparent player window
-            // so our own Vulkan shadow fades 100% in lockstep with window content on open & close!
-            let ncrp: u32 = DWMNCRP_DISABLED;
-            let _ = unsafe {
-                (api.dwm_set_attr)(
-                    hwnd,
-                    DWMWA_NCRENDERING_POLICY,
-                    &ncrp as *const u32 as *const c_void,
-                    std::mem::size_of::<u32>() as u32,
                 )
             };
         }
