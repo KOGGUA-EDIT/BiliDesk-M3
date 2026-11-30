@@ -36,6 +36,19 @@ impl BiliDeskApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut state = AppState::new(cc.egui_ctx.clone());
 
+        // Bind built-in fallback font to `font_medium()` in <0.1ms so frame 1 NEVER panics
+        // while 30MB Windows CJK fonts load on a background thread!
+        {
+            let mut fast_fonts = egui::FontDefinitions::default();
+            let fallback = fast_fonts
+                .families
+                .get(&egui::FontFamily::Proportional)
+                .cloned()
+                .unwrap_or_default();
+            fast_fonts.families.insert(crate::theme::font_medium(), fallback);
+            cc.egui_ctx.set_fonts(fast_fonts);
+        }
+
         // Load 30MB Windows CJK fonts on a background thread so frame 1 of splash appears in <10ms!
         let async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>> = Arc::new(Mutex::new(None));
         let fonts_slot = async_fonts.clone();
