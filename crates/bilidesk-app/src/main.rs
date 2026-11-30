@@ -1,14 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod platform;
 mod state;
 mod theme;
 mod ui;
 mod video;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use egui::{Color32, Id, LayerId, Order, Rect, pos2, vec2};
+use egui::{Color32, CornerRadius, Id, LayerId, Order, Rect, pos2, vec2};
 use parking_lot::Mutex;
 
 use crate::state::AppState;
@@ -22,6 +23,7 @@ struct BiliDeskApp {
     state: AppState,
     gl_renderer: Arc<Mutex<GlVideoRenderer>>,
     start_instant: Instant,
+    last_dwm_sync: Instant,
     splash_frames: u32,
     splash_elapsed: f32,
     splash_done: bool,
@@ -35,6 +37,7 @@ impl BiliDeskApp {
             state,
             gl_renderer: Arc::new(Mutex::new(GlVideoRenderer::default())),
             start_instant: Instant::now(),
+            last_dwm_sync: Instant::now() - Duration::from_secs(10),
             splash_frames: 0,
             splash_elapsed: 0.0,
             splash_done: false,
@@ -50,6 +53,12 @@ impl eframe::App for BiliDeskApp {
         let tokens = Md3Tokens::from_settings(&self.state.settings, system_dark);
         tokens.apply(ctx);
 
+        // Keep Windows 11 DWM rounded corners & borderless fullscreen chrome in sync
+        if self.last_dwm_sync.elapsed() >= Duration::from_millis(180) {
+            self.last_dwm_sync = Instant::now();
+            platform::sync_windows_dwm_chrome(tokens.is_dark);
+        }
+
         // Rebuild Monet-recolored top-left original logo whenever primary color changes
         if self.state.monet_logo_tex.is_none() || self.state.monet_logo_color != tokens.primary {
             self.state.monet_logo_tex = build_monet_logo_texture(ctx, tokens.primary);
@@ -60,36 +69,46 @@ impl eframe::App for BiliDeskApp {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
 
-        // --- Seamless Hero-Logo Launch Animation (ZERO black background!) ---
-        // Phase 1 (0.00s -> 0.34s): Monet cat logo + 7-shape polygon loader centered on clean M3 surface.
-        // Phase 2 (0.34s -> ~0.78s): The EXACT same logo flies & shrinks continuously into the top-left
-        //                            rail slot while the veil smoothly fades out to reveal the live UI!
+        // --- Seamless Scale-Expand + Hero-Logo Launch Animation (ZERO black background!) ---
+        // Phase 1 (0.00s -> 0.30s): Tonal launch card pops in (scale 0.78 -> 1.0) on clean M3 surface,
+        //                           with Monet cat logo + 7-shape polygon loader.
+        // Phase 2 (0.30s -> ~0.80s): Launch card expands elastically to full viewport & fades out,
+        //                            while the EXACT same logo flies continuously to the top-left rail slot!
+        let mut pop_t = 1.0_f32;
         let mut fly_t = 1.0_f32;
         let mut veil_alpha = 0.0_f32;
         if !self.splash_done {
             self.splash_frames = self.splash_frames.saturating_add(1);
             if self.splash_frames <= 1 {
+                spring_reset(ctx, Id::new("m3-splash-pop"), 0.76, 0.0);
                 spring_reset(ctx, Id::new("m3-splash-fly"), 0.0, 0.0);
                 spring_reset(ctx, Id::new("m3-splash-veil"), 1.0, 0.0);
+                pop_t = 0.76;
                 fly_t = 0.0;
                 veil_alpha = 1.0;
             } else {
                 self.splash_elapsed += dt.min(0.033);
-                let start_fly = self.splash_elapsed >= 0.32;
+                pop_t = spring(
+                    ctx,
+                    Id::new("m3-splash-pop"),
+                    1.0,
+                    SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+                );
+                let start_fly = self.splash_elapsed >= 0.30;
                 fly_t = spring(
                     ctx,
                     Id::new("m3-splash-fly"),
                     if start_fly { 1.0 } else { 0.0 },
                     SpringSpec::SPLASH_EXPAND,
                 );
-                let start_fade = start_fly && fly_t >= 0.35;
+                let start_fade = start_fly && fly_t >= 0.32;
                 veil_alpha = spring(
                     ctx,
                     Id::new("m3-splash-veil"),
                     if start_fade { 0.0 } else { 1.0 },
                     SpringSpec {
                         damping: 1.0,
-                        stiffness: 320.0,
+                        stiffness: 300.0,
                     },
                 );
                 if start_fade && fly_t >= 0.992 && veil_alpha <= 0.01 {
@@ -108,30 +127,48 @@ impl eframe::App for BiliDeskApp {
         let hide_rail_logo = !self.splash_done;
         ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
 
-        // Seamless Hero Logo + Surface Veil overlay during launch
+        // Seamless Scale-Expand Card + Hero Logo overlay during launch
         if !self.splash_done {
             let layer = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("m3-splash-veil")));
+            let t = fly_t.clamp(0.0, 1.0);
+            let va = veil_alpha.clamp(0.0, 1.0);
 
-            if veil_alpha > 0.005 {
+            if va > 0.005 {
+                // Clean surface backdrop (never black!)
                 let bg = Color32::from_rgba_unmultiplied(
                     tokens.surface.r(),
                     tokens.surface.g(),
                     tokens.surface.b(),
-                    (veil_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (va * 255.0).round() as u8,
                 );
                 layer.rect_filled(screen_rect, 0.0, bg);
+
+                // Expanding tonal card (scales from 0.56 * pop_t -> 1.0 full viewport)
+                let scale_w = (0.56 * pop_t + (1.0 - 0.56 * pop_t) * t).clamp(0.35, 1.02);
+                let scale_h = (0.58 * pop_t + (1.0 - 0.58 * pop_t) * t).clamp(0.35, 1.02);
+                let card_rect = Rect::from_center_size(
+                    screen_rect.center(),
+                    vec2(screen_rect.width() * scale_w, screen_rect.height() * scale_h),
+                );
+                let card_r = ((1.0 - t) * 28.0).clamp(0.0, 28.0).round() as u8;
+                let card_col = Color32::from_rgba_unmultiplied(
+                    tokens.surface_container_low.r(),
+                    tokens.surface_container_low.g(),
+                    tokens.surface_container_low.b(),
+                    (va * 245.0).round() as u8,
+                );
+                layer.rect_filled(card_rect, CornerRadius::same(card_r), card_col);
             }
 
-            // Continuous hero-element interpolation: center (84x84) -> top-left rail slot (44x44)
-            let t = fly_t.clamp(0.0, 1.0);
+            // Continuous hero-element interpolation: center (84x84 * pop_t) -> top-left rail slot (44x44)
             let start_center = pos2(screen_rect.center().x, screen_rect.center().y - 18.0);
-            // Exact top-left logo center inside the 76px rail (margin x=10, y=14, centered in 56px -> x=38, y=36)
             let end_center = pos2(screen_rect.left() + 38.0, screen_rect.top() + 36.0);
             let cur_center = pos2(
                 start_center.x + (end_center.x - start_center.x) * t,
                 start_center.y + (end_center.y - start_center.y) * t,
             );
-            let cur_size = 84.0 + (44.0 - 84.0) * t;
+            let start_sz = 84.0 * pop_t.clamp(0.7, 1.08);
+            let cur_size = start_sz + (44.0 - start_sz) * t;
 
             if let Some(ref tex) = self.state.monet_logo_tex {
                 let logo_r = Rect::from_center_size(cur_center, vec2(cur_size, cur_size));
@@ -144,7 +181,7 @@ impl eframe::App for BiliDeskApp {
             }
 
             // Polygon loader fades out cleanly as the logo flies away
-            let loader_alpha = (1.0 - t * 2.2).clamp(0.0, 1.0);
+            let loader_alpha = (1.0 - t * 2.2).clamp(0.0, 1.0) * ((pop_t - 0.72) / 0.28).clamp(0.0, 1.0);
             if loader_alpha > 0.02 {
                 let poly_col = Color32::from_rgba_unmultiplied(
                     tokens.primary.r(),

@@ -307,6 +307,21 @@ pub struct PlayerViewState {
     // History stack (Alt+Left / Alt+Right)
     pub history_stack: PlayerHistoryStack,
 
+    // Immediate loading feedback when switching video / clicking related video
+    pub loading_bvid: Option<String>,
+    pub loading_title: String,
+
+    // Fullscreen auto-hide bottom bar tracking
+    pub last_pointer_move: Instant,
+    pub last_pointer_pos: Option<egui::Pos2>,
+
+    // Anchor rects for bottom control bar popups (vismos-style container morph)
+    pub anchor_danmaku: Option<egui::Rect>,
+    pub anchor_quality: Option<egui::Rect>,
+    pub anchor_speed: Option<egui::Rect>,
+    pub anchor_subtitle: Option<egui::Rect>,
+    pub anchor_chapter: Option<egui::Rect>,
+
     // Last report timestamp
     pub last_progress_report: Instant,
 }
@@ -370,6 +385,15 @@ impl Default for PlayerViewState {
             osd_notice: None,
             autoplay_countdown: None,
             history_stack: PlayerHistoryStack::default(),
+            loading_bvid: None,
+            loading_title: String::new(),
+            last_pointer_move: Instant::now(),
+            last_pointer_pos: None,
+            anchor_danmaku: None,
+            anchor_quality: None,
+            anchor_speed: None,
+            anchor_subtitle: None,
+            anchor_chapter: None,
             last_progress_report: Instant::now(),
         }
     }
@@ -525,8 +549,11 @@ pub struct AppState {
     pub monet_logo_color: egui::Color32,
     pub prev_page: Option<PageKey>,
     pub page_trans_dir: f32,
+    pub prev_home_tab: Option<HomeTab>,
+    pub home_tab_trans_dir: f32,
     pub prev_settings_tab: Option<usize>,
     pub settings_trans_dir: f32,
+    pub qr_loaded_gen: u64,
 }
 
 impl AppState {
@@ -701,8 +728,11 @@ impl AppState {
             monet_logo_color: egui::Color32::TRANSPARENT,
             prev_page: None,
             page_trans_dir: 1.0,
+            prev_home_tab: None,
+            home_tab_trans_dir: 1.0,
             prev_settings_tab: None,
             settings_trans_dir: 1.0,
+            qr_loaded_gen: 0,
         };
 
         app.send(AppCmd::InitSession);
@@ -768,6 +798,13 @@ impl AppState {
                 }
                 AppEvt::QrGenerated(sess) => {
                     self.qr_session = Some(sess);
+                    self.qr_loaded_gen = self.qr_loaded_gen.wrapping_add(1);
+                    crate::theme::spring_reset(
+                        ctx,
+                        egui::Id::new(("m3-qr-scale", self.qr_loaded_gen)),
+                        0.62,
+                        0.0,
+                    );
                     self.qr_status_text = "请使用哔哩哔哩 App 扫码登录".into();
                 }
                 AppEvt::QrStatus(st) => match st {
@@ -987,6 +1024,8 @@ impl AppState {
                         let _ = cancel.send(());
                     }
                     self.player.window_open = true;
+                    self.player.loading_bvid = None;
+                    self.player.loading_title.clear();
                     self.player.kind = PlayerKind::Video;
                     self.player.current_cid = cid;
                     self.player.current_qn = playurl.quality;
@@ -1204,6 +1243,7 @@ impl AppState {
         if bvid.is_empty() {
             return;
         }
+        self.player.loading_bvid = Some(bvid.clone());
         self.player.history_stack.push(PlayerTarget::Video {
             bvid: bvid.clone(),
             cid,

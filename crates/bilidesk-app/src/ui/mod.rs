@@ -15,10 +15,10 @@ use egui::{
 
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
-    M3BtnVariant, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction, draw_window_controls,
-    font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail, spring, spring_reset,
-    STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM,
-    TYPE_LABEL_SMALL,
+    M3BtnVariant, M3Icon, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction, draw_m3_icon,
+    draw_window_controls, font_medium, m3_button, m3_expandable_search_bar, m3_nav_rail,
+    paint_m3_ripple, spring, spring_reset, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM,
+    TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,8 +237,8 @@ pub fn render_main_window(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Custom frameless window buttons (Minimize / Maximize / Close)
-                    match draw_window_controls(ui, tokens, is_maximized) {
+                    // Custom frameless window buttons (strictly Minimize / Maximize / Close left-to-right, isolated id_salt="main")
+                    match draw_window_controls(ui, tokens, is_maximized, "main") {
                         WindowChromeAction::Minimize => {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
@@ -253,7 +253,7 @@ pub fn render_main_window(
 
                     ui.add_space(10.0);
 
-                    // Account / Login pill
+                    // Account / Login pill (vertically aligned with 38px bar centerline)
                     if state.nav_user.is_login {
                         let lbl = format!("{} · Lv.{}", state.nav_user.uname, state.nav_user.level);
                         if m3_button(ui, tokens, &lbl, M3BtnVariant::Tonal).clicked() {
@@ -262,6 +262,7 @@ pub fn render_main_window(
                         }
                     } else if m3_button(ui, tokens, "扫码登录", M3BtnVariant::Filled).clicked() {
                         state.show_login_modal = true;
+                        state.qr_session = None;
                         state.send(AppCmd::StartQrLogin);
                     }
 
@@ -541,7 +542,7 @@ pub fn render_main_window(
             });
     }
 
-    // QR Login Modal
+    // QR Login Modal (with spring scale pop-in animation when QR code loads!)
     if state.show_login_modal {
         egui::Window::new("哔哩哔哩扫码登录")
             .collapsible(false)
@@ -549,16 +550,36 @@ pub fn render_main_window(
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
+                    let box_sz = 204.0_f32;
                     if let Some(ref qr) = state.qr_session {
-                        draw_qrcode(ui, &qr.url, 200.0);
+                        let scale = spring(
+                            ctx,
+                            Id::new(("m3-qr-scale", state.qr_loaded_gen)),
+                            1.0,
+                            SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+                        )
+                        .clamp(0.55, 1.06);
+                        let alpha = ((scale - 0.62) / 0.32).clamp(0.0, 1.0);
+                        draw_qrcode_animated(ui, &qr.url, box_sz, scale, alpha);
                     } else {
-                        ui.spinner();
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(box_sz), Sense::hover());
+                        ui.painter().rect_filled(r, CornerRadius::same(14), tokens.surface_container);
+                        crate::theme::draw_m3_polygon_loader(
+                            ctx,
+                            ui.painter(),
+                            Id::new("qr-loading-poly"),
+                            r.center(),
+                            18.0,
+                            ctx.input(|i| i.time as f32),
+                            tokens.primary,
+                        );
                     }
                     ui.add_space(8.0);
                     ui.label(&state.qr_status_text);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if m3_button(ui, tokens, "刷新二维码", M3BtnVariant::Tonal).clicked() {
+                            state.qr_session = None;
                             state.send(AppCmd::StartQrLogin);
                         }
                         if m3_button(ui, tokens, "取消", M3BtnVariant::Text).clicked() {
@@ -621,15 +642,22 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                 ui.spacing_mut().item_spacing.y = 8.0;
 
                 if state.player.kind != crate::state::PlayerKind::None {
-                    if floating_tool_btn(ui, tokens, "播", "回到播放器", Some(tokens.primary_container), 0) {
+                    if floating_tool_btn(
+                        ui,
+                        tokens,
+                        M3Icon::Play,
+                        "回到播放器",
+                        Some(tokens.primary_container),
+                        0,
+                    ) {
                         state.player.window_open = true;
                     }
                 }
-                if floating_tool_btn(ui, tokens, "刷", "刷新当前页面 (F5)", None, 0) {
+                if floating_tool_btn(ui, tokens, M3Icon::Refresh, "刷新当前页面 (F5)", None, 0) {
                     refresh_current_page(state);
                 }
-                let theme_glyph = if tokens.is_dark { "亮" } else { "暗" };
-                if floating_tool_btn(ui, tokens, theme_glyph, "切换深色 / 浅色主题", None, 0) {
+                let theme_icon = if tokens.is_dark { M3Icon::Sun } else { M3Icon::Moon };
+                if floating_tool_btn(ui, tokens, theme_icon, "切换深色 / 浅色主题", None, 0) {
                     state.settings.theme_mode = if tokens.is_dark {
                         bili_core::ThemeMode::Light
                     } else {
@@ -637,12 +665,12 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
                     };
                     state.save_settings();
                 }
-                if floating_tool_btn(ui, tokens, "信", "消息中心", None, unread) {
+                if floating_tool_btn(ui, tokens, M3Icon::Mail, "消息中心", None, unread) {
                     switch_page(state, ctx, PageKey::Messages);
                     state.send(AppCmd::LoadImSessions);
                     state.send(AppCmd::LoadMsgFeed("reply".into()));
                 }
-                if floating_tool_btn(ui, tokens, "滤", "屏蔽词过滤", None, 0) {
+                if floating_tool_btn(ui, tokens, M3Icon::Filter, "屏蔽词过滤", None, 0) {
                     state.show_filter_popup = !state.show_filter_popup;
                 }
             });
@@ -652,12 +680,16 @@ fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &M
 fn floating_tool_btn(
     ui: &mut egui::Ui,
     tokens: &Md3Tokens,
-    glyph: &str,
+    icon: M3Icon,
     tip: &str,
     custom_bg: Option<Color32>,
     badge: i64,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+    if resp.clicked() {
+        let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
+        trigger_m3_ripple(ui.ctx(), resp.id, origin);
+    }
     let hov = spring(
         ui.ctx(),
         resp.id.with("fh"),
@@ -671,12 +703,13 @@ fn floating_tool_btn(
         base
     };
     let fg = if custom_bg.is_some() {
-        tokens.on_primary_container
+        tokens.primary
     } else {
         tokens.on_surface
     };
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), fg);
+    paint_m3_ripple(ui.ctx(), ui.painter(), resp.id, rect, tokens.primary);
+    draw_m3_icon(ui.painter(), rect.center(), icon, fg, 18.0);
     if badge > 0 {
         let b_pos = pos2(rect.right() - 4.0, rect.top() + 4.0);
         ui.painter().circle_filled(b_pos, 8.0, tokens.error);
@@ -764,17 +797,21 @@ pub fn refresh_current_page(state: &mut AppState) {
     }
 }
 
-pub fn draw_qrcode(ui: &mut egui::Ui, data: &str, size: f32) {
+pub fn draw_qrcode_animated(ui: &mut egui::Ui, data: &str, box_size: f32, scale: f32, alpha: f32) {
     let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
         ui.label("二维码生成失败");
         return;
     };
     let width = code.width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let (slot_rect, _) = ui.allocate_exact_size(Vec2::splat(box_size), Sense::hover());
+    let cur_size = (box_size * scale).max(16.0);
+    let rect = Rect::from_center_size(slot_rect.center(), Vec2::splat(cur_size));
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     let painter = ui.painter();
-    painter.rect_filled(rect, 12.0, Color32::WHITE);
-    let margin = 10.0;
-    let cell = (size - margin * 2.0) / width as f32;
+    painter.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(255, 255, 255, a));
+    let margin = 10.0 * scale;
+    let cell = (cur_size - margin * 2.0) / width as f32;
+    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, a);
     for y in 0..width {
         for x in 0..width {
             if code[(x, y)] == qrcode::Color::Dark {
@@ -782,10 +819,43 @@ pub fn draw_qrcode(ui: &mut egui::Ui, data: &str, size: f32) {
                     rect.min + vec2(margin + x as f32 * cell, margin + y as f32 * cell),
                     Vec2::splat(cell + 0.3),
                 );
-                painter.rect_filled(r, 0.0, Color32::BLACK);
+                painter.rect_filled(r, 0.0, dark);
             }
         }
     }
+}
+
+/// Draw a true circular avatar image (with Monet initial fallback when texture is loading/empty).
+pub fn paint_circle_avatar(
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    tex: Option<egui::TextureId>,
+    size: f32,
+    fallback_name: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let r = CornerRadius::same((size * 0.5).ceil() as u8);
+    if let Some(tid) = tex {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().add(egui::Shape::Rect(
+            egui::epaint::RectShape::filled(rect, r, Color32::WHITE).with_texture(tid, uv),
+        ));
+    } else {
+        ui.painter().rect_filled(rect, r, tokens.primary_container);
+        let initial = fallback_name
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "U".into());
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            initial,
+            FontId::new((size * 0.48).clamp(9.0, 16.0), font_medium()),
+            tokens.on_primary_container,
+        );
+    }
+    resp
 }
 
 /// Paint a true rounded-corner cover image with M3 hover animation:
@@ -976,20 +1046,29 @@ pub fn render_video_grid(
                             open_vid = Some((v.bvid.clone(), v.cid));
                         }
 
-                        ui.add_space(2.0);
-                        // Author line
-                        let author_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(&v.author_name)
-                                    .size(TYPE_BODY_SMALL)
-                                    .color(tokens.on_surface_variant),
-                            )
-                            .truncate()
-                            .sense(Sense::click()),
-                        );
-                        if author_resp.clicked() && v.author_mid > 0 {
-                            open_up = Some(v.author_mid);
-                        }
+                        ui.add_space(3.0);
+                        // Author line with circular UP avatar!
+                        let face_tex = state.request_image(&v.author_face, ui.ctx());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if paint_circle_avatar(ui, tokens, face_tex, 18.0, &v.author_name).clicked()
+                                && v.author_mid > 0
+                            {
+                                open_up = Some(v.author_mid);
+                            }
+                            let author_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&v.author_name)
+                                        .size(TYPE_BODY_SMALL)
+                                        .color(tokens.on_surface_variant),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            );
+                            if author_resp.clicked() && v.author_mid > 0 {
+                                open_up = Some(v.author_mid);
+                            }
+                        });
                     },
                 );
             }
@@ -1080,14 +1159,19 @@ pub fn render_live_grid(
                             )
                             .truncate(),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{} · {}", r.uname, r.area_name))
-                                    .size(TYPE_BODY_SMALL)
-                                    .color(tokens.on_surface_variant),
-                            )
-                            .truncate(),
-                        );
+                        let face_tex = state.request_image(&r.face, ui.ctx());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let _ = paint_circle_avatar(ui, tokens, face_tex, 18.0, &r.uname);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{} · {}", r.uname, r.area_name))
+                                        .size(TYPE_BODY_SMALL)
+                                        .color(tokens.on_surface_variant),
+                                )
+                                .truncate(),
+                            );
+                        });
                     },
                 );
             }

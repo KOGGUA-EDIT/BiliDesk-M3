@@ -7,15 +7,21 @@ use bili_core::{
     QUALITY_OPTIONS,
 };
 use eframe::glow::{self, HasContext};
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::{
+    Align2, Area, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+};
 use parking_lot::Mutex;
 
 use crate::state::{AppCmd, AppState, PlayerKind};
 use crate::theme::{
-    M3BtnVariant, Md3Tokens, WindowChromeAction, color_from_u32, draw_window_controls,
-    font_medium, handle_frameless_resize, m3_button, m3_slider_f32, m3_slider_u32, m3_sliding_tabs,
-    m3_switch_row,
+    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, WindowChromeAction, color_from_u32,
+    draw_m3_icon, draw_m3_polygon_loader, draw_window_controls, font_medium,
+    handle_frameless_resize, lerp_color, m3_button, m3_icon_button, m3_icon_text_button,
+    m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, paint_m3_ripple, spring,
+    trigger_m3_ripple, STATE_HOVER,
 };
+use crate::ui::paint_circle_avatar;
 use crate::video::{windows_gl_get_proc_address, GlVideoRenderer};
 
 pub fn render_player_viewport(
@@ -68,7 +74,11 @@ pub fn render_player_viewport(
     let gl_ref = gl_renderer.clone();
 
     ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
+        // Apply theme & immediately fill dark backdrop on frame 1 to eliminate white flash!
         tokens.apply(vp_ctx);
+        vp_ctx
+            .layer_painter(LayerId::background())
+            .rect_filled(vp_ctx.screen_rect(), 0.0, Color32::from_rgb(14, 14, 18));
 
         // Handle OS window close button
         if vp_ctx.input(|i| i.viewport().close_requested()) {
@@ -79,6 +89,22 @@ pub fn render_player_viewport(
         let vp_maximized = vp_ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         handle_frameless_resize(vp_ctx, vp_ctx.screen_rect(), vp_maximized || state.player.fullscreen);
 
+        // Track pointer movement for fullscreen auto-hide control bar
+        if let Some(p) = vp_ctx.pointer_latest_pos() {
+            let moved = state
+                .player
+                .last_pointer_pos
+                .map(|prev| prev.distance_sq(p) > 2.0)
+                .unwrap_or(true);
+            if moved {
+                state.player.last_pointer_move = Instant::now();
+                state.player.last_pointer_pos = Some(p);
+            }
+        }
+        if vp_ctx.input(|i| i.pointer.any_pressed()) {
+            state.player.last_pointer_move = Instant::now();
+        }
+
         // Sync fullscreen state with viewport
         vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
 
@@ -88,18 +114,25 @@ pub fn render_player_viewport(
         // Tick playback progress, SponsorBlock skip, and AutoPlay countdown
         tick_player_policies(state, vp_ctx);
 
-        let show_right_panel =
+        // Animated right Info Panel width (FillWindow smooth slide animation!)
+        let want_side_panel =
             !state.player.fullscreen && !state.player.fill_window && !state.player.mini_window;
+        let side_w = spring(
+            vp_ctx,
+            Id::new("player-side-panel-w"),
+            if want_side_panel { 360.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+        );
 
-        // Custom Frameless M3 Player Title Bar (with Monet cat logo + drag + window controls!)
+        // Custom Frameless M3 Player Title Bar (with Monet cat logo + drag + vector icons + window controls!)
         if !state.player.fullscreen && !state.player.mini_window {
             egui::TopBottomPanel::top("player_top_bar")
                 .show_separator_line(false)
-                .exact_height(46.0)
+                .exact_height(48.0)
                 .frame(
                     egui::Frame::NONE
                         .fill(tokens.surface_container_low)
-                        .inner_margin(egui::Margin::symmetric(12, 7)),
+                        .inner_margin(egui::Margin::symmetric(12, 5)),
                 )
                 .show(vp_ctx, |ui| {
                     let bar_rect = ui.max_rect();
@@ -129,18 +162,18 @@ pub fn render_player_viewport(
                                 Color32::WHITE,
                             );
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
 
-                        // Prev / Next history buttons (Alt+Left / Alt+Right)
+                        // Prev / Next history vector icon buttons (Alt+Left / Alt+Right)
                         ui.add_enabled_ui(state.player.history_stack.can_back(), |ui| {
-                            if ui.small_button("上一部").clicked() {
+                            if m3_icon_button(ui, tokens, M3Icon::Prev, false, 30.0, "上一部 (Alt+←)").clicked() {
                                 if let Some(t) = state.player.history_stack.back() {
                                     navigate_player_target(state, t);
                                 }
                             }
                         });
                         ui.add_enabled_ui(state.player.history_stack.can_forward(), |ui| {
-                            if ui.small_button("下一部").clicked() {
+                            if m3_icon_button(ui, tokens, M3Icon::Next, false, 30.0, "下一部 (Alt+→)").clicked() {
                                 if let Some(t) = state.player.history_stack.forward() {
                                     navigate_player_target(state, t);
                                 }
@@ -171,8 +204,8 @@ pub fn render_player_viewport(
                         );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Custom frameless Minimize / Maximize / Close buttons
-                            match draw_window_controls(ui, tokens, vp_maximized) {
+                            // Strictly Minimize / Maximize / Close left-to-right, isolated id_salt="player"
+                            match draw_window_controls(ui, tokens, vp_maximized, "player") {
                                 WindowChromeAction::Minimize => {
                                     vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                                 }
@@ -184,24 +217,42 @@ pub fn render_player_viewport(
                                 }
                                 WindowChromeAction::None => {}
                             }
-                            ui.add_space(8.0);
-                            if ui
-                                .selectable_label(state.player.mini_window, "小窗置顶")
-                                .clicked()
+                            ui.add_space(6.0);
+                            if m3_icon_button(
+                                ui,
+                                tokens,
+                                M3Icon::MiniWindow,
+                                state.player.mini_window,
+                                32.0,
+                                "小窗置顶",
+                            )
+                            .clicked()
                             {
                                 state.player.mini_window = !state.player.mini_window;
                                 state.player.fullscreen = false;
                             }
-                            if ui
-                                .selectable_label(state.player.fill_window, "铺满窗口")
-                                .clicked()
+                            if m3_icon_button(
+                                ui,
+                                tokens,
+                                M3Icon::FillWindow,
+                                state.player.fill_window,
+                                32.0,
+                                "铺满窗口 (右键画面)",
+                            )
+                            .clicked()
                             {
                                 state.player.fill_window = !state.player.fill_window;
                             }
                             if state.player.kind == PlayerKind::Video
-                                && ui
-                                    .selectable_label(state.player.listen_mode, "听视频")
-                                    .clicked()
+                                && m3_icon_button(
+                                    ui,
+                                    tokens,
+                                    M3Icon::Headphones,
+                                    state.player.listen_mode,
+                                    32.0,
+                                    "听视频模式",
+                                )
+                                .clicked()
                             {
                                 state.player.listen_mode = !state.player.listen_mode;
                                 if let Some(mpv) = &state.mpv {
@@ -213,24 +264,26 @@ pub fn render_player_viewport(
                 });
         }
 
-        // Right Info Panel (Video Info/Comments OR Live Anchor/Chat — borderless!)
-        if show_right_panel {
+        // Right Info Panel with smooth spring width animation for FillWindow!
+        if side_w > 6.0 && !state.player.fullscreen && !state.player.mini_window {
+            let panel_alpha = ((side_w - 40.0) / 280.0).clamp(0.0, 1.0);
             egui::SidePanel::right("player_info_panel")
                 .show_separator_line(false)
-                .resizable(true)
-                .default_width(360.0)
-                .min_width(280.0)
-                .max_width(520.0)
+                .resizable(false)
+                .exact_width(side_w.clamp(6.0, 380.0))
                 .frame(
                     egui::Frame::NONE
                         .fill(tokens.surface)
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(vp_ctx, |ui| {
-                    if state.player.kind == PlayerKind::Live {
-                        render_live_side_panel(state, ui, tokens);
-                    } else {
-                        render_vod_side_panel(state, ui, tokens);
+                    ui.set_opacity(panel_alpha);
+                    if side_w > 180.0 {
+                        if state.player.kind == PlayerKind::Live {
+                            render_live_side_panel(state, ui, tokens);
+                        } else {
+                            render_vod_side_panel(state, ui, tokens);
+                        }
                     }
                 });
         }
@@ -261,11 +314,16 @@ fn render_video_stage(
     gl_renderer: &Arc<Mutex<GlVideoRenderer>>,
 ) {
     let total_rect = ui.available_rect_before_wrap();
-    let ctrl_h = if state.player.mini_window { 40.0 } else { 72.0 };
-    let video_rect = Rect::from_min_max(
-        total_rect.min,
-        Pos2::new(total_rect.max.x, (total_rect.max.y - ctrl_h).max(total_rect.min.y + 80.0)),
-    );
+    let ctrl_h = if state.player.mini_window { 42.0 } else { 76.0 };
+    // In fullscreen, video covers 100% of total_rect and the control bar floats over the bottom!
+    let video_rect = if state.player.fullscreen {
+        total_rect
+    } else {
+        Rect::from_min_max(
+            total_rect.min,
+            Pos2::new(total_rect.max.x, (total_rect.max.y - ctrl_h).max(total_rect.min.y + 80.0)),
+        )
+    };
 
     let video_resp = ui.allocate_rect(video_rect, Sense::click_and_drag());
 
@@ -528,312 +586,721 @@ fn render_video_stage(
         }
     }
 
-    // Bottom Control Bar
-    let ctrl_rect = Rect::from_min_max(Pos2::new(total_rect.min.x, video_rect.max.y), total_rect.max);
-    ui.painter().rect_filled(ctrl_rect, 0.0, Color32::from_rgb(20, 20, 26));
-    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
-        ui.vertical(|ui| {
-            // Progress Bar (VOD & Local only — M3 Expressive Slider!)
-            if state.player.kind != PlayerKind::Live {
-                let dur = mpv_state.duration.max(0.01) as f32;
-                let mut pos = (mpv_state.position as f32).clamp(0.0, dur);
-                let slider_resp = m3_slider_f32(ui, tokens, None, &mut pos, 0.0..=dur, "");
-                if slider_resp.changed() {
-                    if let Some(mpv) = &state.mpv {
-                        let _ = mpv.seek_absolute(pos as f64);
-                    }
-                    state.player.danmaku_engine.seek(pos as f64);
-                }
-                if slider_resp.hovered() {
-                    if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-                        let ratio = ((ptr.x - slider_resp.rect.min.x) / slider_resp.rect.width().max(1.0)).clamp(0.0, 1.0);
-                        let hover_sec = ratio as f64 * dur as f64;
-                        let ch_name = state
-                            .player
-                            .chapters
-                            .iter()
-                            .find(|c| hover_sec >= c.from_sec && hover_sec <= c.to_sec)
-                            .map(|c| format!(" · {}", c.title))
-                            .unwrap_or_default();
-                        slider_resp.on_hover_text(format!("{}{}", format_duration(hover_sec as i64), ch_name));
-                    }
-                }
+    // Immediate loading indicator overlay when user clicks a related video / switches episode!
+    if state.player.loading_bvid.is_some() {
+        let overlay = ui.painter();
+        let pill_rect = Rect::from_center_size(video_rect.center(), vec2(220.0, 56.0));
+        overlay.rect_filled(pill_rect, CornerRadius::same(16), Color32::from_black_alpha(185));
+        draw_m3_polygon_loader(
+            ui.ctx(),
+            overlay,
+            Id::new("player-loading-poly"),
+            pos2(pill_rect.left() + 30.0, pill_rect.center().y),
+            12.0,
+            ui.ctx().input(|i| i.time as f32),
+            tokens.primary,
+        );
+        let msg = if state.player.loading_title.is_empty() {
+            "正在加载视频...".to_string()
+        } else {
+            let s: String = state.player.loading_title.chars().take(12).collect();
+            format!("加载中 · {}…", s)
+        };
+        overlay.text(
+            pos2(pill_rect.left() + 52.0, pill_rect.center().y),
+            Align2::LEFT_CENTER,
+            msg,
+            FontId::new(13.0, font_medium()),
+            Color32::WHITE,
+        );
+        ui.ctx().request_repaint();
+    }
+
+    // Bottom Control Bar:
+    // - Windowed: docked cleanly beneath video_rect
+    // - Fullscreen: floats over bottom of video_rect and auto-hides smoothly after 2.5s of pointer inactivity!
+    let ctrl_rect = Rect::from_min_max(
+        Pos2::new(total_rect.min.x, (total_rect.max.y - ctrl_h).max(total_rect.min.y)),
+        total_rect.max,
+    );
+    let any_popup_open = state.player.show_danmaku_popup
+        || state.player.show_quality_popup
+        || state.player.show_speed_popup
+        || state.player.show_subtitle_popup
+        || state.player.show_chapter_popup;
+    let pointer_on_ctrl = ui
+        .ctx()
+        .pointer_latest_pos()
+        .is_some_and(|p| ctrl_rect.expand(10.0).contains(p));
+    let idle_sec = state.player.last_pointer_move.elapsed().as_secs_f32();
+    let want_ctrl_alpha = if !state.player.fullscreen {
+        1.0
+    } else if any_popup_open || pointer_on_ctrl || idle_sec < 2.5 {
+        1.0
+    } else {
+        0.0
+    };
+    let ctrl_alpha = spring(
+        ui.ctx(),
+        Id::new("player-fs-ctrl-alpha"),
+        want_ctrl_alpha,
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    )
+    .clamp(0.0, 1.0);
+    if state.player.fullscreen && idle_sec < 2.7 && !any_popup_open {
+        ui.ctx().request_repaint_after(Duration::from_millis(120));
+    }
+
+    if ctrl_alpha > 0.015 {
+        let bg_a = if state.player.fullscreen {
+            (ctrl_alpha * 215.0).round() as u8
+        } else {
+            255
+        };
+        ui.painter()
+            .rect_filled(ctrl_rect, 0.0, Color32::from_rgba_unmultiplied(18, 18, 24, bg_a));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
+            ui.set_opacity(ctrl_alpha);
+            if ctrl_alpha < 0.2 {
+                ui.disable();
             }
-
-            // Control buttons row (zero unsupported emoji -> zero '?')
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                let play_lbl = if mpv_state.paused { "播放" } else { "暂停" };
-                if ui.small_button(play_lbl).clicked() {
-                    if let Some(mpv) = &state.mpv {
-                        let _ = mpv.toggle_pause();
-                    }
-                }
+            ui.vertical(|ui| {
+                // Progress Bar (VOD & Local only — M3 Expressive Slider!)
                 if state.player.kind != PlayerKind::Live {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} / {}",
-                            format_duration(mpv_state.position as i64),
-                            format_duration(mpv_state.duration as i64)
-                        ))
-                        .color(Color32::LIGHT_GRAY)
-                        .size(12.0),
-                    );
-                } else {
-                    ui.label(RichText::new("LIVE").color(tokens.primary).strong());
-                }
-
-                // Chapters popup button
-                if state.player.chapters.len() >= 2 && !state.player.mini_window {
-                    if ui.small_button("章节").clicked() {
-                        state.player.show_chapter_popup = !state.player.show_chapter_popup;
-                    }
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    if state.player.mini_window {
-                        if ui.small_button("还原").clicked() {
-                            state.player.mini_window = false;
-                        }
-                        if ui.small_button("关闭").clicked() {
-                            close_player_window(state);
-                        }
-                        return;
-                    }
-
-                    if ui.small_button(if state.player.fullscreen { "退出全屏" } else { "全屏" }).clicked() {
-                        state.player.fullscreen = !state.player.fullscreen;
-                    }
-
-                    // Volume
-                    let mute_lbl = if mpv_state.muted || state.settings.player_volume <= 0.1 {
-                        "静音"
-                    } else {
-                        "音量"
-                    };
-                    if ui.small_button(mute_lbl).clicked() {
+                    let dur = mpv_state.duration.max(0.01) as f32;
+                    let mut pos = (mpv_state.position as f32).clamp(0.0, dur);
+                    let slider_resp = m3_slider_f32(ui, tokens, None, &mut pos, 0.0..=dur, "");
+                    if slider_resp.changed() {
                         if let Some(mpv) = &state.mpv {
-                            let _ = mpv.toggle_mute();
+                            let _ = mpv.seek_absolute(pos as f64);
+                        }
+                        state.player.danmaku_engine.seek(pos as f64);
+                    }
+                    if slider_resp.hovered() {
+                        if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+                            let ratio = ((ptr.x - slider_resp.rect.min.x)
+                                / slider_resp.rect.width().max(1.0))
+                            .clamp(0.0, 1.0);
+                            let hover_sec = ratio as f64 * dur as f64;
+                            let ch_name = state
+                                .player
+                                .chapters
+                                .iter()
+                                .find(|c| hover_sec >= c.from_sec && hover_sec <= c.to_sec)
+                                .map(|c| format!(" · {}", c.title))
+                                .unwrap_or_default();
+                            slider_resp.on_hover_text(format!(
+                                "{}{}",
+                                format_duration(hover_sec as i64),
+                                ch_name
+                            ));
                         }
                     }
-                    let mut vol = state.settings.player_volume as f32;
-                    ui.allocate_ui(egui::vec2(88.0, 26.0), |ui| {
-                        if m3_slider_f32(ui, tokens, None, &mut vol, 0.0..=100.0, "").changed() {
-                            state.settings.player_volume = vol as f64;
+                }
+
+                // Control buttons row — crisp M3 vector icons + anchor rects for popups!
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let play_icon = if mpv_state.paused { M3Icon::Play } else { M3Icon::Pause };
+                    let play_tip = if mpv_state.paused { "播放 (Space)" } else { "暂停 (Space)" };
+                    if m3_icon_button(ui, tokens, play_icon, false, 32.0, play_tip).clicked() {
+                        if let Some(mpv) = &state.mpv {
+                            let _ = mpv.toggle_pause();
+                        }
+                    }
+                    if state.player.kind != PlayerKind::Live {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} / {}",
+                                format_duration(mpv_state.position as i64),
+                                format_duration(mpv_state.duration as i64)
+                            ))
+                            .color(Color32::LIGHT_GRAY)
+                            .size(12.0),
+                        );
+                    } else {
+                        ui.label(RichText::new("LIVE").color(tokens.primary).strong());
+                    }
+
+                    // Chapters popup button (vector icon + anchor)
+                    if state.player.chapters.len() >= 2 && !state.player.mini_window {
+                        let ch_resp = m3_icon_button(
+                            ui,
+                            tokens,
+                            M3Icon::Chapters,
+                            state.player.show_chapter_popup,
+                            30.0,
+                            "视频章节",
+                        );
+                        state.player.anchor_chapter = Some(ch_resp.rect);
+                        if ch_resp.clicked() {
+                            let next = !state.player.show_chapter_popup;
+                            close_all_control_popups(state);
+                            state.player.show_chapter_popup = next;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        if state.player.mini_window {
+                            if m3_icon_button(ui, tokens, M3Icon::MiniWindow, false, 28.0, "退出小窗").clicked() {
+                                state.player.mini_window = false;
+                            }
+                            return;
+                        }
+
+                        // Fullscreen toggle vector icon
+                        let fs_icon = if state.player.fullscreen {
+                            M3Icon::FullscreenExit
+                        } else {
+                            M3Icon::Fullscreen
+                        };
+                        let fs_tip = if state.player.fullscreen {
+                            "退出全屏 (F / Esc)"
+                        } else {
+                            "全屏播放 (F)"
+                        };
+                        if m3_icon_button(ui, tokens, fs_icon, state.player.fullscreen, 32.0, fs_tip)
+                            .clicked()
+                        {
+                            state.player.fullscreen = !state.player.fullscreen;
+                        }
+
+                        // Volume mute/unmute vector icon + M3 slider
+                        let muted = mpv_state.muted || state.settings.player_volume <= 0.1;
+                        let vol_icon = if muted {
+                            M3Icon::VolumeMute
+                        } else {
+                            M3Icon::Volume
+                        };
+                        if m3_icon_button(
+                            ui,
+                            tokens,
+                            vol_icon,
+                            muted,
+                            30.0,
+                            if muted { "取消静音 (M)" } else { "静音 (M)" },
+                        )
+                        .clicked()
+                        {
                             if let Some(mpv) = &state.mpv {
-                                let _ = mpv.set_volume(vol as f64);
+                                let _ = mpv.toggle_mute();
                             }
                         }
+                        let mut vol = state.settings.player_volume as f32;
+                        ui.allocate_ui(egui::vec2(84.0, 26.0), |ui| {
+                            if m3_slider_f32(ui, tokens, None, &mut vol, 0.0..=100.0, "").changed() {
+                                state.settings.player_volume = vol as f64;
+                                if let Some(mpv) = &state.mpv {
+                                    let _ = mpv.set_volume(vol as f64);
+                                }
+                            }
+                        });
+
+                        // Speed selector (VOD/Local) + anchor
+                        if state.player.kind != PlayerKind::Live {
+                            let sp_resp = m3_icon_text_button(
+                                ui,
+                                tokens,
+                                M3Icon::Speed,
+                                &format!("{:.2}x", mpv_state.speed),
+                                state.player.show_speed_popup,
+                                "播放倍速",
+                            );
+                            state.player.anchor_speed = Some(sp_resp.rect);
+                            if sp_resp.clicked() {
+                                let next = !state.player.show_speed_popup;
+                                close_all_control_popups(state);
+                                state.player.show_speed_popup = next;
+                            }
+                        }
+
+                        // Quality selector (VOD / Live) + anchor
+                        if state.player.kind == PlayerKind::Video
+                            || state.player.kind == PlayerKind::Live
+                        {
+                            let q_lbl = if state.player.kind == PlayerKind::Video {
+                                quality_label(state.player.current_qn).to_string()
+                            } else {
+                                "清晰度".to_string()
+                            };
+                            let q_resp = m3_button(
+                                ui,
+                                tokens,
+                                &q_lbl,
+                                if state.player.show_quality_popup {
+                                    M3BtnVariant::Filled
+                                } else {
+                                    M3BtnVariant::Tonal
+                                },
+                            );
+                            state.player.anchor_quality = Some(q_resp.rect);
+                            if q_resp.clicked() {
+                                let next = !state.player.show_quality_popup;
+                                close_all_control_popups(state);
+                                state.player.show_quality_popup = next;
+                            }
+                        }
+
+                        // Subtitle selector vector icon + anchor
+                        if !state.player.subtitles.is_empty() {
+                            let sub_resp = m3_icon_button(
+                                ui,
+                                tokens,
+                                M3Icon::Subtitle,
+                                state.settings.subtitle_enabled || state.player.show_subtitle_popup,
+                                32.0,
+                                "字幕设置 (C)",
+                            );
+                            state.player.anchor_subtitle = Some(sub_resp.rect);
+                            if sub_resp.clicked() {
+                                let next = !state.player.show_subtitle_popup;
+                                close_all_control_popups(state);
+                                state.player.show_subtitle_popup = next;
+                            }
+                        }
+
+                        // Danmaku settings vector icon + anchor
+                        let dm_resp = m3_icon_button(
+                            ui,
+                            tokens,
+                            M3Icon::Danmaku,
+                            state.settings.danmaku_enabled || state.player.show_danmaku_popup,
+                            32.0,
+                            "弹幕设置 (D 开关)",
+                        );
+                        state.player.anchor_danmaku = Some(dm_resp.rect);
+                        if dm_resp.clicked() {
+                            let next = !state.player.show_danmaku_popup;
+                            close_all_control_popups(state);
+                            state.player.show_danmaku_popup = next;
+                        }
                     });
-
-                    // Speed selector (VOD/Local)
-                    if state.player.kind != PlayerKind::Live {
-                        if ui.small_button(format!("{:.2}x", mpv_state.speed)).clicked() {
-                            state.player.show_speed_popup = !state.player.show_speed_popup;
-                        }
-                    }
-
-                    // Quality selector (VOD / Live)
-                    if state.player.kind == PlayerKind::Video {
-                        if ui.small_button(quality_label(state.player.current_qn)).clicked() {
-                            state.player.show_quality_popup = !state.player.show_quality_popup;
-                        }
-                    } else if state.player.kind == PlayerKind::Live {
-                        if ui.small_button("清晰度").clicked() {
-                            state.player.show_quality_popup = !state.player.show_quality_popup;
-                        }
-                    }
-
-                    // Subtitle selector
-                    if !state.player.subtitles.is_empty() {
-                        let sub_lbl = if state.settings.subtitle_enabled { "CC✓" } else { "CC" };
-                        if ui.small_button(sub_lbl).clicked() {
-                            state.player.show_subtitle_popup = !state.player.show_subtitle_popup;
-                        }
-                    }
-
-                    // Danmaku toggle & settings
-                    let dm_lbl = if state.settings.danmaku_enabled { "弹✓" } else { "弹" };
-                    if ui.small_button(dm_lbl).clicked() {
-                        state.player.show_danmaku_popup = !state.player.show_danmaku_popup;
-                    }
                 });
             });
         });
-    });
+    }
 
-    // ControlBar Popups
-    render_control_popups(state, ui.ctx(), tokens);
+    // Anchored Container-Transform Popups (vismos-style reveal right above their trigger buttons!)
+    render_control_popups(state, ui.ctx(), tokens, total_rect, ctrl_rect.top());
 }
 
-fn render_control_popups(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
-    if state.player.show_quality_popup {
-        egui::Window::new("切换清晰度")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if state.player.kind == PlayerKind::Video {
-                    if let Some(ref pu) = state.player.playurl.clone() {
-                        for &qn in &pu.accept_quality {
-                            if ui
-                                .selectable_label(state.player.current_qn == qn, quality_label(qn))
-                                .clicked()
-                            {
-                                state.player.show_quality_popup = false;
-                                if let Some(ref d) = state.player.detail {
-                                    state.spawn_switch_video_quality(
-                                        d.bvid.clone(),
-                                        state.player.current_cid,
-                                        qn,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else if state.player.kind == PlayerKind::Live {
-                    if let (Some(room), Some(info)) = (
-                        state.player.live_room.clone(),
-                        state.player.live_play_info.clone(),
-                    ) {
-                        for opt in &info.accept_qn {
-                            if ui
-                                .selectable_label(info.current_qn == opt.qn, &opt.desc)
-                                .clicked()
-                            {
-                                state.player.show_quality_popup = false;
-                                state.spawn_switch_live_quality(room.clone(), opt.qn);
-                            }
-                        }
-                    }
-                }
-                if ui.button("关闭").clicked() {
-                    state.player.show_quality_popup = false;
-                }
-            });
+fn close_all_control_popups(state: &mut AppState) {
+    state.player.show_danmaku_popup = false;
+    state.player.show_quality_popup = false;
+    state.player.show_speed_popup = false;
+    state.player.show_subtitle_popup = false;
+    state.player.show_chapter_popup = false;
+}
+
+/// Vismos-style Container-Transform morph popup anchored directly above its trigger button!
+fn render_morph_popup(
+    ctx: &egui::Context,
+    tokens: &Md3Tokens,
+    id: Id,
+    open: &mut bool,
+    anchor_rect: Option<Rect>,
+    bounds: Rect,
+    ctrl_top_y: f32,
+    target_w: f32,
+    target_h: f32,
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui, &mut bool),
+) {
+    let expand_t = spring(
+        ctx,
+        id.with("morph"),
+        if *open { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+    );
+    let t_clamped = expand_t.clamp(0.0, 1.0);
+    if !*open && t_clamped <= 0.01 {
+        return;
     }
 
-    if state.player.show_speed_popup {
-        egui::Window::new("倍速播放")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for sp in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0] {
-                        if ui.button(format!("{}x", sp)).clicked() {
-                            if let Some(mpv) = &state.mpv {
-                                let _ = mpv.set_speed(sp);
-                            }
-                            state.player.show_speed_popup = false;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("自定义:");
-                    ui.add(egui::TextEdit::singleline(&mut state.player.custom_speed_input).desired_width(60.0));
-                    if ui.button("应用").clicked() {
-                        if let Ok(v) = state
-                            .player
-                            .custom_speed_input
-                            .trim()
-                            .trim_end_matches('x')
-                            .parse::<f64>()
-                        {
-                            if let Some(mpv) = &state.mpv {
-                                let _ = mpv.set_speed(v.clamp(0.25, 4.0));
-                            }
-                            state.player.show_speed_popup = false;
-                        }
-                    }
-                });
-            });
-    }
+    let origin = anchor_rect.unwrap_or_else(|| {
+        Rect::from_center_size(pos2(bounds.right() - 120.0, ctrl_top_y + 20.0), vec2(40.0, 32.0))
+    });
+    let max_h = (ctrl_top_y - bounds.top() - 24.0).max(160.0);
+    let final_h = target_h.min(max_h);
+    let target_cx = origin.center().x.clamp(
+        bounds.left() + target_w * 0.5 + 12.0,
+        bounds.right() - target_w * 0.5 - 12.0,
+    );
+    let target_bottom = ctrl_top_y - 10.0;
+    let target_rect = Rect::from_center_size(
+        pos2(target_cx, target_bottom - final_h * 0.5),
+        vec2(target_w, final_h),
+    );
 
-    if state.player.show_danmaku_popup {
-        egui::Window::new("弹幕设置")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                let mut ch = false;
-                ch |= m3_switch_row(ui, tokens, "开启弹幕", &mut state.settings.danmaku_enabled);
-                ch |= m3_switch_row(ui, tokens, "圆角胶囊底衬", &mut state.settings.danmaku_pill_background);
-                ch |= m3_switch_row(ui, tokens, "智能屏蔽", &mut state.settings.danmaku_smart_filter);
-                ch |= m3_switch_row(ui, tokens, "彩色弹幕", &mut state.settings.danmaku_colorful);
-                ch |= m3_slider_u32(ui, tokens, "显示区域", &mut state.settings.danmaku_area_percent, 25..=100, "%");
-                ch |= m3_slider_u32(ui, tokens, "透明度", &mut state.settings.danmaku_opacity_percent, 20..=100, "%");
-                ch |= m3_slider_u32(ui, tokens, "字号", &mut state.settings.danmaku_font_scale_percent, 50..=300, "%");
-                ch |= m3_slider_u32(ui, tokens, "速度", &mut state.settings.danmaku_speed_level, 0..=4, "");
-                if ch {
-                    state.save_settings();
-                }
-                if ui.button("关闭").clicked() {
-                    state.player.show_danmaku_popup = false;
-                }
-            });
-    }
+    let t = expand_t.clamp(0.0, 1.06);
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    let cur_rect = Rect::from_center_size(
+        pos2(
+            lerp(origin.center().x, target_rect.center().x),
+            lerp(origin.center().y, target_rect.center().y),
+        ),
+        vec2(
+            lerp(origin.width(), target_rect.width()).max(20.0),
+            lerp(origin.height(), target_rect.height()).max(20.0),
+        ),
+    );
+    let cur_radius = (12.0 + 8.0 * t_clamped).round() as u8;
+    let surface_blend = (t_clamped * 2.2).clamp(0.0, 1.0);
+    let blended = lerp_color(tokens.primary_container, tokens.surface_container_high, surface_blend);
+    let card_alpha = (t_clamped * 4.5).clamp(0.0, 1.0);
+    let card_fill = Color32::from_rgba_unmultiplied(
+        blended.r(),
+        blended.g(),
+        blended.b(),
+        (card_alpha * 246.0).round() as u8,
+    );
 
-    if state.player.show_subtitle_popup {
-        egui::Window::new("字幕设置")
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if ui.selectable_label(!state.settings.subtitle_enabled, "关闭字幕").clicked() {
-                    state.settings.subtitle_enabled = false;
-                    state.save_settings();
-                }
-                let tracks = state.player.subtitles.clone();
-                for tr in tracks {
-                    let active = state.settings.subtitle_enabled
-                        && state
-                            .player
-                            .active_subtitle
-                            .as_ref()
-                            .is_some_and(|a| a.lan == tr.lan);
-                    if ui.selectable_label(active, &tr.lan_doc).clicked() {
-                        state.settings.subtitle_enabled = true;
-                        state.settings.subtitle_lan = tr.lan.clone();
-                        state.save_settings();
-                        state.send(AppCmd::LoadSubtitleTrack(tr));
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(format!("延迟: {:.1}s", state.player.subtitle_delay_sec));
-                    if ui.small_button("-0.2s").clicked() {
-                        state.player.subtitle_delay_sec = (state.player.subtitle_delay_sec - 0.2).clamp(-10.0, 10.0);
-                    }
-                    if ui.small_button("+0.2s").clicked() {
-                        state.player.subtitle_delay_sec = (state.player.subtitle_delay_sec + 0.2).clamp(-10.0, 10.0);
-                    }
-                });
-                if ui.button("关闭").clicked() {
-                    state.player.show_subtitle_popup = false;
-                }
-            });
-    }
+    let mut close_req = false;
+    Area::new(id)
+        .order(Order::Foreground)
+        .constrain(false)
+        .interactable(*open && t_clamped > 0.65)
+        .fixed_pos(cur_rect.min)
+        .show(ctx, |ui| {
+            let clip = cur_rect.intersect(bounds);
+            ui.set_clip_rect(clip);
+            ui.painter().rect_filled(cur_rect, CornerRadius::same(cur_radius), card_fill);
 
-    if state.player.show_chapter_popup {
-        egui::Window::new("视频章节")
-            .collapsible(false)
-            .resizable(true)
-            .show(ctx, |ui| {
-                let chapters = state.player.chapters.clone();
-                for ch in chapters {
-                    if ui
-                        .button(format!("{}  {}", format_duration(ch.from_sec as i64), ch.title))
+            let content_alpha = ((t_clamped - 0.35) / 0.55).clamp(0.0, 1.0);
+            if content_alpha > 0.02 {
+                ui.set_opacity(content_alpha);
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(cur_rect.min, vec2(target_w, final_h))),
+                    |ui| {
+                        ui.set_clip_rect(clip);
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(FontId::new(14.0, font_medium()))
+                                        .color(tokens.on_surface),
+                                );
+                                ui.add_space(8.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(id.with("scroll"))
+                                    .max_height((final_h - 52.0).max(80.0))
+                                    .show(ui, |ui| {
+                                        add_contents(ui, &mut close_req);
+                                    });
+                            });
+                    },
+                );
+            }
+        });
+
+    if close_req {
+        *open = false;
+    } else if *open
+        && t_clamped > 0.45
+        && ctx.input(|i| i.pointer.any_pressed())
+        && let Some(ptr) = ctx.pointer_latest_pos()
+        && !target_rect.contains(ptr)
+        && !origin.contains(ptr)
+    {
+        *open = false;
+    }
+}
+
+fn render_control_popups(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    tokens: &Md3Tokens,
+    bounds: Rect,
+    ctrl_top_y: f32,
+) {
+    // 1. Quality Popup
+    let mut show_q = state.player.show_quality_popup;
+    let anchor_q = state.player.anchor_quality;
+    let mut pick_vod_qn: Option<i32> = None;
+    let mut pick_live_qn: Option<(bili_api::LiveRoomItem, i32)> = None;
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-quality"),
+        &mut show_q,
+        anchor_q,
+        bounds,
+        ctrl_top_y,
+        196.0,
+        240.0,
+        "切换清晰度",
+        |ui, close| {
+            if state.player.kind == PlayerKind::Video {
+                if let Some(ref pu) = state.player.playurl.clone() {
+                    for &qn in &pu.accept_quality {
+                        let active = state.player.current_qn == qn;
+                        if m3_button(
+                            ui,
+                            tokens,
+                            quality_label(qn),
+                            if active { M3BtnVariant::Filled } else { M3BtnVariant::Text },
+                        )
                         .clicked()
+                        {
+                            pick_vod_qn = Some(qn);
+                            *close = true;
+                        }
+                        ui.add_space(2.0);
+                    }
+                }
+            } else if state.player.kind == PlayerKind::Live {
+                if let (Some(room), Some(info)) = (
+                    state.player.live_room.clone(),
+                    state.player.live_play_info.clone(),
+                ) {
+                    for opt in &info.accept_qn {
+                        let active = info.current_qn == opt.qn;
+                        if m3_button(
+                            ui,
+                            tokens,
+                            &opt.desc,
+                            if active { M3BtnVariant::Filled } else { M3BtnVariant::Text },
+                        )
+                        .clicked()
+                        {
+                            pick_live_qn = Some((room.clone(), opt.qn));
+                            *close = true;
+                        }
+                        ui.add_space(2.0);
+                    }
+                }
+            }
+        },
+    );
+    state.player.show_quality_popup = show_q;
+    if let Some(qn) = pick_vod_qn {
+        if let Some(ref d) = state.player.detail {
+            state.spawn_switch_video_quality(d.bvid.clone(), state.player.current_cid, qn);
+        }
+    }
+    if let Some((room, qn)) = pick_live_qn {
+        state.spawn_switch_live_quality(room, qn);
+    }
+
+    // 2. Speed Popup
+    let mut show_sp = state.player.show_speed_popup;
+    let anchor_sp = state.player.anchor_speed;
+    let cur_sp = state.mpv.as_ref().map(|m| m.state().speed).unwrap_or(1.0);
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-speed"),
+        &mut show_sp,
+        anchor_sp,
+        bounds,
+        ctrl_top_y,
+        244.0,
+        210.0,
+        "倍速播放",
+        |ui, close| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for sp in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0] {
+                    let active = (cur_sp - sp).abs() < 0.02;
+                    if m3_button(
+                        ui,
+                        tokens,
+                        &format!("{}x", sp),
+                        if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
+                    )
+                    .clicked()
                     {
                         if let Some(mpv) = &state.mpv {
-                            let _ = mpv.seek_absolute(ch.from_sec);
+                            let _ = mpv.set_speed(sp);
                         }
-                        state.player.show_chapter_popup = false;
+                        *close = true;
                     }
                 }
-                if ui.button("关闭").clicked() {
-                    state.player.show_chapter_popup = false;
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("自定义").size(12.0).color(tokens.on_surface_variant));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.player.custom_speed_input)
+                        .desired_width(64.0),
+                );
+                if m3_button(ui, tokens, "应用", M3BtnVariant::Tonal).clicked() {
+                    if let Ok(v) = state
+                        .player
+                        .custom_speed_input
+                        .trim()
+                        .trim_end_matches('x')
+                        .parse::<f64>()
+                    {
+                        if let Some(mpv) = &state.mpv {
+                            let _ = mpv.set_speed(v.clamp(0.25, 4.0));
+                        }
+                        *close = true;
+                    }
                 }
             });
+        },
+    );
+    state.player.show_speed_popup = show_sp;
+
+    // 3. Danmaku Settings Popup
+    let mut show_dm = state.player.show_danmaku_popup;
+    let anchor_dm = state.player.anchor_danmaku;
+    let mut dm_changed = false;
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-danmaku"),
+        &mut show_dm,
+        anchor_dm,
+        bounds,
+        ctrl_top_y,
+        286.0,
+        396.0,
+        "弹幕设置",
+        |ui, _close| {
+            dm_changed |= m3_switch_row(ui, tokens, "开启弹幕", &mut state.settings.danmaku_enabled);
+            dm_changed |=
+                m3_switch_row(ui, tokens, "圆角胶囊底衬", &mut state.settings.danmaku_pill_background);
+            dm_changed |=
+                m3_switch_row(ui, tokens, "智能屏蔽", &mut state.settings.danmaku_smart_filter);
+            dm_changed |= m3_switch_row(ui, tokens, "彩色弹幕", &mut state.settings.danmaku_colorful);
+            dm_changed |=
+                m3_slider_u32(ui, tokens, "显示区域", &mut state.settings.danmaku_area_percent, 25..=100, "%");
+            dm_changed |=
+                m3_slider_u32(ui, tokens, "透明度", &mut state.settings.danmaku_opacity_percent, 20..=100, "%");
+            dm_changed |= m3_slider_u32(
+                ui,
+                tokens,
+                "字号",
+                &mut state.settings.danmaku_font_scale_percent,
+                50..=300,
+                "%",
+            );
+            dm_changed |=
+                m3_slider_u32(ui, tokens, "速度", &mut state.settings.danmaku_speed_level, 0..=4, "");
+        },
+    );
+    state.player.show_danmaku_popup = show_dm;
+    if dm_changed {
+        state.save_settings();
     }
+
+    // 4. Subtitle Popup
+    let mut show_sub = state.player.show_subtitle_popup;
+    let anchor_sub = state.player.anchor_subtitle;
+    let mut load_sub: Option<bili_api::SubtitleTrack> = None;
+    let mut sub_saved = false;
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-subtitle"),
+        &mut show_sub,
+        anchor_sub,
+        bounds,
+        ctrl_top_y,
+        240.0,
+        240.0,
+        "字幕设置",
+        |ui, close| {
+            if m3_button(
+                ui,
+                tokens,
+                "关闭字幕",
+                if !state.settings.subtitle_enabled {
+                    M3BtnVariant::Filled
+                } else {
+                    M3BtnVariant::Text
+                },
+            )
+            .clicked()
+            {
+                state.settings.subtitle_enabled = false;
+                sub_saved = true;
+                *close = true;
+            }
+            let tracks = state.player.subtitles.clone();
+            for tr in tracks {
+                let active = state.settings.subtitle_enabled
+                    && state
+                        .player
+                        .active_subtitle
+                        .as_ref()
+                        .is_some_and(|a| a.lan == tr.lan);
+                if m3_button(
+                    ui,
+                    tokens,
+                    &tr.lan_doc,
+                    if active { M3BtnVariant::Filled } else { M3BtnVariant::Text },
+                )
+                .clicked()
+                {
+                    state.settings.subtitle_enabled = true;
+                    state.settings.subtitle_lan = tr.lan.clone();
+                    sub_saved = true;
+                    load_sub = Some(tr);
+                    *close = true;
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("延迟 {:.1}s", state.player.subtitle_delay_sec))
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+                if ui.small_button("-0.2s").clicked() {
+                    state.player.subtitle_delay_sec =
+                        (state.player.subtitle_delay_sec - 0.2).clamp(-10.0, 10.0);
+                }
+                if ui.small_button("+0.2s").clicked() {
+                    state.player.subtitle_delay_sec =
+                        (state.player.subtitle_delay_sec + 0.2).clamp(-10.0, 10.0);
+                }
+            });
+        },
+    );
+    state.player.show_subtitle_popup = show_sub;
+    if sub_saved {
+        state.save_settings();
+    }
+    if let Some(tr) = load_sub {
+        state.send(AppCmd::LoadSubtitleTrack(tr));
+    }
+
+    // 5. Chapters Popup
+    let mut show_ch = state.player.show_chapter_popup;
+    let anchor_ch = state.player.anchor_chapter;
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-chapters"),
+        &mut show_ch,
+        anchor_ch,
+        bounds,
+        ctrl_top_y,
+        280.0,
+        280.0,
+        "视频章节",
+        |ui, close| {
+            let chapters = state.player.chapters.clone();
+            for ch in chapters {
+                if ui
+                    .button(format!("{}  {}", format_duration(ch.from_sec as i64), ch.title))
+                    .clicked()
+                {
+                    if let Some(mpv) = &state.mpv {
+                        let _ = mpv.seek_absolute(ch.from_sec);
+                    }
+                    *close = true;
+                }
+            }
+        },
+    );
+    state.player.show_chapter_popup = show_ch;
 }
 
 fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
@@ -870,57 +1337,120 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             );
             ui.add_space(8.0);
 
-            // UP Card
+            // UP Card with 36x36 circular avatar!
+            let up_face = state.request_image(&detail.author_face, ui.ctx());
             ui.horizontal(|ui| {
-                if ui.link(RichText::new(&detail.author_name).font(FontId::new(14.0, font_medium()))).clicked() {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if paint_circle_avatar(ui, tokens, up_face, 36.0, &detail.author_name).clicked() {
                     state.open_user_space(detail.author_mid);
                 }
-                let follow_lbl = if detail.is_following_up { "已关注" } else { "+ 关注" };
-                if ui.small_button(follow_lbl).clicked() {
-                    let target = !detail.is_following_up;
-                    if let Some(d) = state.player.detail.as_mut() {
-                        d.is_following_up = target;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(&detail.author_name)
+                                    .font(FontId::new(14.0, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        state.open_user_space(detail.author_mid);
                     }
-                    state.send(AppCmd::ToggleFollowUp {
-                        mid: detail.author_mid,
-                        follow: target,
-                    });
-                }
+                    ui.label(
+                        RichText::new("UP 主")
+                            .size(11.0)
+                            .color(tokens.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let follow_lbl = if detail.is_following_up { "已关注" } else { "+ 关注" };
+                    if m3_button(
+                        ui,
+                        tokens,
+                        follow_lbl,
+                        if detail.is_following_up {
+                            M3BtnVariant::Tonal
+                        } else {
+                            M3BtnVariant::Filled
+                        },
+                    )
+                    .clicked()
+                    {
+                        let target = !detail.is_following_up;
+                        if let Some(d) = state.player.detail.as_mut() {
+                            d.is_following_up = target;
+                        }
+                        state.send(AppCmd::ToggleFollowUp {
+                            mid: detail.author_mid,
+                            follow: target,
+                        });
+                    }
+                });
             });
 
-            ui.add_space(8.0);
-            // 2 clean rows of actions (zero emoji -> zero '?')
-            ui.horizontal(|ui| {
-                let like_lbl = if detail.is_liked {
-                    format!("已赞 {}", format_count(detail.like))
-                } else {
-                    format!("点赞 {}", format_count(detail.like))
-                };
-                if m3_button(ui, tokens, &like_lbl, if detail.is_liked { M3BtnVariant::Filled } else { M3BtnVariant::Tonal }).clicked() {
+            ui.add_space(10.0);
+            // Action buttons with crisp M3 vector icons + click ripple
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::ThumbUp,
+                    &format_count(detail.like),
+                    detail.is_liked,
+                    "点赞 (L)",
+                )
+                .clicked()
+                {
                     state.spawn_video_like();
                 }
-                if m3_button(ui, tokens, "一键三连", M3BtnVariant::Tonal).clicked() {
+                if m3_icon_text_button(ui, tokens, M3Icon::Triple, "三连", false, "一键三连")
+                    .clicked()
+                {
                     state.spawn_video_triple();
                 }
-                if m3_button(ui, tokens, &format!("投币 {}", format_count(detail.coin)), M3BtnVariant::Tonal).clicked() {
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::Coin,
+                    &format_count(detail.coin),
+                    detail.user_coins > 0,
+                    "投币",
+                )
+                .clicked()
+                {
                     state.player.show_coin_modal = true;
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.small_button(format!("收藏 {}", format_count(detail.favorite))).clicked() {
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::Star,
+                    &format_count(detail.favorite),
+                    detail.is_favored,
+                    "收藏",
+                )
+                .clicked()
+                {
                     state.player.show_fav_modal = true;
                     state.send(AppCmd::LoadFavFolders);
                 }
-                if ui.small_button("稍后再看").clicked() {
+                if m3_icon_button(ui, tokens, M3Icon::WatchLater, false, 32.0, "加入稍后再看")
+                    .clicked()
+                {
                     state.send(AppCmd::AddWatchLater(detail.aid));
                 }
-                if ui.small_button("复制链接").clicked() {
+                if m3_icon_button(ui, tokens, M3Icon::Share, false, 32.0, "复制视频链接").clicked()
+                {
                     ui.ctx()
                         .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
                     state.show_toast("已复制视频链接");
                 }
-                if ui.small_button("下载").clicked() {
+                if m3_icon_button(ui, tokens, M3Icon::Download, false, 32.0, "下载视频 (DASH)")
+                    .clicked()
+                {
                     state.player.show_download_modal = true;
                 }
             });
@@ -951,104 +1481,356 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
 
             // Multi-P selector
             if detail.pages.len() > 1 {
-                ui.separator();
-                ui.label(RichText::new(format!("分 P 列表 ({})", detail.pages.len())).strong());
-                for p in &detail.pages {
-                    let active = p.cid == state.player.current_cid;
-                    if ui
-                        .selectable_label(active, format!("P{} {}", p.page, p.part))
-                        .clicked()
-                    {
-                        state.open_video(detail.bvid.clone(), p.cid);
-                    }
-                }
-            }
-
-            // UGC Season episodes
-            if let Some(ref season) = detail.ugc_season {
-                ui.separator();
-                ui.label(RichText::new(format!("合集 · {}", season.title)).strong());
-                for ep in &season.episodes {
-                    let active = ep.bvid == detail.bvid && ep.cid == state.player.current_cid;
-                    if ui.selectable_label(active, &ep.title).clicked() {
-                        state.open_video(ep.bvid.clone(), ep.cid);
-                    }
-                }
-            }
-
-            // Related videos with rounded cover thumbnails!
-            if state.settings.show_related_videos && !state.player.related.is_empty() {
                 ui.add_space(10.0);
-                ui.label(RichText::new("相关推荐").font(FontId::new(14.0, font_medium())).color(tokens.on_surface));
+                egui::Frame::NONE
+                    .fill(tokens.surface_container_low)
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("分 P 列表 ({})", detail.pages.len()))
+                                .font(FontId::new(14.0, font_medium()))
+                                .color(tokens.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        for p in &detail.pages {
+                            let active = p.cid == state.player.current_cid;
+                            if ui
+                                .selectable_label(active, format!("P{} {}", p.page, p.part))
+                                .clicked()
+                            {
+                                state.player.loading_title = p.part.clone();
+                                state.open_video(detail.bvid.clone(), p.cid);
+                            }
+                        }
+                    });
+            }
+
+            // UGC Season Collection Card (matching user's reference screenshot!)
+            if let Some(ref season) = detail.ugc_season {
+                ui.add_space(10.0);
+                let total_eps = season.episodes.len();
+                let cur_idx = season
+                    .episodes
+                    .iter()
+                    .position(|e| e.bvid == detail.bvid && (e.cid == state.player.current_cid || e.cid == 0))
+                    .map(|i| i + 1)
+                    .unwrap_or(1);
+                let mut pick_ep: Option<(String, i64, String)> = None;
+
+                egui::Frame::NONE
+                    .fill(tokens.surface_container_low)
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(0, 12))
+                    .show(ui, |ui| {
+                        // Header (padded horizontally)
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::symmetric(14, 0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&season.title)
+                                            .font(FontId::new(15.0, font_medium()))
+                                            .color(tokens.on_surface),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("({}/{})", cur_idx, total_eps))
+                                            .size(13.0)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}播放 · 简介", format_count(detail.view)))
+                                            .size(12.0)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let (sub_r, sub_resp) =
+                                            ui.allocate_exact_size(vec2(76.0, 26.0), Sense::click());
+                                        if sub_resp.clicked() {
+                                            trigger_m3_ripple(
+                                                ui.ctx(),
+                                                sub_resp.id,
+                                                sub_resp.interact_pointer_pos().unwrap_or(sub_r.center()),
+                                            );
+                                            state.show_toast(format!("已订阅合集「{}」", season.title));
+                                        }
+                                        let fill = if sub_resp.hovered() {
+                                            Color32::from_rgba_unmultiplied(
+                                                tokens.primary.r(),
+                                                tokens.primary.g(),
+                                                tokens.primary.b(),
+                                                30,
+                                            )
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        ui.painter().rect_filled(sub_r, CornerRadius::same(6), fill);
+                                        ui.painter().rect_stroke(
+                                            sub_r,
+                                            CornerRadius::same(6),
+                                            Stroke::new(1.2, tokens.primary),
+                                            StrokeKind::Inside,
+                                        );
+                                        paint_m3_ripple(ui.ctx(), ui.painter(), sub_resp.id, sub_r, tokens.primary);
+                                        ui.painter().text(
+                                            sub_r.center(),
+                                            Align2::CENTER_CENTER,
+                                            "订阅合集",
+                                            FontId::new(12.0, font_medium()),
+                                            tokens.primary,
+                                        );
+                                    });
+                                });
+                            });
+
+                        ui.add_space(8.0);
+                        // Scrollable episode rows
+                        egui::ScrollArea::vertical()
+                            .id_salt("ugc_season_list")
+                            .max_height(236.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (idx, ep) in season.episodes.iter().enumerate() {
+                                    let active = ep.bvid == detail.bvid
+                                        && (ep.cid == state.player.current_cid || ep.cid == 0);
+                                    let is_loading = state
+                                        .player
+                                        .loading_bvid
+                                        .as_deref()
+                                        .is_some_and(|b| b == ep.bvid);
+                                    let row_w = ui.available_width();
+                                    let (row_r, row_resp) =
+                                        ui.allocate_exact_size(vec2(row_w, 36.0), Sense::click());
+                                    let row_id = Id::new(("ugc-ep", idx, &ep.bvid));
+                                    if row_resp.clicked() {
+                                        trigger_m3_ripple(
+                                            ui.ctx(),
+                                            row_id,
+                                            row_resp.interact_pointer_pos().unwrap_or(row_r.center()),
+                                        );
+                                        pick_ep = Some((ep.bvid.clone(), ep.cid, ep.title.clone()));
+                                    }
+
+                                    // Active highlight tinted strip (matching screenshot)
+                                    let row_bg = if active || is_loading {
+                                        Color32::from_rgba_unmultiplied(
+                                            tokens.primary.r(),
+                                            tokens.primary.g(),
+                                            tokens.primary.b(),
+                                            38,
+                                        )
+                                    } else if row_resp.hovered() {
+                                        Color32::from_rgba_unmultiplied(
+                                            tokens.on_surface.r(),
+                                            tokens.on_surface.g(),
+                                            tokens.on_surface.b(),
+                                            16,
+                                        )
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    if row_bg != Color32::TRANSPARENT {
+                                        ui.painter().rect_filled(row_r, CornerRadius::same(4), row_bg);
+                                    }
+                                    paint_m3_ripple(ui.ctx(), ui.painter(), row_id, row_r, tokens.primary);
+
+                                    let mut left_x = row_r.left() + 14.0;
+                                    if active {
+                                        draw_m3_icon(
+                                            ui.painter(),
+                                            pos2(left_x + 6.0, row_r.center().y),
+                                            M3Icon::Equalizer,
+                                            tokens.primary,
+                                            12.0,
+                                        );
+                                        left_x += 20.0;
+                                    }
+
+                                    let dur_text = if is_loading {
+                                        "加载中".to_string()
+                                    } else if ep.duration_sec > 0 {
+                                        format_duration(ep.duration_sec)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let right_reserve = if dur_text.is_empty() { 14.0 } else { 54.0 };
+                                    if !dur_text.is_empty() {
+                                        ui.painter().text(
+                                            pos2(row_r.right() - 14.0, row_r.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            &dur_text,
+                                            FontId::proportional(12.0),
+                                            if is_loading {
+                                                tokens.primary
+                                            } else {
+                                                tokens.on_surface_variant
+                                            },
+                                        );
+                                    }
+
+                                    let max_chars = (((row_r.right() - right_reserve - left_x) / 13.0)
+                                        .floor() as usize)
+                                        .max(10);
+                                    let title_disp: String = if ep.title.chars().count() > max_chars {
+                                        format!(
+                                            "{}…",
+                                            ep.title.chars().take(max_chars.saturating_sub(1)).collect::<String>()
+                                        )
+                                    } else {
+                                        ep.title.clone()
+                                    };
+                                    let title_col = if active || is_loading {
+                                        tokens.primary
+                                    } else {
+                                        tokens.on_surface
+                                    };
+                                    ui.painter().text(
+                                        pos2(left_x, row_r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        title_disp,
+                                        FontId::new(13.0, font_medium()),
+                                        title_col,
+                                    );
+                                }
+                            });
+                    });
+
+                if let Some((bvid, cid, title)) = pick_ep {
+                    state.player.loading_title = title;
+                    state.open_video(bvid, cid);
+                }
+            }
+
+            // Related videos with rounded cover thumbnails + IMMEDIATE click ripple & loading feedback!
+            if state.settings.show_related_videos && !state.player.related.is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("相关推荐")
+                        .font(FontId::new(14.0, font_medium()))
+                        .color(tokens.on_surface),
+                );
                 ui.add_space(6.0);
                 let rel = state.player.related.clone();
-                let mut pick_rel: Option<(String, i64)> = None;
-                for v in rel.iter().take(20) {
+                let mut pick_rel: Option<(String, i64, String)> = None;
+                for (idx, v) in rel.iter().take(20).enumerate() {
                     let tex = state.request_image(&v.cover, ui.ctx());
-                    let resp = ui
-                        .horizontal(|ui| {
-                            let (thumb_rect, thumb_resp) =
-                                ui.allocate_exact_size(Vec2::new(112.0, 63.0), Sense::click());
-                            let r = CornerRadius::same(8);
-                            if let Some(tid) = tex {
-                                let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
-                                ui.painter().add(egui::Shape::Rect(
-                                    egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
-                                        .with_texture(tid, uv),
-                                ));
-                            } else {
-                                ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
-                            }
-                            if v.duration_sec > 0 {
-                                let ds = format_duration(v.duration_sec);
-                                let dg = ui.painter().layout_no_wrap(ds, FontId::proportional(10.0), Color32::WHITE);
-                                let pill = Rect::from_min_size(
-                                    Pos2::new(thumb_rect.right() - dg.size().x - 10.0, thumb_rect.bottom() - dg.size().y - 6.0),
-                                    dg.size() + Vec2::new(6.0, 2.0),
-                                );
-                                ui.painter().rect_filled(pill, CornerRadius::same(4), Color32::from_black_alpha(170));
-                                ui.painter().galley(pill.min + Vec2::new(3.0, 1.0), dg, Color32::WHITE);
-                            }
-                            if thumb_resp.clicked() {
-                                pick_rel = Some((v.bvid.clone(), v.cid));
-                            }
+                    let is_loading = state
+                        .player
+                        .loading_bvid
+                        .as_deref()
+                        .is_some_and(|b| b == v.bvid);
+                    let row_w = ui.available_width();
+                    let row_h = 72.0;
+                    let (row_rect, row_resp) =
+                        ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+                    let row_id = Id::new(("rel-card", idx, &v.bvid));
+                    if row_resp.clicked() {
+                        trigger_m3_ripple(
+                            ui.ctx(),
+                            row_id,
+                            row_resp.interact_pointer_pos().unwrap_or(row_rect.center()),
+                        );
+                        pick_rel = Some((v.bvid.clone(), v.cid, v.title.clone()));
+                    }
 
-                            ui.vertical(|ui| {
-                                let t_short: String = if v.title.chars().count() > 28 {
-                                    format!("{}…", v.title.chars().take(27).collect::<String>())
-                                } else {
-                                    v.title.clone()
-                                };
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(t_short)
-                                                .size(13.0)
-                                                .color(tokens.on_surface),
-                                        )
-                                        .wrap()
-                                        .sense(Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    pick_rel = Some((v.bvid.clone(), v.cid));
-                                }
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · 播放 {}",
-                                        v.author_name,
-                                        format_count(v.view_count)
-                                    ))
-                                    .size(11.0)
-                                    .color(tokens.on_surface_variant),
-                                );
-                            });
-                        })
-                        .response;
-                    let _ = resp;
-                    ui.add_space(6.0);
+                    let hov = spring(
+                        ui.ctx(),
+                        row_id.with("hov"),
+                        if row_resp.hovered() { STATE_HOVER } else { 0.0 },
+                        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                    );
+                    let bg = if is_loading {
+                        Color32::from_rgba_unmultiplied(
+                            tokens.primary.r(),
+                            tokens.primary.g(),
+                            tokens.primary.b(),
+                            36,
+                        )
+                    } else if hov > 0.002 {
+                        Md3Tokens::state_layer(tokens.surface, tokens.on_surface, hov)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(10), bg);
+                    }
+                    paint_m3_ripple(ui.ctx(), ui.painter(), row_id, row_rect, tokens.primary);
+
+                    // Thumbnail on left
+                    let thumb_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.top() + 4.5),
+                        vec2(112.0, 63.0),
+                    );
+                    let r = CornerRadius::same(8);
+                    if let Some(tid) = tex {
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        ui.painter().add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
+                                .with_texture(tid, uv),
+                        ));
+                    } else {
+                        ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
+                    }
+                    if v.duration_sec > 0 {
+                        let ds = format_duration(v.duration_sec);
+                        let dg = ui
+                            .painter()
+                            .layout_no_wrap(ds, FontId::proportional(10.0), Color32::WHITE);
+                        let pill = Rect::from_min_size(
+                            pos2(
+                                thumb_rect.right() - dg.size().x - 10.0,
+                                thumb_rect.bottom() - dg.size().y - 6.0,
+                            ),
+                            dg.size() + vec2(6.0, 2.0),
+                        );
+                        ui.painter().rect_filled(pill, CornerRadius::same(4), Color32::from_black_alpha(170));
+                        ui.painter().galley(pill.min + vec2(3.0, 1.0), dg, Color32::WHITE);
+                    }
+                    if is_loading {
+                        ui.painter().rect_filled(thumb_rect, r, Color32::from_black_alpha(130));
+                        ui.painter().text(
+                            thumb_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "加载中...",
+                            FontId::new(11.5, font_medium()),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    // Title + author on right
+                    let text_left = thumb_rect.right() + 8.0;
+                    let text_w = (row_rect.right() - text_left - 6.0).max(60.0);
+                    let t_short: String = if v.title.chars().count() > 28 {
+                        format!("{}…", v.title.chars().take(27).collect::<String>())
+                    } else {
+                        v.title.clone()
+                    };
+                    let title_galley = ui.painter().layout(
+                        t_short,
+                        FontId::new(12.5, font_medium()),
+                        if is_loading { tokens.primary } else { tokens.on_surface },
+                        text_w,
+                    );
+                    ui.painter().galley(
+                        pos2(text_left, row_rect.top() + 6.0),
+                        title_galley,
+                        if is_loading { tokens.primary } else { tokens.on_surface },
+                    );
+                    ui.painter().text(
+                        pos2(text_left, row_rect.bottom() - 10.0),
+                        Align2::LEFT_BOTTOM,
+                        format!("{} · {}", v.author_name, format_count(v.view_count)),
+                        FontId::proportional(11.0),
+                        tokens.on_surface_variant,
+                    );
+
+                    ui.add_space(4.0);
                 }
-                if let Some((bvid, cid)) = pick_rel {
+                if let Some((bvid, cid, title)) = pick_rel {
+                    state.player.loading_title = title;
                     state.open_video(bvid, cid);
                 }
             }
@@ -1073,13 +1855,25 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_sized(
-                [(ui.available_width() - 95.0).max(120.0), 30.0],
+                [(ui.available_width() - 78.0).max(120.0), 32.0],
                 egui::TextEdit::singleline(&mut state.player.comment_input).hint_text("发一条友善的评论..."),
             );
-            if ui.small_button("表情").clicked() {
+            if m3_icon_button(
+                ui,
+                tokens,
+                M3Icon::Emote,
+                state.player.show_emote_panel,
+                32.0,
+                "选择表情",
+            )
+            .clicked()
+            {
                 state.player.show_emote_panel = !state.player.show_emote_panel;
             }
-            if ui.button("发送").clicked() && !state.player.comment_input.trim().is_empty() && oid > 0 {
+            if m3_icon_button(ui, tokens, M3Icon::Send, false, 32.0, "发送评论").clicked()
+                && !state.player.comment_input.trim().is_empty()
+                && oid > 0
+            {
                 let msg = state.player.comment_input.trim().to_string();
                 state.player.comment_input.clear();
                 let (root, parent) = match state.player.reply_target.take() {
@@ -1110,47 +1904,87 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             });
         }
 
-        ui.separator();
+        ui.add_space(6.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let comments = state.player.comments.clone();
             for c in comments {
+                let avatar_tex = state.request_image(&c.avatar, ui.ctx());
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(8.0)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.link(RichText::new(&c.uname).strong().size(13.0)).clicked() {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if paint_circle_avatar(ui, tokens, avatar_tex, 30.0, &c.uname).clicked() {
                                 state.open_user_space(c.mid);
                             }
-                            if c.is_up {
-                                ui.label(RichText::new("UP").color(tokens.primary).strong().size(11.0));
-                            }
-                            if !c.location.is_empty() {
-                                ui.label(RichText::new(&c.location).size(11.0).color(tokens.on_surface_variant));
-                            }
-                        });
-                        ui.label(&c.message);
-                        ui.horizontal(|ui| {
-                            if ui.small_button(format!("赞 {}", c.like_count)).clicked() {
-                                state.send(AppCmd::LikeComment {
-                                    oid,
-                                    comment_type: 1,
-                                    rpid: c.rpid,
-                                    like: !c.is_liked,
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&c.uname)
+                                                    .font(FontId::new(13.0, font_medium()))
+                                                    .color(tokens.on_surface),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.open_user_space(c.mid);
+                                    }
+                                    if c.is_up {
+                                        ui.label(
+                                            RichText::new("UP")
+                                                .color(tokens.primary)
+                                                .strong()
+                                                .size(11.0),
+                                        );
+                                    }
+                                    if !c.location.is_empty() {
+                                        ui.label(
+                                            RichText::new(&c.location)
+                                                .size(11.0)
+                                                .color(tokens.on_surface_variant),
+                                        );
+                                    }
                                 });
-                            }
-                            if ui.small_button("回复").clicked() {
-                                state.player.reply_target = Some((c.rpid, c.rpid, c.uname.clone()));
-                                state.player.comment_input = format!("回复 @{} : ", c.uname);
-                            }
-                            if c.mid == state.nav_user.mid && ui.small_button("删除").clicked() {
-                                state.send(AppCmd::DeleteComment {
-                                    oid,
-                                    comment_type: 1,
-                                    rpid: c.rpid,
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(&c.message).size(13.0).color(tokens.on_surface));
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if m3_icon_text_button(
+                                        ui,
+                                        tokens,
+                                        M3Icon::ThumbUp,
+                                        &format!("{}", c.like_count),
+                                        c.is_liked,
+                                        "点赞评论",
+                                    )
+                                    .clicked()
+                                    {
+                                        state.send(AppCmd::LikeComment {
+                                            oid,
+                                            comment_type: 1,
+                                            rpid: c.rpid,
+                                            like: !c.is_liked,
+                                        });
+                                    }
+                                    if ui.small_button("回复").clicked() {
+                                        state.player.reply_target =
+                                            Some((c.rpid, c.rpid, c.uname.clone()));
+                                        state.player.comment_input = format!("回复 @{} : ", c.uname);
+                                    }
+                                    if c.mid == state.nav_user.mid && ui.small_button("删除").clicked() {
+                                        state.send(AppCmd::DeleteComment {
+                                            oid,
+                                            comment_type: 1,
+                                            rpid: c.rpid,
+                                        });
+                                    }
                                 });
-                            }
+                            });
                         });
                     });
                 ui.add_space(6.0);
@@ -1161,20 +1995,39 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
 
 fn render_live_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     if let Some(room) = state.player.live_room.clone() {
+        let face_tex = state.request_image(&room.face, ui.ctx());
         egui::Frame::NONE
             .fill(tokens.surface_container_low)
             .corner_radius(CornerRadius::same(12))
             .inner_margin(10.0)
             .show(ui, |ui| {
-                if ui.link(RichText::new(&room.uname).strong().size(15.0)).clicked() {
-                    state.open_user_space(room.uid);
-                }
-                ui.label(&room.title);
-                ui.label(
-                    RichText::new(format!("{} · {}", room.area_name, room.watched_text))
-                        .size(12.0)
-                        .color(tokens.on_surface_variant),
-                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if paint_circle_avatar(ui, tokens, face_tex, 36.0, &room.uname).clicked() {
+                        state.open_user_space(room.uid);
+                    }
+                    ui.vertical(|ui| {
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&room.uname)
+                                        .font(FontId::new(15.0, font_medium()))
+                                        .color(tokens.on_surface),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            state.open_user_space(room.uid);
+                        }
+                        ui.label(&room.title);
+                        ui.label(
+                            RichText::new(format!("{} · {}", room.area_name, room.watched_text))
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                        );
+                    });
+                });
             });
     }
     ui.separator();

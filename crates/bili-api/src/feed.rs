@@ -109,7 +109,19 @@ pub(crate) fn parse_video_item(v: &Value) -> VideoItem {
         cover: norm_url(&cover),
         author_name,
         author_mid,
-        author_face: norm_url(&val_str(&owner, "face")),
+        author_face: {
+            let f = val_str(&owner, "face");
+            if !f.is_empty() {
+                norm_url(&f)
+            } else {
+                let f2 = val_str(v, "face");
+                if !f2.is_empty() {
+                    norm_url(&f2)
+                } else {
+                    norm_url(&val_str(v, "upic"))
+                }
+            }
+        },
         duration_sec,
         view_count,
         danmaku_count,
