@@ -123,9 +123,14 @@ mod imp {
     }
 
     static PLAYER_PLACEMENT: OnceLock<Mutex<SavedWindowPlacement>> = OnceLock::new();
+    static MAIN_PLACEMENT: OnceLock<Mutex<SavedWindowPlacement>> = OnceLock::new();
 
     fn placement() -> &'static Mutex<SavedWindowPlacement> {
         PLAYER_PLACEMENT.get_or_init(|| Mutex::new(SavedWindowPlacement::default()))
+    }
+
+    fn main_placement() -> &'static Mutex<SavedWindowPlacement> {
+        MAIN_PLACEMENT.get_or_init(|| Mutex::new(SavedWindowPlacement::default()))
     }
 
     fn api() -> Option<&'static WinApi> {
@@ -562,6 +567,58 @@ mod imp {
         placement().lock().map(|s| s.maximized_active).unwrap_or(false)
     }
 
+    /// Clean borderless maximize/restore for the main window using `rc_work` (NO `SW_MAXIMIZE` -> ZERO blue border!).
+    pub fn toggle_main_window_maximize(dark_mode: bool) -> bool {
+        let Some(api) = api() else { return false };
+        let Some(hwnd) = find_process_window(true) else { return false };
+        let Ok(mut st) = main_placement().lock() else { return false };
+
+        unsafe {
+            if !st.maximized_active {
+                let mut r = RectWin::default();
+                if (api.get_window_rect)(hwnd, &mut r) != 0 {
+                    st.saved_rect = Some(r);
+                }
+                if let Some((_, work)) = get_monitor_rects(api, hwnd) {
+                    let _ = (api.set_window_pos)(
+                        hwnd,
+                        HWND_TOP,
+                        work.left,
+                        work.top,
+                        work.right - work.left,
+                        work.bottom - work.top,
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                    );
+                }
+                apply_dwm_borderless(api, hwnd, false, dark_mode, false);
+                st.maximized_active = true;
+            } else {
+                let r = st.saved_rect.take().unwrap_or(RectWin {
+                    left: 160,
+                    top: 90,
+                    right: 1440,
+                    bottom: 890,
+                });
+                let _ = (api.set_window_pos)(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(800),
+                    (r.bottom - r.top).max(520),
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+                apply_dwm_borderless(api, hwnd, true, dark_mode, false);
+                st.maximized_active = false;
+            }
+            st.maximized_active
+        }
+    }
+
+    pub fn is_main_window_maximized() -> bool {
+        main_placement().lock().map(|s| s.maximized_active).unwrap_or(false)
+    }
+
     pub fn reset_player_window_placement() {
         if let Ok(mut st) = placement().lock() {
             *st = SavedWindowPlacement::default();
@@ -586,11 +643,14 @@ mod imp {
     pub fn set_player_window_fullscreen(_fullscreen: bool, _dark_mode: bool) {}
     pub fn toggle_player_window_maximize(_dark_mode: bool) -> bool { false }
     pub fn is_player_window_maximized() -> bool { false }
+    pub fn toggle_main_window_maximize(_dark_mode: bool) -> bool { false }
+    pub fn is_main_window_maximized() -> bool { false }
     pub fn reset_player_window_placement() {}
     pub fn focus_main_window() {}
 }
 
 pub use imp::{
-    focus_main_window, is_player_window_maximized, reset_player_window_placement,
-    set_player_window_fullscreen, sync_windows_dwm_chrome, toggle_player_window_maximize,
+    focus_main_window, is_main_window_maximized, is_player_window_maximized,
+    reset_player_window_placement, set_player_window_fullscreen, sync_windows_dwm_chrome,
+    toggle_main_window_maximize, toggle_player_window_maximize,
 };

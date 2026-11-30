@@ -191,7 +191,7 @@ pub fn render_main_window(
             );
             let drag_resp = ui.interact(drag_rect, Id::new("bili-top-drag"), Sense::click_and_drag());
             if drag_resp.double_clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                crate::platform::toggle_main_window_maximize(tokens.is_dark);
             } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
@@ -244,7 +244,7 @@ pub fn render_main_window(
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
                         WindowChromeAction::ToggleMaximize => {
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                            crate::platform::toggle_main_window_maximize(tokens.is_dark);
                         }
                         WindowChromeAction::Close => {
                             ctx.send_viewport_cmd(ViewportCommand::Close);

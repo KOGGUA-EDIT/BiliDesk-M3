@@ -126,7 +126,8 @@ impl eframe::App for BiliDeskApp {
         }
 
         let screen_rect = ctx.screen_rect();
-        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let is_maximized = platform::is_main_window_maximized()
+            || ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let win_rect = screen_rect;
         let win_radius: u8 = if is_maximized { 0 } else { 14 };
         let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.033);
