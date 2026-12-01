@@ -95,9 +95,11 @@ pub struct HoverPreviewState {
     pub bvid: String,
     pub cid: i64,
     pub started_at: Instant,
+    pub last_seen_at: Instant,
     pub requested: bool,
+    pub stream_loaded: bool,
     pub scrub_frac: Option<f32>,
-    pub last_ptr_x: f32,
+    pub subtitle_cues: Vec<SubtitleCue>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -222,6 +224,7 @@ pub enum AppCmd {
     DislikeComment { target: CommentTarget, oid: i64, comment_type: i32, rpid: i64, dislike: bool },
     DeleteComment { target: CommentTarget, oid: i64, comment_type: i32, rpid: i64 },
     LoadCardVideoshot { aid: i64, cid: i64 },
+    LoadCardHoverPreview { aid: i64, bvid: String, cid: i64 },
     FetchUpFace(i64),
     LoadEmotes,
     LoadSubtitleTrack(SubtitleTrack),
@@ -314,6 +317,13 @@ pub enum AppEvt {
     SubRepliesLoaded { target: CommentTarget, root_rpid: i64, page: i32, replies: Vec<CommentItem> },
     CommentActionResult { target: CommentTarget, rpid: i64, ok: bool, err: Option<String>, deleted: bool },
     CardVideoshotLoaded { aid: i64, data: Option<VideoshotData> },
+    CardHoverPreviewReady {
+        aid: i64,
+        bvid: String,
+        playurl: Option<PlayUrlResult>,
+        videoshot: Option<VideoshotData>,
+        subtitle_cues: Vec<SubtitleCue>,
+    },
     UpFaceLoaded { mid: i64, face: String },
     EmotesLoaded(Vec<EmotePackage>),
     SubtitleCuesLoaded { track: SubtitleTrack, cues: Vec<SubtitleCue> },
@@ -766,13 +776,18 @@ pub struct AppState {
     pub qr_loaded_gen: u64,
     pub anchor_filter_btn: Option<egui::Rect>,
 
-    // YouTube-style hover preview (videoshot storyboard), card `⋮` menu, UP avatar fallback cache
+    // YouTube-style hover video preview (reusable lightweight libmpv + videoshot scrub + CC), card `⋮` menu, UP avatar & followed cache
     pub hover_preview: Option<HoverPreviewState>,
+    pub hover_mpv: Option<Arc<MpvPlayer>>,
+    pub hover_renderer: Arc<parking_lot::Mutex<crate::video::VideoTextureRenderer>>,
+    pub hover_muted: bool,
+    pub hover_cc_enabled: bool,
     pub videoshot_cache: HashMap<i64, Option<VideoshotData>>,
     pub pending_videoshots: HashSet<i64>,
     pub card_menu_open: Option<(String, egui::Pos2)>,
     pub up_face_cache: HashMap<i64, String>,
     pub pending_up_faces: HashSet<i64>,
+    pub followed_mids: HashSet<i64>,
 
     // Native in-app Dynamic Comments Drawer & Lightbox Image Viewer
     pub dyn_comments: DynamicCommentsState,
@@ -986,11 +1001,16 @@ impl AppState {
             qr_loaded_gen: 0,
             anchor_filter_btn: None,
             hover_preview: None,
+            hover_mpv: None,
+            hover_renderer: Arc::new(parking_lot::Mutex::new(crate::video::VideoTextureRenderer::default())),
+            hover_muted: true,
+            hover_cc_enabled: false,
             videoshot_cache: HashMap::new(),
             pending_videoshots: HashSet::new(),
             card_menu_open: None,
             up_face_cache: HashMap::new(),
             pending_up_faces: HashSet::new(),
+            followed_mids: HashSet::new(),
             dyn_comments: DynamicCommentsState::default(),
             image_viewer: ImageViewerState::default(),
         };
@@ -1377,6 +1397,79 @@ impl AppState {
         }
     }
 
+    /// Stop active hover preview playback immediately (e.g. pointer leaves card or main player opens).
+    pub fn stop_hover_preview(&mut self) {
+        self.hover_preview = None;
+        if let Some(ref mpv) = self.hover_mpv {
+            let _ = mpv.set_mute(true);
+            let _ = mpv.stop();
+        }
+        self.hover_renderer.lock().clear();
+    }
+
+    /// Start playing a fetched hover preview stream in the reusable lightweight `hover_mpv` instance.
+    fn start_hover_mpv_from_playurl(&mut self, bvid: &str, playurl: &PlayUrlResult) {
+        if self.player.window_open {
+            return;
+        }
+        if self.hover_mpv.is_none() {
+            if let Ok(p) = MpvPlayer::new("no") {
+                let _ = p.set_mute(self.hover_muted);
+                let _ = p.set_volume(self.settings.player_volume);
+                self.hover_mpv = Some(p);
+            }
+        }
+        let Some(ref mpv) = self.hover_mpv else {
+            return;
+        };
+        let headers = MediaHeaders {
+            referer: format!("https://www.bilibili.com/video/{}", bvid),
+            ..Default::default()
+        };
+        let preferred_host = self.settings.effective_cdn_host();
+        let _ = mpv.set_mute(self.hover_muted);
+        let _ = mpv.set_volume(self.settings.player_volume);
+        self.hover_renderer.lock().clear();
+
+        // Pick lowest/fastest video stream (<=480P) for instant hover preview start!
+        let v_stream = playurl
+            .video_streams
+            .iter()
+            .filter(|s| s.id <= 32)
+            .max_by_key(|s| s.id)
+            .or_else(|| playurl.video_streams.iter().min_by_key(|s| s.id));
+        if let Some(vs) = v_stream {
+            let mut v_urls = vec![vs.base_url.clone()];
+            v_urls.extend(vs.backup_urls.clone());
+            let v_filtered = if self.settings.block_pcdn {
+                filter_cdn_urls(&v_urls, preferred_host)
+            } else {
+                v_urls
+            };
+            if let Some(v_first) = v_filtered.first() {
+                let a_url = playurl
+                    .audio_streams
+                    .iter()
+                    .min_by_key(|a| a.bandwidth)
+                    .and_then(|a| {
+                        let mut a_urls = vec![a.base_url.clone()];
+                        a_urls.extend(a.backup_urls.clone());
+                        let af = if self.settings.block_pcdn {
+                            filter_cdn_urls(&a_urls, preferred_host)
+                        } else {
+                            a_urls
+                        };
+                        af.into_iter().next()
+                    });
+                let _ = mpv.load_dash(v_first, a_url.as_deref(), None, &headers);
+                return;
+            }
+        }
+        if let Some(ref durl) = playurl.durl_url {
+            let _ = mpv.load_dash(durl, None, None, &headers);
+        }
+    }
+
     /// Optimistic comment Like toggle (handles both top-level and sub-replies!).
     pub fn toggle_comment_like(&mut self, oid: i64, comment_type: i32, rpid: i64) {
         if !self.nav_user.is_login {
@@ -1709,8 +1802,12 @@ impl AppState {
             match ev {
                 AppEvt::Toast(msg) => self.show_toast(msg),
                 AppEvt::NavLoaded(info) => {
+                    let logged_in = info.is_login;
                     self.nav_user = info;
                     let _ = SessionStore::save(&self.paths, &self.client.cookies());
+                    if logged_in && self.dynamic_portal.is_empty() {
+                        self.send(AppCmd::LoadDynamicPortal);
+                    }
                 }
                 AppEvt::QrGenerated(sess) => {
                     self.qr_session = Some(sess);
@@ -1878,6 +1975,9 @@ impl AppState {
                         }
                     }
                     for u in &mut ups {
+                        if u.mid > 0 {
+                            self.followed_mids.insert(u.mid);
+                        }
                         if let Some(&read_ts) = self.settings.dynamic_read_ts.get(&u.mid) {
                             let has_newer = latest_by_mid
                                 .get(&u.mid)
@@ -2029,7 +2129,14 @@ impl AppState {
                 }
                 AppEvt::SpaceCollectionsLoaded(c) => self.space_collections = c,
                 AppEvt::CollectionArchivesLoaded { items, .. } => self.collection_archives = items,
-                AppEvt::FollowingsLoaded { items, .. } => self.center_followings = items,
+                AppEvt::FollowingsLoaded { items, .. } => {
+                    for u in &items {
+                        if u.mid > 0 {
+                            self.followed_mids.insert(u.mid);
+                        }
+                    }
+                    self.center_followings = items;
+                }
                 AppEvt::FollowersLoaded { items, .. } => self.center_followers = items,
                 AppEvt::BlacklistImported(names) => {
                     let mut added = 0;
@@ -2349,6 +2456,34 @@ impl AppState {
                     }
                     self.videoshot_cache.insert(aid, data);
                 }
+                AppEvt::CardHoverPreviewReady {
+                    aid,
+                    bvid,
+                    playurl,
+                    videoshot,
+                    subtitle_cues,
+                } => {
+                    self.pending_videoshots.remove(&aid);
+                    if let Some(vs) = videoshot {
+                        if self.videoshot_cache.len() > 64 {
+                            self.videoshot_cache.clear();
+                        }
+                        self.videoshot_cache.insert(aid, Some(vs));
+                    }
+                    let still_same = self
+                        .hover_preview
+                        .as_ref()
+                        .is_some_and(|hp| hp.aid == aid);
+                    if still_same && !self.player.window_open {
+                        if let Some(ref mut hp) = self.hover_preview {
+                            hp.subtitle_cues = subtitle_cues;
+                            hp.stream_loaded = playurl.is_some();
+                        }
+                        if let Some(pu) = playurl {
+                            self.start_hover_mpv_from_playurl(&bvid, &pu);
+                        }
+                    }
+                }
                 AppEvt::UpFaceLoaded { mid, face } => {
                     self.pending_up_faces.remove(&mid);
                     if self.up_face_cache.len() > 500 {
@@ -2481,6 +2616,7 @@ impl AppState {
         if bvid.is_empty() {
             return;
         }
+        self.stop_hover_preview();
         let was_open = self.player.window_open && !self.player.closing;
         self.player.loading_bvid = Some(bvid.clone());
         self.player.desc_expanded = false;
@@ -2512,6 +2648,7 @@ impl AppState {
         if room_id <= 0 {
             return;
         }
+        self.stop_hover_preview();
         let was_open = self.player.window_open && !self.player.closing;
         self.player.clear_video_frame_requested = true;
         self.player.closing = false;
@@ -2536,6 +2673,7 @@ impl AppState {
     }
 
     pub fn open_local(&mut self, path: PathBuf) {
+        self.stop_hover_preview();
         let was_open = self.player.window_open && !self.player.closing;
         self.player.clear_video_frame_requested = true;
         self.player.closing = false;
@@ -3317,6 +3455,51 @@ async fn handle_cmd(
         AppCmd::LoadCardVideoshot { aid, cid } => {
             let data = client.get_videoshot(aid, cid).await.ok().filter(|v| !v.images.is_empty());
             send(AppEvt::CardVideoshotLoaded { aid, data });
+        }
+        AppCmd::LoadCardHoverPreview { aid, bvid, cid } => {
+            let real_cid = if cid > 0 {
+                cid
+            } else if !bvid.is_empty() {
+                client.get_video_detail(&bvid).await.map(|d| d.cid).unwrap_or(0)
+            } else {
+                0
+            };
+            let (pu_res, vs_res, v2_res) = tokio::join!(
+                async {
+                    if !bvid.is_empty() && real_cid > 0 {
+                        client.get_playurl(&bvid, real_cid, 32).await.ok()
+                    } else {
+                        None
+                    }
+                },
+                client.get_videoshot(aid, real_cid),
+                async {
+                    if !bvid.is_empty() && real_cid > 0 {
+                        client.get_player_v2_meta(&bvid, real_cid).await.ok()
+                    } else {
+                        None
+                    }
+                }
+            );
+            let mut subtitle_cues = Vec::new();
+            if let Some((subs, _, _)) = v2_res {
+                if let Some(tr) = subs
+                    .iter()
+                    .find(|t| t.lan.contains("zh") || t.lan.contains("ai-zh"))
+                    .or_else(|| subs.first())
+                {
+                    if let Ok(cues) = client.fetch_subtitle_cues(&tr.url).await {
+                        subtitle_cues = cues;
+                    }
+                }
+            }
+            send(AppEvt::CardHoverPreviewReady {
+                aid,
+                bvid,
+                playurl: pu_res,
+                videoshot: vs_res.ok().filter(|v| !v.images.is_empty()),
+                subtitle_cues,
+            });
         }
         AppCmd::FetchUpFace(mid) => {
             let face = client.get_user_face(mid).await.unwrap_or_default();

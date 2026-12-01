@@ -9,18 +9,18 @@ use std::time::{Duration, Instant};
 use bili_api::{BangumiItem, LiveRoomItem, VideoItem, PARTITIONS};
 use bili_core::{format_bytes, format_count, format_duration, should_filter_video};
 use egui::{
-    Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Sense, Vec2,
-    ViewportCommand, pos2, vec2,
+    Align2, Area, Color32, CornerRadius, FontId, Id, Order, Rect, RichText, Sense, Stroke,
+    StrokeKind, Vec2, ViewportCommand, pos2, vec2,
 };
 
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
     M3BtnVariant, M3Icon, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction,
-    build_highlighted_layout_job, draw_m3_icon, draw_mini_danmaku_icon, draw_mini_play_icon,
-    draw_window_controls, font_medium, lerp_color, m3_button, m3_expandable_search_bar_anchored,
-    m3_icon_button, m3_nav_rail, paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple,
-    STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM,
-    TYPE_LABEL_SMALL,
+    build_highlighted_layout_job, draw_followed_check_badge, draw_hollow_play_triangle,
+    draw_m3_icon, draw_window_controls, font_medium, lerp_color, m3_button,
+    m3_expandable_search_bar_anchored, m3_icon_button, m3_nav_rail, paint_m3_ripple_rounded,
+    spring, spring_reset, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL,
+    TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub fn switch_page(state: &mut AppState, ctx: &egui::Context, next: PageKey) {
     if state.page == next && state.embedded_stack.is_empty() {
         return;
     }
+    state.stop_hover_preview();
     let dir = if page_order_index(next) >= page_order_index(state.page) {
         1.0
     } else {
@@ -255,6 +256,7 @@ pub fn render_main_window(
                             crate::platform::toggle_main_window_maximize(tokens.is_dark);
                         }
                         WindowChromeAction::Close => {
+                            state.stop_hover_preview();
                             state.player.window_open = false;
                             state.player.closing = false;
                             if let Some(cancel) = state.player.live_ws_cancel.take() {
@@ -1464,7 +1466,7 @@ pub fn render_video_grid_hl(
     let mut add_wl: Option<i64> = None;
     let mut block_up: Option<String> = None;
     let mut copy_link: Option<String> = None;
-    let mut hovered_card_now: Option<(i64, String, i64, Rect)> = None;
+    let mut hovered_card_now: Option<(i64, String, i64)> = None;
     let mut menu_video_item: Option<(VideoItem, String)> = None;
 
     for row in filtered.chunks(cols) {
@@ -1486,6 +1488,8 @@ pub fn render_video_grid_hl(
                 let card_alpha = state.card_fade_alpha(&fade_key, ui.ctx());
                 let cover_tex = state.request_image(&v.cover, ui.ctx());
                 let face_tex = state.resolve_up_face(v.author_mid, &v.author_face, ui.ctx());
+                let is_followed = v.is_followed
+                    || (v.author_mid > 0 && state.followed_mids.contains(&v.author_mid));
 
                 if state
                     .card_menu_open
@@ -1547,22 +1551,138 @@ pub fn render_video_grid_hl(
                         }
                         ui.set_width(card_w);
 
-                        // 1. Clean 16:9 Thumbnail (with live Videoshot Hover Preview!)
+                        // 1. Clean 16:9 Thumbnail with YouTube-exact Hover Preview:
+                        // - Auto-plays smoothly without cursor jumping;
+                        // - Only dragging/clicking the bottom progress bar controls progress (with mini storyboard popup!);
+                        // - Top-right Volume mute/unmute & CC subtitle toggle buttons!
                         let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
-                        let thumb_resp =
-                            ui.interact(thumb_rect, card_id.with("thumb"), Sense::click());
                         let r = CornerRadius::same(12);
-
-                        if thumb_resp.hovered() && v.aid > 0 {
-                            hovered_card_now = Some((v.aid, resolved_bvid.clone(), v.cid, thumb_rect));
+                        let ptr_in_thumb = ui
+                            .ctx()
+                            .pointer_latest_pos()
+                            .is_some_and(|p| thumb_rect.contains(p))
+                            && ui.rect_contains_pointer(thumb_rect);
+                        if ptr_in_thumb && v.aid > 0 && !state.player.window_open {
+                            hovered_card_now = Some((v.aid, resolved_bvid.clone(), v.cid));
                         }
 
-                        // Check if live Videoshot hover preview is ready for this card
+                        let is_preview_target = state.hover_preview.as_ref().is_some_and(|hp| {
+                            hp.aid == v.aid
+                                && hp.started_at.elapsed().as_secs_f32() >= 0.40
+                                && !state.player.window_open
+                        });
+
+                        // Interactive overlay rects (registered BEFORE main thumbnail click so buttons & scrub bar take priority!)
+                        let mut overlay_consumed_click = false;
+                        let vol_rect = Rect::from_min_size(
+                            pos2(thumb_rect.right() - 38.0, thumb_rect.top() + 8.0),
+                            vec2(30.0, 30.0),
+                        );
+                        let cc_rect = Rect::from_min_size(
+                            pos2(thumb_rect.right() - 38.0, thumb_rect.top() + 44.0),
+                            vec2(30.0, 24.0),
+                        );
+                        let bar_hit_rect = Rect::from_min_max(
+                            pos2(thumb_rect.left() + 6.0, thumb_rect.bottom() - 16.0),
+                            pos2(thumb_rect.right() - 6.0, thumb_rect.bottom()),
+                        );
+
+                        let mut bar_hovered = false;
+                        let mut bar_hover_frac: Option<f32> = None;
+                        let mut bar_seek_frac: Option<f32> = None;
+                        let mut vol_resp_opt = None;
+                        let mut cc_resp_opt = None;
+
+                        if is_preview_target {
+                            let vol_resp = ui.interact(vol_rect, card_id.with("p_vol"), Sense::click());
+                            if vol_resp.clicked() {
+                                overlay_consumed_click = true;
+                                state.hover_muted = !state.hover_muted;
+                                if let Some(ref mpv) = state.hover_mpv {
+                                    let _ = mpv.set_mute(state.hover_muted);
+                                    let _ = mpv.set_volume(state.settings.player_volume);
+                                }
+                            }
+                            vol_resp_opt = Some(vol_resp);
+
+                            let cc_resp = ui.interact(cc_rect, card_id.with("p_cc"), Sense::click());
+                            if cc_resp.clicked() {
+                                overlay_consumed_click = true;
+                                state.hover_cc_enabled = !state.hover_cc_enabled;
+                            }
+                            cc_resp_opt = Some(cc_resp);
+
+                            let bar_resp =
+                                ui.interact(bar_hit_rect, card_id.with("p_bar"), Sense::click_and_drag());
+                            if bar_resp.hovered() || bar_resp.dragged() {
+                                bar_hovered = true;
+                                if let Some(ptr) = ui.ctx().pointer_latest_pos() {
+                                    let f = ((ptr.x - bar_hit_rect.left())
+                                        / bar_hit_rect.width().max(1.0))
+                                    .clamp(0.0, 0.999);
+                                    bar_hover_frac = Some(f);
+                                    if bar_resp.clicked() || bar_resp.dragged() {
+                                        overlay_consumed_click = true;
+                                        bar_seek_frac = Some(f);
+                                    }
+                                }
+                            }
+                        }
+
+                        let thumb_resp =
+                            ui.interact(thumb_rect, card_id.with("thumb"), Sense::click());
+
+                        // Apply seek ONLY when user explicitly clicked or dragged the bottom progress bar!
+                        if let Some(sf) = bar_seek_frac {
+                            let dur = state
+                                .hover_mpv
+                                .as_ref()
+                                .map(|m| m.state().duration)
+                                .filter(|&d| d > 0.5)
+                                .unwrap_or(v.duration_sec.max(1) as f64);
+                            let target_sec = sf as f64 * dur;
+                            if let Some(ref mpv) = state.hover_mpv {
+                                let _ = mpv.seek_absolute_fast(target_sec);
+                            }
+                            if let Some(ref mut hp) = state.hover_preview {
+                                hp.scrub_frac = Some(sf);
+                            }
+                        }
+
+                        // Paint thumbnail layer: Live hover video frame -> Videoshot fallback -> Static cover
                         let mut preview_drawn = false;
-                        let mut preview_frac: Option<f32> = None;
-                        let mut preview_sec: Option<i64> = None;
-                        if let Some(ref hp) = state.hover_preview {
-                            if hp.aid == v.aid && hp.started_at.elapsed().as_secs_f32() >= 0.35 {
+                        let mut cur_frac: Option<f32> = None;
+                        let mut cur_sec: f64 = 0.0;
+                        let mut total_dur: f64 = v.duration_sec.max(1) as f64;
+
+                        if is_preview_target {
+                            // 1) Try live libmpv software video frame first!
+                            if let Some(ref mpv) = state.hover_mpv.clone() {
+                                let mpv_st = mpv.state();
+                                if mpv_st.duration > 0.5 {
+                                    total_dur = mpv_st.duration;
+                                }
+                                if !mpv_st.idle {
+                                    if let Some((vtid, _)) = state
+                                        .hover_renderer
+                                        .lock()
+                                        .update_and_get(ui.ctx(), mpv, 480, 270, false)
+                                    {
+                                        let uv = cover_aspect_uv(ui.ctx(), vtid, thumb_rect);
+                                        ui.painter().add(egui::Shape::Rect(
+                                            egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
+                                                .with_texture(vtid, uv),
+                                        ));
+                                        preview_drawn = true;
+                                        cur_sec = mpv_st.position.max(0.0);
+                                        cur_frac = Some((cur_sec / total_dur.max(0.1)).clamp(0.0, 1.0) as f32);
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                            }
+
+                            // 2) Seamless fallback to auto-playing Videoshot storyboard while video stream starts!
+                            if !preview_drawn {
                                 if let Some(Some(vs)) = state.videoshot_cache.get(&v.aid).cloned() {
                                     let per_sheet = (vs.img_x_len.max(1) * vs.img_y_len.max(1)) as usize;
                                     let total_frames = if !vs.index_sec.is_empty() {
@@ -1571,12 +1691,17 @@ pub fn render_video_grid_hl(
                                         vs.images.len() * per_sheet
                                     };
                                     if total_frames > 0 && !vs.images.is_empty() {
-                                        let frac = if let Some(sf) = hp.scrub_frac {
+                                        let frac = if let Some(sf) =
+                                            state.hover_preview.as_ref().and_then(|hp| hp.scrub_frac)
+                                        {
                                             sf.clamp(0.0, 0.999)
                                         } else {
-                                            let elapsed = (hp.started_at.elapsed().as_secs_f32() - 0.35).max(0.0);
-                                            // Auto-advance smoothly across storyboard (~2.2 frames/sec)
-                                            let cycle = (total_frames as f32 / 2.2).clamp(4.0, 28.0);
+                                            let elapsed = state
+                                                .hover_preview
+                                                .as_ref()
+                                                .map(|hp| (hp.started_at.elapsed().as_secs_f32() - 0.40).max(0.0))
+                                                .unwrap_or(0.0);
+                                            let cycle = (total_frames as f32 / 1.8).clamp(6.0, 32.0);
                                             (elapsed % cycle) / cycle
                                         };
                                         let frame_idx = ((frac * total_frames as f32).floor() as usize)
@@ -1598,18 +1723,13 @@ pub fn render_video_grid_hl(
                                                     .with_texture(sheet_tid, uv),
                                             ));
                                             preview_drawn = true;
-                                            preview_frac = Some(frac);
-                                            preview_sec = vs
+                                            cur_frac = Some(frac);
+                                            cur_sec = vs
                                                 .index_sec
                                                 .get(frame_idx)
                                                 .copied()
-                                                .or_else(|| {
-                                                    if v.duration_sec > 0 {
-                                                        Some((frac * v.duration_sec as f32) as i64)
-                                                    } else {
-                                                        None
-                                                    }
-                                                });
+                                                .map(|s| s as f64)
+                                                .unwrap_or(frac as f64 * total_dur);
                                             ui.ctx().request_repaint();
                                         }
                                     }
@@ -1629,52 +1749,170 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        // YouTube-style sleek bottom preview progress bar when hover-previewing!
-                        if let Some(frac) = preview_frac {
-                            let bar_h = 3.5_f32;
-                            let bar_rect = Rect::from_min_max(
-                                pos2(thumb_rect.left() + 4.0, thumb_rect.bottom() - bar_h - 1.0),
-                                pos2(thumb_rect.right() - 4.0, thumb_rect.bottom() - 1.0),
+                        // YouTube Hover Overlays: Top-right Volume & CC buttons + Live CC captions + Interactive bottom progress bar!
+                        if is_preview_target {
+                            // Top-right Volume / Mute circular pill
+                            let vol_hov = vol_resp_opt.as_ref().is_some_and(|r| r.hovered());
+                            ui.painter().rect_filled(
+                                vol_rect,
+                                CornerRadius::same(15),
+                                Color32::from_rgba_unmultiplied(12, 12, 16, if vol_hov { 225 } else { 175 }),
+                            );
+                            draw_m3_icon(
+                                ui.painter(),
+                                vol_rect.center(),
+                                if state.hover_muted { M3Icon::VolumeMute } else { M3Icon::Volume },
+                                Color32::WHITE,
+                                15.0,
+                            );
+                            if let Some(vr) = vol_resp_opt {
+                                vr.on_hover_text(if state.hover_muted { "取消静音" } else { "静音" });
+                            }
+
+                            // Top-right CC Subtitle badge pill (white fill when ON, dark translucent when OFF!)
+                            let cc_hov = cc_resp_opt.as_ref().is_some_and(|r| r.hovered());
+                            let (cc_bg, cc_fg) = if state.hover_cc_enabled {
+                                (Color32::from_rgba_unmultiplied(255, 255, 255, 238), Color32::from_rgb(18, 18, 22))
+                            } else {
+                                (Color32::from_rgba_unmultiplied(12, 12, 16, if cc_hov { 225 } else { 175 }), Color32::WHITE)
+                            };
+                            ui.painter().rect_filled(cc_rect, CornerRadius::same(6), cc_bg);
+                            draw_m3_icon(ui.painter(), cc_rect.center(), M3Icon::Subtitle, cc_fg, 16.0);
+                            if let Some(cr) = cc_resp_opt {
+                                cr.on_hover_text(if state.hover_cc_enabled { "关闭 CC 字幕" } else { "开启 CC 字幕" });
+                            }
+
+                            // Live CC subtitle caption box near bottom of thumbnail
+                            if state.hover_cc_enabled {
+                                if let Some(ref hp) = state.hover_preview {
+                                    if let Some(cue) = hp
+                                        .subtitle_cues
+                                        .iter()
+                                        .find(|c| cur_sec >= c.from_sec && cur_sec <= c.to_sec)
+                                    {
+                                        let sub_w = (thumb_rect.width() - 28.0).max(80.0);
+                                        let sg = ui.painter().layout(
+                                            cue.content.clone(),
+                                            FontId::new(tokens.fs(12.0), font_medium()),
+                                            Color32::WHITE,
+                                            sub_w,
+                                        );
+                                        let box_sz = sg.size() + vec2(14.0, 8.0);
+                                        let cap_rect = Rect::from_min_size(
+                                            pos2(
+                                                thumb_rect.left() + 10.0,
+                                                (thumb_rect.bottom() - box_sz.y - 18.0).max(thumb_rect.top() + 8.0),
+                                            ),
+                                            box_sz,
+                                        );
+                                        ui.painter().rect_filled(
+                                            cap_rect,
+                                            CornerRadius::same(6),
+                                            Color32::from_black_alpha(188),
+                                        );
+                                        ui.painter().galley(cap_rect.min + vec2(7.0, 4.0), sg, Color32::WHITE);
+                                    }
+                                }
+                            }
+
+                            // Interactive bottom progress bar (YouTube red-accent + thumb knob on bar hover/drag!)
+                            let track_h = if bar_hovered { 4.5_f32 } else { 3.0_f32 };
+                            let track_y = thumb_rect.bottom() - 6.0;
+                            let track_rect = Rect::from_min_max(
+                                pos2(bar_hit_rect.left(), track_y - track_h * 0.5),
+                                pos2(bar_hit_rect.right(), track_y + track_h * 0.5),
                             );
                             ui.painter().rect_filled(
-                                bar_rect,
+                                track_rect,
                                 CornerRadius::same(2),
-                                Color32::from_white_alpha(90),
+                                Color32::from_white_alpha(95),
                             );
-                            let fill_w = (bar_rect.width() * frac.clamp(0.02, 1.0)).max(6.0);
-                            let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
-                            ui.painter().rect_filled(fill_rect, CornerRadius::same(2), tokens.primary);
-
-                            // Top-right subtle "预览 · 01:23" pill
-                            if let Some(sec) = preview_sec {
-                                let badge = format!("预览 {}", format_duration(sec));
-                                let bg_g = ui.painter().layout_no_wrap(
-                                    badge,
-                                    FontId::new(tokens.fs(10.5), font_medium()),
-                                    Color32::WHITE,
-                                );
-                                let pill = Rect::from_min_size(
-                                    pos2(thumb_rect.right() - bg_g.size().x - 18.0, thumb_rect.top() + 8.0),
-                                    bg_g.size() + vec2(10.0, 4.0),
-                                );
+                            let disp_frac = bar_hover_frac.or(cur_frac).unwrap_or(0.0).clamp(0.0, 1.0);
+                            if disp_frac > 0.002 {
+                                let fill_w = (track_rect.width() * disp_frac).max(4.0);
+                                let fill_rect = Rect::from_min_size(track_rect.min, vec2(fill_w, track_h));
                                 ui.painter().rect_filled(
-                                    pill,
-                                    CornerRadius::same(6),
-                                    Color32::from_black_alpha(180),
+                                    fill_rect,
+                                    CornerRadius::same(2),
+                                    Color32::from_rgb(0xFF, 0x1E, 0x4D),
                                 );
-                                ui.painter().galley(pill.min + vec2(5.0, 2.0), bg_g, Color32::WHITE);
+                            }
+                            if bar_hovered {
+                                let knob_x = track_rect.left() + track_rect.width() * disp_frac;
+                                ui.painter().circle_filled(
+                                    pos2(knob_x, track_y),
+                                    5.5,
+                                    Color32::from_rgb(0xFF, 0x1E, 0x4D),
+                                );
+                                // Floating YouTube-style mini storyboard preview box above the scrub bar!
+                                if let Some(hf) = bar_hover_frac {
+                                    let preview_sec = (hf as f64 * total_dur).round() as i64;
+                                    let mini_w = 112.0_f32.min(thumb_rect.width() - 16.0);
+                                    let mini_h = (mini_w * 9.0 / 16.0).round();
+                                    let cx = knob_x.clamp(
+                                        thumb_rect.left() + mini_w * 0.5 + 8.0,
+                                        thumb_rect.right() - mini_w * 0.5 - 8.0,
+                                    );
+                                    let mini_rect = Rect::from_min_size(
+                                        pos2(cx - mini_w * 0.5, (track_y - mini_h - 26.0).max(thumb_rect.top() + 6.0)),
+                                        vec2(mini_w, mini_h),
+                                    );
+                                    ui.painter().rect_filled(mini_rect, CornerRadius::same(6), Color32::from_rgb(16, 16, 20));
+                                    if let Some(Some(vs)) = state.videoshot_cache.get(&v.aid).cloned() {
+                                        let per_sheet = (vs.img_x_len.max(1) * vs.img_y_len.max(1)) as usize;
+                                        let total_frames = if !vs.index_sec.is_empty() {
+                                            vs.index_sec.len()
+                                        } else {
+                                            vs.images.len() * per_sheet
+                                        };
+                                        if total_frames > 0 && !vs.images.is_empty() {
+                                            let fi = ((hf * total_frames as f32).floor() as usize).min(total_frames - 1);
+                                            let si = (fi / per_sheet).min(vs.images.len() - 1);
+                                            let ins = fi % per_sheet;
+                                            let col = ins % vs.img_x_len.max(1) as usize;
+                                            let row_i = ins / vs.img_x_len.max(1) as usize;
+                                            if let Some(stid) = state.request_image_original(&vs.images[si], ui.ctx()) {
+                                                let uv = Rect::from_min_max(
+                                                    pos2(col as f32 / vs.img_x_len.max(1) as f32, row_i as f32 / vs.img_y_len.max(1) as f32),
+                                                    pos2((col + 1) as f32 / vs.img_x_len.max(1) as f32, (row_i + 1) as f32 / vs.img_y_len.max(1) as f32),
+                                                );
+                                                ui.painter().add(egui::Shape::Rect(
+                                                    egui::epaint::RectShape::filled(mini_rect, CornerRadius::same(6), Color32::WHITE)
+                                                        .with_texture(stid, uv),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    ui.painter().rect_stroke(
+                                        mini_rect,
+                                        CornerRadius::same(6),
+                                        Stroke::new(1.5_f32, Color32::WHITE),
+                                        StrokeKind::Outside,
+                                    );
+                                    let ts_g = ui.painter().layout_no_wrap(
+                                        format_duration(preview_sec),
+                                        FontId::new(tokens.fs(11.0), font_medium()),
+                                        Color32::WHITE,
+                                    );
+                                    let ts_pill = Rect::from_center_size(
+                                        pos2(cx, mini_rect.bottom() + 10.0),
+                                        ts_g.size() + vec2(10.0, 3.0),
+                                    );
+                                    ui.painter().rect_filled(ts_pill, CornerRadius::same(4), Color32::from_black_alpha(200));
+                                    ui.painter().galley(ts_pill.center() - ts_g.size() * 0.5, ts_g, Color32::WHITE);
+                                }
                             }
                         }
 
-                        // Bottom-right duration badge (YouTube crisp dark translucent pill, NO noisy left overlay!)
-                        if v.duration_sec > 0 {
+                        // Bottom-right duration badge (YouTube crisp dark translucent pill)
+                        if v.duration_sec > 0 && !bar_hovered {
                             let dur_s = format_duration(v.duration_sec);
                             let dg = ui.painter().layout_no_wrap(
                                 dur_s,
                                 FontId::new(tokens.fs(11.0), font_medium()),
                                 Color32::WHITE,
                             );
-                            let pill_y_off = if preview_frac.is_some() { 10.0 } else { 7.0 };
+                            let pill_y_off = if is_preview_target { 11.0 } else { 7.0 };
                             let pill = Rect::from_min_size(
                                 pos2(
                                     thumb_rect.right() - dg.size().x - 16.0,
@@ -1690,7 +1928,7 @@ pub fn render_video_grid_hl(
                             ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
                         }
 
-                        if thumb_resp.clicked() && !resolved_bvid.is_empty() {
+                        if thumb_resp.clicked() && !overlay_consumed_click && !resolved_bvid.is_empty() {
                             open_vid = Some((resolved_bvid.clone(), v.cid));
                         }
                         thumb_resp.context_menu(|ui| {
@@ -1787,7 +2025,7 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        // Middle column: 2-line Title + Single-line Metadata (`UP主  ▷ 播放量  相对时间`)
+                        // Middle column: 2-line Title + Vector Metadata Row (`UP主 [✔] [▷] 播放量 相对时间`)
                         let text_left = av_rect.right() + 10.0;
                         let text_w = (more_rect.left() - text_left - 4.0).max(60.0);
                         let title_rect = Rect::from_min_size(pos2(text_left, info_top), vec2(text_w, title_box_h));
@@ -1828,51 +2066,109 @@ pub fn render_video_grid_hl(
                             open_vid = Some((resolved_bvid.clone(), v.cid));
                         }
 
-                        // Metadata line cleanly placed right below title (or fixed rhythm if 1-line title)
+                        // Metadata line painted with crisp vector checkmark (for followed UPs) + crisp hollow vector play triangle (NO □!)
                         let meta_y = info_top + actual_title_h + 4.0;
-                        let meta_rect = Rect::from_min_size(
-                            pos2(text_left, meta_y),
-                            vec2(text_w, meta_fs * 1.45),
-                        );
+                        let meta_h = (meta_fs * 1.45).max(16.0);
+                        let meta_rect = Rect::from_min_size(pos2(text_left, meta_y), vec2(text_w, meta_h));
                         let meta_resp = ui.interact(meta_rect, card_id.with("meta"), Sense::click());
+                        let meta_painter = ui.painter().with_clip_rect(meta_rect);
+                        let cy = meta_rect.center().y;
+                        let meta_font = FontId::proportional(meta_fs);
+
                         let rel_t = format_relative_time(v.pubdate);
-                        let mut meta_parts = String::new();
-                        meta_parts.push_str(&v.author_name);
-                        if v.view_count > 0 {
-                            meta_parts.push_str("  ▷ ");
-                            meta_parts.push_str(&format_count(v.view_count));
-                        }
-                        if !rel_t.is_empty() {
-                            meta_parts.push_str("  ");
-                            meta_parts.push_str(&rel_t);
-                        }
-                        let mut meta_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                        let view_s = if v.view_count > 0 {
+                            format_count(v.view_count)
+                        } else {
+                            String::new()
+                        };
+                        let view_g = if !view_s.is_empty() {
+                            Some(meta_painter.layout_no_wrap(view_s, meta_font.clone(), tokens.on_surface_variant))
+                        } else {
+                            None
+                        };
+                        let rel_g = if !rel_t.is_empty() {
+                            Some(meta_painter.layout_no_wrap(rel_t, meta_font.clone(), tokens.on_surface_variant))
+                        } else {
+                            None
+                        };
+                        let right_reserve = view_g.as_ref().map(|g| 16.0 + g.size().x).unwrap_or(0.0)
+                            + rel_g.as_ref().map(|g| 7.0 + g.size().x).unwrap_or(0.0)
+                            + if is_followed { 18.0 } else { 0.0 };
+                        let max_name_w = (text_w - right_reserve).max(46.0);
+
+                        let mut name_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
                             build_highlighted_layout_job(
-                                &meta_parts,
+                                &v.author_name,
                                 kw,
-                                FontId::proportional(meta_fs),
+                                meta_font.clone(),
                                 tokens.on_surface_variant,
                                 hl_col,
-                                text_w,
+                                max_name_w,
                             )
                         } else {
                             let mut j = egui::text::LayoutJob::default();
-                            j.wrap.max_width = text_w;
+                            j.wrap.max_width = max_name_w;
                             j.append(
-                                &meta_parts,
+                                &v.author_name,
                                 0.0,
-                                egui::TextFormat::simple(FontId::proportional(meta_fs), tokens.on_surface_variant),
+                                egui::TextFormat::simple(meta_font.clone(), tokens.on_surface_variant),
                             );
                             j
                         };
-                        meta_job.wrap.max_rows = 1;
-                        meta_job.wrap.break_anywhere = true;
-                        let meta_galley = ui.painter().layout_job(meta_job);
-                        ui.painter().with_clip_rect(meta_rect).galley(
-                            meta_rect.min,
-                            meta_galley,
+                        name_job.wrap.max_rows = 1;
+                        name_job.wrap.break_anywhere = true;
+                        let name_g = meta_painter.layout_job(name_job);
+                        let name_draw_w = name_g.size().x.min(max_name_w);
+                        let name_clip = Rect::from_min_size(pos2(text_left, meta_rect.top()), vec2(name_draw_w, meta_h));
+                        meta_painter.with_clip_rect(name_clip).galley(
+                            pos2(text_left, cy - name_g.size().y * 0.5),
+                            name_g,
                             tokens.on_surface_variant,
                         );
+                        let mut cur_x = text_left + name_draw_w;
+
+                        // Followed account circular checkmark badge (`sanchezae ✔`)!
+                        if is_followed {
+                            cur_x += 9.0;
+                            draw_followed_check_badge(
+                                &meta_painter,
+                                pos2(cur_x, cy + 0.5),
+                                5.6,
+                                tokens.on_surface_variant,
+                                tokens.surface,
+                            );
+                            cur_x += 7.0;
+                        }
+
+                        // Crisp hollow vector play triangle + view count (replaces Unicode ▷ so NEVER renders as □!)
+                        if let Some(vg) = view_g {
+                            cur_x += 8.0;
+                            draw_hollow_play_triangle(
+                                &meta_painter,
+                                pos2(cur_x + 3.0, cy + 0.5),
+                                7.2,
+                                tokens.on_surface_variant,
+                            );
+                            cur_x += 10.0;
+                            let vw = vg.size().x;
+                            meta_painter.galley(
+                                pos2(cur_x, cy - vg.size().y * 0.5),
+                                vg,
+                                tokens.on_surface_variant,
+                            );
+                            cur_x += vw;
+                        }
+
+                        // Relative publish time (`7小时前` / `3天前`)
+                        if let Some(rg) = rel_g {
+                            cur_x += 7.0;
+                            meta_painter.galley(
+                                pos2(cur_x, cy - rg.size().y * 0.5),
+                                rg,
+                                tokens.on_surface_variant,
+                            );
+                        }
+
                         if meta_resp.clicked() && v.author_mid > 0 {
                             open_up = Some(v.author_mid);
                         }
@@ -1883,42 +2179,50 @@ pub fn render_video_grid_hl(
         ui.add_space(18.0);
     }
 
-    // Update YouTube hover storyboard preview state machine
-    if let Some((aid, bvid, cid, thumb_rect)) = hovered_card_now {
-        let ptr_x = ui.ctx().pointer_latest_pos().map(|p| p.x).unwrap_or(thumb_rect.center().x);
+    // Update YouTube live video + videoshot hover preview state machine
+    if let Some((aid, bvid, cid)) = hovered_card_now {
         let same = state.hover_preview.as_ref().is_some_and(|hp| hp.aid == aid);
         if !same {
+            // Switch preview target cleanly
+            if let Some(ref mpv) = state.hover_mpv {
+                let _ = mpv.set_mute(true);
+                let _ = mpv.stop();
+            }
+            state.hover_renderer.lock().clear();
             state.hover_preview = Some(crate::state::HoverPreviewState {
                 aid,
                 bvid,
                 cid,
                 started_at: Instant::now(),
+                last_seen_at: Instant::now(),
                 requested: false,
+                stream_loaded: false,
                 scrub_frac: None,
-                last_ptr_x: ptr_x,
+                subtitle_cues: Vec::new(),
             });
-            ui.ctx().request_repaint_after(Duration::from_millis(360));
+            ui.ctx().request_repaint_after(Duration::from_millis(420));
         } else if let Some(ref mut hp) = state.hover_preview {
+            hp.last_seen_at = Instant::now();
             let elapsed = hp.started_at.elapsed().as_secs_f32();
-            if elapsed < 0.35 {
+            if elapsed < 0.40 {
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
-            } else {
-                if !hp.requested {
-                    hp.requested = true;
-                    state.ensure_card_videoshot(aid, cid);
-                }
-                if let Some(ref mut hp2) = state.hover_preview {
-                    if (ptr_x - hp2.last_ptr_x).abs() > 3.0 {
-                        hp2.last_ptr_x = ptr_x;
-                        let f = ((ptr_x - thumb_rect.left()) / thumb_rect.width().max(1.0)).clamp(0.0, 0.999);
-                        hp2.scrub_frac = Some(f);
-                    }
-                }
+            } else if !hp.requested {
+                hp.requested = true;
+                let req_bvid = hp.bvid.clone();
+                state.send(AppCmd::LoadCardHoverPreview {
+                    aid,
+                    bvid: req_bvid,
+                    cid,
+                });
             }
         }
-    } else if state.hover_preview.is_some() {
-        // Clear hover preview once pointer leaves all thumbnails
-        state.hover_preview = None;
+    } else if let Some(ref hp) = state.hover_preview {
+        // Brief 140ms grace window so crossing between thumbnail & overlay controls doesn't flicker
+        if hp.last_seen_at.elapsed() >= Duration::from_millis(140) {
+            state.stop_hover_preview();
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
+        }
     }
 
     // Floating YouTube-style `⋮` More Menu popup!

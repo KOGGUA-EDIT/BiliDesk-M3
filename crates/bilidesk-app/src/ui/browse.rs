@@ -1879,17 +1879,8 @@ pub fn render_dynamic_comments_drawer(
                                                         comp_av_rect = av_r.rect;
                                                         let box_w = ui.available_width().max(150.0);
                                                         egui::Frame::NONE
-                                                            .fill(tokens.surface_container)
-                                                            .stroke(Stroke::new(
-                                                                1.0,
-                                                                Color32::from_rgba_unmultiplied(
-                                                                    tokens.primary.r(),
-                                                                    tokens.primary.g(),
-                                                                    tokens.primary.b(),
-                                                                    95,
-                                                                ),
-                                                            ))
-                                                            .corner_radius(CornerRadius::same(12))
+                                                            .fill(tokens.surface_container_high)
+                                                            .corner_radius(CornerRadius::same(14))
                                                             .inner_margin(egui::Margin::symmetric(10, 8))
                                                             .show(ui, |ui| {
                                                                 let inner_w = (box_w - 20.0).max(130.0);

@@ -114,6 +114,9 @@ impl eframe::App for BiliDeskApp {
 
         self.state.drain_events(ctx);
 
+        // Fix Windows Chinese Pinyin IME commit-drop & Enter-apostrophe bugs globally across all TextEdits
+        crate::theme::sanitize_ime_events(ctx);
+
         // Apply user-configured mouse wheel scroll strength globally across all ScrollAreas
         let wheel_scale = (self.state.settings.wheel_speed_percent as f32 / 100.0).clamp(0.5, 5.0);
         if (wheel_scale - 1.0).abs() > 0.01 {

@@ -709,11 +709,23 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
             painter.line_segment([pos2(c.x - 1.5 * u, c.y + 1.8 * u), pos2(c.x + 4.2 * u, c.y + 1.8 * u)], s);
         }
         M3Icon::Subtitle => {
-            let r = Rect::from_center_size(c, vec2(13.2 * u, 9.6 * u));
-            painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
-            painter.line_segment([pos2(c.x - 4.2 * u, c.y + 1.8 * u), pos2(c.x - 0.8 * u, c.y + 1.8 * u)], s);
-            painter.line_segment([pos2(c.x + 0.8 * u, c.y + 1.8 * u), pos2(c.x + 4.2 * u, c.y + 1.8 * u)], s);
-            painter.line_segment([pos2(c.x - 4.2 * u, c.y - 1.2 * u), pos2(c.x + 2.2 * u, c.y - 1.2 * u)], s);
+            // Crisp unmistakable "CC" closed-captions badge (clearly distinct from Danmaku!)
+            let r = Rect::from_center_size(c, vec2(14.4 * u, 10.6 * u));
+            painter.rect_stroke(r, CornerRadius::same((2.2 * u).round() as u8), s, StrokeKind::Middle);
+            let cs = Stroke::new((1.5 * u).max(1.15), color);
+            for cx_off in [-2.6 * u, 2.7 * u] {
+                let cc = pos2(c.x + cx_off, c.y);
+                let rx = 2.0 * u;
+                let ry = 2.7 * u;
+                let pts: Vec<Pos2> = (0..=10)
+                    .map(|k| {
+                        // C-shaped arc from 48° around left to 312°
+                        let a = 0.84 + (k as f32 / 10.0) * (TAU - 1.68);
+                        pos2(cc.x + a.cos() * rx, cc.y + a.sin() * ry)
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, cs));
+            }
         }
         M3Icon::Chapters => {
             for dy in [-3.6 * u, 0.0, 3.6 * u] {
@@ -2465,6 +2477,93 @@ pub fn draw_bili_action_icon(
             painter.add(Shape::closed_line(pts, Stroke::new(1.1 * u, color)));
         }
     }
+}
+
+/// Compact hollow vector play triangle `▷` (replaces Unicode U+25B7 which renders as `□` in YaHei!).
+pub fn draw_hollow_play_triangle(painter: &Painter, c: Pos2, size: f32, color: Color32) {
+    let h = size * 0.52;
+    let w = size * 0.56;
+    let pts = vec![
+        pos2(c.x - w * 0.45, c.y - h),
+        pos2(c.x + w * 0.65, c.y),
+        pos2(c.x - w * 0.45, c.y + h),
+    ];
+    painter.add(Shape::closed_line(pts, Stroke::new(1.15_f32, color)));
+}
+
+/// Crisp YouTube-style circular checkmark badge next to followed UP names.
+pub fn draw_followed_check_badge(painter: &Painter, c: Pos2, radius: f32, fill: Color32, check_col: Color32) {
+    painter.circle_filled(c, radius, fill);
+    let r = radius;
+    let pts = vec![
+        pos2(c.x - r * 0.44, c.y + r * 0.02),
+        pos2(c.x - r * 0.10, c.y + r * 0.36),
+        pos2(c.x + r * 0.48, c.y - r * 0.32),
+    ];
+    painter.add(Shape::line(pts, Stroke::new((r * 0.28).max(1.25), check_col)));
+}
+
+/// Work around `egui 0.31.1`'s Windows Chinese Pinyin IME bugs:
+/// 1) `TextEdit` drops `ImeEvent::Commit` after `Preedit("")` because `secondary != ime_cursor_range.secondary`
+///    (causing typed Chinese text to silently disappear!).
+/// 2) Pressing `Enter` during Pinyin composition makes `TextEdit::singleline` surrender focus BEFORE commit,
+///    freezing preedit apostrophes like `w's'ba'x` inside the buffer!
+///
+/// Converting `ImeEvent::Commit(s)` -> `[ImeEvent::Preedit(""), ImeEvent::Disabled, Event::Text(s)]`
+/// and suppressing `Key::Enter` while IME is composing guarantees 100% reliable Chinese/Pinyin input
+/// across every `TextEdit` in the entire application.
+pub fn sanitize_ime_events(ctx: &egui::Context) {
+    let key = Id::new("bili_ime_composing_state");
+    let was_composing = ctx.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    let mut composing = was_composing;
+
+    ctx.input_mut(|input| {
+        let mut has_ime_activity = was_composing;
+        let mut saw_preedit_clear = false;
+        let mut out = Vec::with_capacity(input.events.len() + 2);
+
+        for ev in input.events.drain(..) {
+            match ev {
+                egui::Event::Ime(egui::ImeEvent::Preedit(ref s)) => {
+                    has_ime_activity = true;
+                    if s.is_empty() {
+                        composing = false;
+                        saw_preedit_clear = true;
+                    } else {
+                        composing = true;
+                        saw_preedit_clear = false;
+                    }
+                    out.push(ev);
+                }
+                egui::Event::Ime(egui::ImeEvent::Commit(committed)) => {
+                    has_ime_activity = true;
+                    composing = false;
+                    if !saw_preedit_clear {
+                        out.push(egui::Event::Ime(egui::ImeEvent::Preedit(String::new())));
+                    }
+                    out.push(egui::Event::Ime(egui::ImeEvent::Disabled));
+                    if !committed.is_empty() && committed != "\n" && committed != "\r" {
+                        out.push(egui::Event::Text(committed));
+                    }
+                    saw_preedit_clear = true;
+                }
+                egui::Event::Ime(egui::ImeEvent::Disabled) => {
+                    composing = false;
+                    out.push(ev);
+                }
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    ..
+                } if has_ime_activity => {
+                    // Swallow Enter that belongs to the Pinyin IME candidate/letter confirmation
+                }
+                other => out.push(other),
+            }
+        }
+        input.events = out;
+    });
+
+    ctx.data_mut(|d| d.insert_temp(key, composing));
 }
 
 /// Compact 12px play-box icon for video card view count stats (matching screenshot 2).
