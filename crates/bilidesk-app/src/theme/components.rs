@@ -64,6 +64,54 @@ fn clamp_to_rounded_rect(p: Pos2, rect: Rect, r: f32) -> Pos2 {
     pos2(x, y)
 }
 
+/// Exact analytical ray intersection from interior point `origin` along unit direction `(dx, dy)`
+/// to the boundary of convex rounded rectangle `(rect, r)`. Guarantees monotonic polar radii ->
+/// ZERO triangle folding, ZERO bright artifact pixels, ZERO jagged edges!
+fn ray_rounded_rect_dist(origin: Pos2, dx: f32, dy: f32, rect: Rect, r: f32) -> f32 {
+    let r = r.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let tx = if dx > 1e-6 {
+        (rect.right() - origin.x) / dx
+    } else if dx < -1e-6 {
+        (rect.left() - origin.x) / dx
+    } else {
+        f32::INFINITY
+    };
+    let ty = if dy > 1e-6 {
+        (rect.bottom() - origin.y) / dy
+    } else if dy < -1e-6 {
+        (rect.top() - origin.y) / dy
+    } else {
+        f32::INFINITY
+    };
+    let t_box = tx.min(ty).max(0.0);
+    if r <= 0.5 || !t_box.is_finite() {
+        return t_box;
+    }
+    let px = origin.x + dx * t_box;
+    let py = origin.y + dy * t_box;
+    let corner = if px < rect.left() + r && py < rect.top() + r {
+        Some((rect.left() + r, rect.top() + r))
+    } else if px > rect.right() - r && py < rect.top() + r {
+        Some((rect.right() - r, rect.top() + r))
+    } else if px < rect.left() + r && py > rect.bottom() - r {
+        Some((rect.left() + r, rect.bottom() - r))
+    } else if px > rect.right() - r && py > rect.bottom() - r {
+        Some((rect.right() - r, rect.bottom() - r))
+    } else {
+        None
+    };
+    if let Some((cx, cy)) = corner {
+        let ox = origin.x - cx;
+        let oy = origin.y - cy;
+        let b = ox * dx + oy * dy;
+        let c = ox * ox + oy * oy - r * r;
+        let disc = (b * b - c).max(0.0);
+        let t_arc = (-b + disc.sqrt()).max(0.0);
+        return t_arc.min(t_box);
+    }
+    t_box
+}
+
 pub fn paint_m3_ripple_rounded(
     ctx: &egui::Context,
     painter: &Painter,
@@ -81,58 +129,135 @@ pub fn paint_m3_ripple_rounded(
         ctx.data_mut(|d| d.remove::<RippleState>(id.with("m3_ripple")));
         return;
     }
+    if clip_rect.width() <= 2.0 || clip_rect.height() <= 2.0 {
+        return;
+    }
     let t = (elapsed / dur).clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
-    // Max radius reaches the farthest corner of clip_rect, strictly clamped inside its rounded boundary
-    let max_r = clip_rect
-        .center()
-        .distance(st.origin)
-        + clip_rect.size().length() * 0.52;
+    let inner_bounds = clip_rect.shrink(0.5);
+    let center = clamp_to_rounded_rect(st.origin, inner_bounds, (corner_radius - 0.5).max(0.0));
+    let max_r = clip_rect.center().distance(center) + clip_rect.size().length() * 0.55;
     let radius = 4.0 + max_r * ease;
-    let alpha = ((1.0 - t).powf(1.35) * 0.26 * 255.0).round() as u8;
+    let alpha = ((1.0 - t).powf(1.35) * 0.24 * 255.0).round() as u8;
     if alpha > 0 {
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
         let col_zero = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
-        let center = clamp_to_rounded_rect(st.origin, clip_rect, corner_radius);
         let steps = 96usize;
-        let feather_px = 1.8_f32;
+        let feather_px = 1.6_f32;
         let mut mesh = Mesh::default();
-        // Vertex 0: center
+        // Vertex 0: interior origin
         mesh.colored_vertex(center, col);
-        // Vertices 1..=steps: inner solid perimeter (alpha = col.a())
-        // Vertices (1+steps)..=(2*steps): outer AA feather perimeter (alpha = 0)
+        let mut r_edges = [0.0_f32; 96];
+        let mut dirs = [(0.0_f32, 0.0_f32); 96];
         for i in 0..steps {
             let a = (i as f32 / steps as f32) * TAU;
-            let raw_in = pos2(
-                st.origin.x + a.cos() * (radius - feather_px).max(0.5),
-                st.origin.y + a.sin() * (radius - feather_px).max(0.5),
-            );
-            let clamped_in = clamp_to_rounded_rect(raw_in, clip_rect, corner_radius);
-            mesh.colored_vertex(clamped_in, col);
+            let (dx, dy) = (a.cos(), a.sin());
+            dirs[i] = (dx, dy);
+            r_edges[i] = ray_rounded_rect_dist(center, dx, dy, clip_rect, corner_radius);
         }
+        // Vertices 1..=steps: inner solid perimeter strictly inside r_out <= r_edge
         for i in 0..steps {
-            let a = (i as f32 / steps as f32) * TAU;
-            let raw_out = pos2(
-                st.origin.x + a.cos() * (radius + feather_px),
-                st.origin.y + a.sin() * (radius + feather_px),
-            );
-            let clamped_out = clamp_to_rounded_rect(raw_out, clip_rect, corner_radius);
-            mesh.colored_vertex(clamped_out, col_zero);
+            let (dx, dy) = dirs[i];
+            let r_edge = r_edges[i];
+            let r_out = (radius + feather_px).min(r_edge);
+            let r_in = (r_out - feather_px * 1.4).max(0.0).min((radius - feather_px * 0.6).max(0.0));
+            mesh.colored_vertex(pos2(center.x + dx * r_in, center.y + dy * r_in), col);
+        }
+        // Vertices (1+steps)..=(2*steps): outer AA feather perimeter strictly <= r_edge (alpha = 0)
+        for i in 0..steps {
+            let (dx, dy) = dirs[i];
+            let r_edge = r_edges[i];
+            let r_out = (radius + feather_px).min(r_edge);
+            mesh.colored_vertex(pos2(center.x + dx * r_out, center.y + dy * r_out), col_zero);
         }
         for i in 0..steps {
             let i0 = 1 + i as u32;
             let i1 = 1 + ((i + 1) % steps) as u32;
             let o0 = 1 + steps as u32 + i as u32;
             let o1 = 1 + steps as u32 + ((i + 1) % steps) as u32;
-            // Inner fan triangle
             mesh.add_triangle(0, i0, i1);
-            // Smooth GPU-interpolated alpha->0 AA feather ring quad
             mesh.add_triangle(i0, o0, o1);
             mesh.add_triangle(i0, o1, i1);
         }
         painter.add(Shape::mesh(mesh));
     }
     ctx.request_repaint();
+}
+
+/// Material Design 3 Expressive Connected Toggle Button Group (NO slider pill!).
+/// Unselected items are soft pill capsules (16px radius); selected item highlights with primary
+/// container color, checkmark icon, and morphs smoothly into a crisp squircle (8px radius)!
+pub fn m3_expressive_toggle_group<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    options: &[(T, &str)],
+    current: &mut T,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (idx, (val, label)) in options.iter().enumerate() {
+            let selected = *current == *val;
+            let sel_t = spring(
+                ui.ctx(),
+                id.with(("m3-etg", idx)),
+                if selected { 1.0 } else { 0.0 },
+                SpringSpec::EMPHASIZED_DECELERATE,
+            )
+            .clamp(0.0, 1.0);
+
+            let font = FontId::new(12.5, font_medium());
+            let galley = ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::WHITE);
+            let check_w = 14.0 * sel_t;
+            let btn_w = (galley.size().x + 24.0 + check_w).max(64.0);
+            let btn_h = 30.0_f32;
+            let (rect, resp) = ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+            if resp.clicked() && !selected {
+                *current = *val;
+                changed = true;
+                let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
+                trigger_m3_ripple(ui.ctx(), resp.id, origin);
+            }
+
+            // Shape Morphing: unselected pill (15px) <-> selected M3E rounded square (8px)!
+            let radius = 15.0 - 7.0 * sel_t;
+            let cr = CornerRadius::same(radius.round() as u8);
+            let base_bg = lerp_color(tokens.surface_container_high, tokens.secondary_container, sel_t);
+            let bg = if resp.hovered() {
+                Md3Tokens::state_layer(base_bg, tokens.on_surface, STATE_HOVER)
+            } else {
+                base_bg
+            };
+            let fg = lerp_color(tokens.on_surface_variant, tokens.on_secondary_container, sel_t);
+
+            ui.painter().rect_filled(rect, cr, bg);
+            paint_m3_ripple_rounded(ui.ctx(), ui.painter(), resp.id, rect, radius, fg);
+
+            let total_content_w = galley.size().x + if sel_t > 0.15 { 14.0 * sel_t } else { 0.0 };
+            let start_x = rect.center().x - total_content_w * 0.5;
+            if sel_t > 0.15 {
+                let ck_col = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), (sel_t * 255.0) as u8);
+                let cx = start_x + 5.0;
+                let cy = rect.center().y;
+                ui.painter().line_segment(
+                    [pos2(cx - 3.5, cy), pos2(cx - 1.0, cy + 2.8)],
+                    Stroke::new(1.6_f32, ck_col),
+                );
+                ui.painter().line_segment(
+                    [pos2(cx - 1.0, cy + 2.8), pos2(cx + 3.8, cy - 2.8)],
+                    Stroke::new(1.6_f32, ck_col),
+                );
+            }
+            let text_x = start_x + if sel_t > 0.15 { 14.0 * sel_t } else { 0.0 };
+            ui.painter().galley(
+                pos2(text_x, rect.center().y - galley.size().y * 0.5),
+                galley,
+                fg,
+            );
+        }
+    });
+    changed
 }
 
 pub fn paint_m3_ripple(

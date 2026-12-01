@@ -18,6 +18,7 @@ pub mod wbi;
 pub use client::BiliClient;
 pub use download::{sanitize_filename, DownloadProgress};
 pub use error::{BiliError, Result};
+pub use feed::av_to_bv;
 pub use models::*;
 pub use playurl::{filter_cdn_urls, quality_label, select_best_audio_stream, select_best_video_stream};
 pub use search::SearchVideoOrder;

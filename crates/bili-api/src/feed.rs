@@ -8,6 +8,32 @@ use crate::models::{
 };
 use crate::wbi::sign_app_params;
 
+/// Standard Bilibili AV -> BV encoder (2023 spec).
+pub fn av_to_bv(aid: i64) -> String {
+    if aid <= 0 {
+        return String::new();
+    }
+    const XOR_CODE: u64 = 23442827791579;
+    const MAX_AID: u64 = 1u64 << 51;
+    const BASE: u64 = 58;
+    const ALPHABET: &[u8] = b"FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+
+    let mut bytes = [b'B', b'V', b'1', b'0', b'0', b'0', b'0', b'0', b'0', b'0', b'0', b'0'];
+    let mut tmp = (MAX_AID | (aid as u64)) ^ XOR_CODE;
+    let mut idx = 11usize;
+    while tmp != 0 && idx >= 3 {
+        bytes[idx] = ALPHABET[(tmp % BASE) as usize];
+        tmp /= BASE;
+        if idx == 3 {
+            break;
+        }
+        idx -= 1;
+    }
+    bytes.swap(3, 9);
+    bytes.swap(4, 7);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 pub(crate) fn parse_video_item(v: &Value) -> VideoItem {
     let owner = v
         .get("owner")
@@ -260,12 +286,17 @@ impl BiliClient {
                 });
             let author_mid = item.get("args").map(|a| val_i64(a, "up_id")).unwrap_or(0);
             out.push(VideoItem {
-                bvid: String::new(),
+                bvid: av_to_bv(aid),
                 aid,
+                cid: item.get("player_args").map(|p| val_i64(p, "cid")).unwrap_or(0),
                 title: strip_html_tags(&val_str(item, "title")),
                 cover: norm_url(&val_str(item, "cover")),
                 author_name: author,
                 author_mid,
+                author_face: item
+                    .get("avatar")
+                    .map(|a| norm_url(&val_str(a, "cover")))
+                    .unwrap_or_default(),
                 duration_sec: duration,
                 ..Default::default()
             });
@@ -647,5 +678,17 @@ impl BiliClient {
         )
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::av_to_bv;
+
+    #[test]
+    fn test_av_to_bv_standard_vectors() {
+        assert_eq!(av_to_bv(170001), "BV17x411w7KC");
+        assert_eq!(av_to_bv(2), "BV1xx411c7mD");
+        assert_eq!(av_to_bv(0), "");
     }
 }

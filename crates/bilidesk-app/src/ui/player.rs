@@ -17,9 +17,9 @@ use crate::theme::{
     BiliActionIcon, M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, WindowChromeAction,
     color_from_u32, draw_bili_action_icon, draw_m3_icon, draw_m3_polygon_loader,
     draw_mini_danmaku_icon, draw_mini_play_icon, draw_window_controls, font_medium,
-    handle_frameless_resize, lerp_color, m3_button, m3_icon_button, m3_icon_text_button,
-    m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row, paint_m3_ripple_rounded, spring,
-    spring_reset, trigger_m3_ripple, STATE_HOVER,
+    handle_frameless_resize, lerp_color, m3_button, m3_expressive_toggle_group, m3_icon_button,
+    m3_icon_text_button, m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row,
+    paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple, STATE_HOVER,
 };
 use crate::ui::paint_circle_avatar;
 use crate::video::VideoTextureRenderer;
@@ -82,6 +82,9 @@ pub fn render_player_viewport(
         if state.player.viewport_warmup_frames < 2 {
             state.player.viewport_warmup_frames = state.player.viewport_warmup_frames.saturating_add(1);
             crate::platform::sync_windows_dwm_chrome(tokens.is_dark);
+            if state.player.viewport_warmup_frames == 2 {
+                crate::platform::focus_player_window();
+            }
             // Keep first 2 frames transparent while Vulkan swapchain settles (eliminates black flash!)
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -372,7 +375,7 @@ pub fn render_player_viewport(
                         if state.player.kind == PlayerKind::Live {
                             render_live_side_panel(state, ui, tokens);
                         } else {
-                            render_vod_side_panel(state, ui, tokens);
+                            render_vod_side_panel(state, ui, tokens, window_alpha);
                         }
                     }
                 });
@@ -1050,7 +1053,7 @@ fn render_morph_popup(
         ctx,
         id.with("morph"),
         if *open { 1.0 } else { 0.0 },
-        SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+        SpringSpec::EMPHASIZED_DECELERATE,
     );
     let t_clamped = expand_t.clamp(0.0, 1.0);
     if !*open && t_clamped <= 0.01 {
@@ -1450,7 +1453,12 @@ fn render_control_popups(
     state.player.show_chapter_popup = show_ch;
 }
 
-fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
+fn render_vod_side_panel(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    window_alpha: f32,
+) {
     let comment_lbl = format!("评论 ({})", state.player.comment_total);
     let old_tab = state.player.info_tab;
     if m3_sliding_tabs(
@@ -1509,9 +1517,9 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             child.set_clip_rect(content_rect);
             child.set_min_width(content_rect.width());
             child.set_max_width(content_rect.width());
-            child.set_opacity(out_alpha);
+            child.set_opacity(out_alpha * window_alpha);
             child.disable();
-            render_vod_info_tab_body(state, &mut child, tokens, prev);
+            render_vod_info_tab_body(state, &mut child, tokens, prev, out_alpha * window_alpha);
         }
     }
 
@@ -1538,9 +1546,9 @@ fn render_vod_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     child.set_min_width(content_rect.width());
     child.set_max_width(content_rect.width());
     if in_alpha < 0.999 {
-        child.set_opacity(in_alpha);
+        child.set_opacity(in_alpha * window_alpha);
     }
-    render_vod_info_tab_body(state, &mut child, tokens, cur);
+    render_vod_info_tab_body(state, &mut child, tokens, cur, in_alpha * window_alpha);
 }
 
 fn render_vod_info_tab_body(
@@ -1548,30 +1556,41 @@ fn render_vod_info_tab_body(
     ui: &mut egui::Ui,
     tokens: &Md3Tokens,
     tab: usize,
+    fade_alpha: f32,
 ) {
     if tab == 0 {
         let Some(detail) = state.player.detail.clone() else {
             ui.label("正在加载视频详情...");
             return;
         };
-        let intro_scroll = egui::ScrollArea::vertical().show(ui, |ui| {
-            // Breathing margin so the video title sits cleanly below the 32px top scroll fade at rest
-            ui.add_space(24.0);
+        let mut intro_clip = Rect::NOTHING;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            intro_clip = ui.clip_rect();
+            // Breathing margin so the video title sits cleanly below the top scroll fade at rest
+            ui.add_space(26.0);
             ui.label(RichText::new(&detail.title).strong().size(15.0));
-            ui.add_space(4.0);
-            // Vector icons for view count & danmaku count + publish timestamp + BVID
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (play_r, _) = ui.allocate_exact_size(vec2(13.0, 14.0), Sense::hover());
-                draw_mini_play_icon(ui.painter(), play_r.center(), tokens.on_surface_variant);
+            ui.add_space(5.0);
+            // Row 1: Play icon + view count + Danmaku icon + count + publish date (vertically centered!)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (play_r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                draw_mini_play_icon(
+                    ui.painter(),
+                    pos2(play_r.center().x, play_r.center().y + 0.5),
+                    tokens.on_surface_variant,
+                );
                 ui.label(
                     RichText::new(format_count(detail.view))
                         .size(12.0)
                         .color(tokens.on_surface_variant),
                 );
-                ui.add_space(4.0);
-                let (dm_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                draw_mini_danmaku_icon(ui.painter(), dm_r.center(), tokens.on_surface_variant);
+                ui.add_space(5.0);
+                let (dm_r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                draw_mini_danmaku_icon(
+                    ui.painter(),
+                    pos2(dm_r.center().x, dm_r.center().y + 0.5),
+                    tokens.on_surface_variant,
+                );
                 ui.label(
                     RichText::new(format_count(detail.danmaku))
                         .size(12.0)
@@ -1582,17 +1601,17 @@ fn render_vod_info_tab_body(
                         let local = dt.with_timezone(&chrono::Local);
                         ui.label(
                             RichText::new(format!("· {}", local.format("%Y-%m-%d %H:%M")))
-                                .size(12.0)
+                                .size(11.5)
                                 .color(tokens.on_surface_variant),
                         );
                     }
                 }
-                ui.label(
-                    RichText::new(format!("· {}", detail.bvid))
-                        .size(11.5)
-                        .color(tokens.on_surface_variant),
-                );
             });
+            ui.label(
+                RichText::new(&detail.bvid)
+                    .size(11.0)
+                    .color(tokens.on_surface_variant),
+            );
             ui.add_space(8.0);
 
             // UP Card with 36x36 circular avatar!
@@ -1912,12 +1931,12 @@ fn render_vod_info_tab_body(
                         format!("{}…", preview)
                     };
                     ui.label(RichText::new(preview).size(12.5).color(tokens.on_surface_variant));
-                    if m3_button(ui, tokens, "展开简介 ▾", M3BtnVariant::Text).clicked() {
+                    if m3_button(ui, tokens, "展开", M3BtnVariant::Text).clicked() {
                         state.player.desc_expanded = true;
                     }
                 } else {
                     ui.label(RichText::new(&detail.desc).size(12.5).color(tokens.on_surface_variant));
-                    if is_long && m3_button(ui, tokens, "收起简介 ▴", M3BtnVariant::Text).clicked() {
+                    if is_long && m3_button(ui, tokens, "收起", M3BtnVariant::Text).clicked() {
                         state.player.desc_expanded = false;
                     }
                 }
@@ -2381,11 +2400,13 @@ fn render_vod_info_tab_body(
                 }
             }
         });
-        crate::ui::paint_top_scroll_fade(ui.painter(), intro_scroll.inner_rect, tokens.surface);
+        if intro_clip.is_positive() {
+            crate::ui::paint_top_scroll_fade_alpha(ui.painter(), intro_clip, tokens.surface, fade_alpha);
+        }
     } else {
-        // Comments Tab
+        // Comments Tab — M3 Expressive Connected Toggle Group (Highlight + Shape Morphing, NO slider!)
         let oid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
-        if m3_sliding_tabs(
+        if m3_expressive_toggle_group(
             ui,
             tokens,
             egui::Id::new("player-comment-sort"),
@@ -2520,15 +2541,17 @@ fn render_vod_info_tab_body(
         }
 
         ui.add_space(6.0);
-        // Place top scroll fade strictly aligned to the exact inner_rect of the comment ScrollArea!
-        let comment_scroll = egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(24.0);
+        // Place top scroll fade strictly aligned to the exact inner ScrollArea clip_rect & fade_alpha!
+        let mut comment_clip = Rect::NOTHING;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            comment_clip = ui.clip_rect();
+            ui.add_space(26.0);
             let comments = state.player.comments.clone();
-            let thread_col = Color32::from_rgba_unmultiplied(
-                tokens.on_surface_variant.r(),
-                tokens.on_surface_variant.g(),
-                tokens.on_surface_variant.b(),
-                72,
+            // Pre-blended OPAQUE thread color on `surface_container_low` -> ZERO overlap brightening!
+            let thread_col = Md3Tokens::state_layer(
+                tokens.surface_container_low,
+                tokens.on_surface_variant,
+                0.28,
             );
             let thread_stroke = Stroke::new(1.35_f32, thread_col);
 
@@ -2634,14 +2657,15 @@ fn render_vod_info_tab_body(
                             let mut prev_l1_av: Option<(i64, Rect)> = None;
                             let mut prev_l2_last_y: Option<(f32, f32, f32)> = None; // (x, top_y, bottom_y)
 
-                            // Helper to paint a smooth rounded L-branch from (x, y - r) to (target_x, y)
-                            // Returns the exact vertical join Y (`y - r`) so trunks NEVER gap or double-overlap!
+                            // Helper to paint a smooth rounded L-branch from pure-vertical tangent at (x, y - r)
+                            // to (target_x, y). Vertical lead-in prevents PathShape start-cap from poking 1px left!
                             let paint_curved_branch = |painter: &egui::Painter, x: f32, target_x: f32, y: f32| -> f32 {
                                 let r = 8.0_f32.min((target_x - x).max(2.0) * 0.6);
-                                let mut pts = Vec::with_capacity(8);
+                                let mut pts = Vec::with_capacity(11);
+                                pts.push(pos2(x, y - r - 0.5));
                                 pts.push(pos2(x, y - r));
-                                for k in 1..=6 {
-                                    let a = std::f32::consts::PI - (k as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
+                                for k in 1..=8 {
+                                    let a = std::f32::consts::PI - (k as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
                                     pts.push(pos2(x + r + a.cos() * r, (y - r) + a.sin() * r));
                                 }
                                 pts.push(pos2(target_x, y));
@@ -2835,7 +2859,14 @@ fn render_vod_info_tab_body(
                 ui.add_space(6.0);
             }
         });
-        crate::ui::paint_top_scroll_fade(ui.painter(), comment_scroll.inner_rect, tokens.surface);
+        if comment_clip.is_positive() {
+            crate::ui::paint_top_scroll_fade_alpha(
+                ui.painter(),
+                comment_clip,
+                tokens.surface,
+                fade_alpha,
+            );
+        }
     }
 }
 

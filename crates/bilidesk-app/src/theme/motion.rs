@@ -22,6 +22,8 @@ impl SpringSpec {
     pub const SPLASH_EXPAND: Self = Self { damping: 0.94, stiffness: 340.0 };
     /// Dropdown reveal (Fast-Out Slow-In, almost no overshoot).
     pub const DROPDOWN_REVEAL: Self = Self { damping: 0.96, stiffness: 360.0 };
+    /// Emphasized Decelerate for floating/hover popups (critically damped, ZERO bounce/overshoot!).
+    pub const EMPHASIZED_DECELERATE: Self = Self { damping: 1.0, stiffness: 460.0 };
     /// State layers, color & opacity transitions (critically damped, never overshoots).
     pub const EXPRESSIVE_FAST_EFFECTS: Self = Self { damping: 1.0, stiffness: 3800.0 };
     pub const EXPRESSIVE_DEFAULT_EFFECTS: Self = Self { damping: 1.0, stiffness: 1600.0 };

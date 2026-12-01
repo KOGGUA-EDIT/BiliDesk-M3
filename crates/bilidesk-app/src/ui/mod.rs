@@ -522,7 +522,7 @@ pub fn render_main_window(
             ctx,
             Id::new("bili-filter-morph"),
             if state.show_filter_popup { 1.0 } else { 0.0 },
-            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+            SpringSpec::EMPHASIZED_DECELERATE,
         );
         let t_clamped = expand_t.clamp(0.0, 1.0);
         if state.show_filter_popup || t_clamped > 0.01 {
@@ -539,7 +539,7 @@ pub fn render_main_window(
                 ),
                 vec2(target_w, target_h),
             );
-            let t = expand_t.clamp(0.0, 1.06);
+            let t = t_clamped;
             let lerp = |a: f32, b: f32| a + (b - a) * t;
             let cur_rect = Rect::from_center_size(
                 pos2(
@@ -753,9 +753,9 @@ pub fn render_main_window(
                             ctx,
                             Id::new(("m3-qr-scale", state.qr_loaded_gen)),
                             1.0,
-                            SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+                            SpringSpec::EMPHASIZED_DECELERATE,
                         )
-                        .clamp(0.55, 1.06);
+                        .clamp(0.65, 1.0);
                         let alpha = ((scale - 0.62) / 0.32).clamp(0.0, 1.0);
                         draw_qrcode_animated(ui, &qr.url, box_sz, scale, alpha);
                     } else {
@@ -829,35 +829,58 @@ fn render_page_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens,
     }
 }
 
-/// True GPU-interpolated smooth top-edge gradient feather (32px soft fog, zero banding!).
-pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
-    let fade_h = 32.0_f32.min(rect.height() * 0.22);
-    if fade_h <= 2.0 {
+/// True GPU-interpolated smooth top-edge gradient feather with synchronized opacity multiplier!
+pub fn paint_top_scroll_fade_alpha(
+    painter: &egui::Painter,
+    rect: Rect,
+    bg: Color32,
+    alpha_mul: f32,
+) {
+    let alpha_mul = alpha_mul.clamp(0.0, 1.0);
+    if alpha_mul <= 0.01 {
         return;
     }
-    let x0 = rect.left();
-    let x1 = rect.right();
-    let y0 = rect.top();
-    let ym = y0 + fade_h * 0.42;
-    let y1 = y0 + fade_h;
+    let fade_h = 38.0_f32.min(rect.height() * 0.25);
+    if fade_h <= 4.0 {
+        return;
+    }
+    let x0 = rect.left() - 1.0;
+    let x1 = rect.right() + 1.0;
+    let y0 = rect.top() - 1.0;
+    let ys = rect.top() + 5.0; // Solid 6px cover hides hard scroll clip seam completely
+    let y1 = y0 + fade_h * 0.36;
+    let y2 = y0 + fade_h * 0.68;
+    let y3 = y0 + fade_h;
 
-    let c_top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 250);
-    let c_mid = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 105);
-    let c_bot = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let col = |a: f32| {
+        Color32::from_rgba_unmultiplied(
+            bg.r(),
+            bg.g(),
+            bg.b(),
+            (a * alpha_mul).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+    let c0 = col(255.0);
+    let c1 = col(195.0);
+    let c2 = col(82.0);
+    let c3 = col(0.0);
 
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(pos2(x0, y0), c_top); // 0
-    mesh.colored_vertex(pos2(x1, y0), c_top); // 1
-    mesh.colored_vertex(pos2(x0, ym), c_mid); // 2
-    mesh.colored_vertex(pos2(x1, ym), c_mid); // 3
-    mesh.colored_vertex(pos2(x0, y1), c_bot); // 4
-    mesh.colored_vertex(pos2(x1, y1), c_bot); // 5
-
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    mesh.add_triangle(2, 3, 4);
-    mesh.add_triangle(3, 5, 4);
+    let rows = [(y0, c0), (ys, c0), (y1, c1), (y2, c2), (y3, c3)];
+    for (y, c) in rows {
+        mesh.colored_vertex(pos2(x0, y), c);
+        mesh.colored_vertex(pos2(x1, y), c);
+    }
+    for r in 0..4u32 {
+        let a = r * 2;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+pub fn paint_top_scroll_fade(painter: &egui::Painter, rect: Rect, bg: Color32) {
+    paint_top_scroll_fade_alpha(painter, rect, bg, 1.0);
 }
 
 fn render_floating_toolbar(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
@@ -1300,12 +1323,19 @@ pub fn render_video_grid(
                             ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
                         }
 
-                        if resp.clicked() {
-                            open_vid = Some((v.bvid.clone(), v.cid));
+                        let resolved_bvid = if !v.bvid.is_empty() {
+                            v.bvid.clone()
+                        } else if v.aid > 0 {
+                            bili_api::av_to_bv(v.aid)
+                        } else {
+                            String::new()
+                        };
+                        if resp.clicked() && !resolved_bvid.is_empty() {
+                            open_vid = Some((resolved_bvid.clone(), v.cid));
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("播放视频").clicked() {
-                                open_vid = Some((v.bvid.clone(), v.cid));
+                            if !resolved_bvid.is_empty() && ui.button("播放视频").clicked() {
+                                open_vid = Some((resolved_bvid.clone(), v.cid));
                                 ui.close_menu();
                             }
                             if v.aid > 0 && ui.button("加入稍后再看").clicked() {
@@ -1342,8 +1372,8 @@ pub fn render_video_grid(
                             title_galley,
                             tokens.on_surface,
                         );
-                        if title_resp.clicked() {
-                            open_vid = Some((v.bvid.clone(), v.cid));
+                        if title_resp.clicked() && !resolved_bvid.is_empty() {
+                            open_vid = Some((resolved_bvid, v.cid));
                         }
 
                         ui.add_space(4.0);
