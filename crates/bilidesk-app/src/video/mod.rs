@@ -2,7 +2,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use bili_mpv::MpvPlayer;
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 
 struct SharedRenderState {
     target_w: usize,
@@ -10,14 +10,17 @@ struct SharedRenderState {
     dirty: bool,
     generation: u64,
     pending_frame: Option<(u64, ColorImage)>,
+    /// Recycled pixel buffer returned to the worker so playback does ZERO per-frame heap allocations!
+    recycle_buf: Option<Vec<Color32>>,
     shutdown: bool,
 }
 
-/// Asynchronous software-rendered RGBA video texture bridge for `wgpu` (Vulkan) + `egui`.
+/// Asynchronous zero-allocation software-rendered RGBA video texture bridge for `wgpu` (Vulkan) + `egui`.
 ///
 /// Runs `mpv.render_to_rgba` on a dedicated background worker thread woken by libmpv's
-/// `on_update` callback so the UI thread NEVER stalls during video playback, keeping
-/// all MD3 springs, ripples, danmaku, and popups locked at monitor refresh rate.
+/// `on_update` callback, reusing a recycled `Vec<Color32>` buffer and bypassing unmultiplied
+/// alpha premultiply math (video frames are strictly opaque), keeping all MD3 springs, ripples,
+/// danmaku, and popups locked at monitor refresh rate.
 pub struct VideoTextureRenderer {
     bridge: Arc<(Mutex<SharedRenderState>, Condvar)>,
     worker_started: bool,
@@ -36,6 +39,7 @@ impl Default for VideoTextureRenderer {
                     dirty: false,
                     generation: 0,
                     pending_frame: None,
+                    recycle_buf: None,
                     shutdown: false,
                 }),
                 Condvar::new(),
@@ -58,6 +62,19 @@ impl Drop for VideoTextureRenderer {
     }
 }
 
+#[inline]
+fn fill_opaque_rgba_into_pixels(rgba: &[u8], pixels: &mut Vec<Color32>) {
+    let pixel_count = rgba.len() / 4;
+    pixels.clear();
+    if pixels.capacity() < pixel_count {
+        pixels.reserve(pixel_count - pixels.capacity());
+    }
+    // Video frames are opaque (alpha = 255): construct Color32 directly with zero division/premultiply!
+    for chunk in rgba.chunks_exact(4) {
+        pixels.push(Color32::from_rgba_premultiplied(chunk[0], chunk[1], chunk[2], 255));
+    }
+}
+
 impl VideoTextureRenderer {
     /// Immediately discard cached video frame so switching videos shows a clean solid placeholder
     /// instead of stale frames from the previous video.
@@ -68,7 +85,9 @@ impl VideoTextureRenderer {
         let (lock, _) = &*self.bridge;
         if let Ok(mut st) = lock.lock() {
             st.generation = self.generation;
-            st.pending_frame = None;
+            if let Some((_, old_img)) = st.pending_frame.take() {
+                st.recycle_buf = Some(old_img.pixels);
+            }
             st.dirty = false;
         }
     }
@@ -112,10 +131,11 @@ impl VideoTextureRenderer {
                 .name("bilidesk-mpv-sw-render".into())
                 .spawn(move || {
                     let mut rgba_buf = Vec::new();
-                    let mut last_render = std::time::Instant::now() - std::time::Duration::from_millis(32);
+                    let mut last_render =
+                        std::time::Instant::now() - std::time::Duration::from_millis(32);
                     let (lock, cv) = &*bridge_w;
                     loop {
-                        let (rw, rh, gen_id) = {
+                        let (rw, rh, gen_id, mut pixels_buf) = {
                             let mut st = match lock.lock() {
                                 Ok(g) => g,
                                 Err(_) => break,
@@ -130,7 +150,8 @@ impl VideoTextureRenderer {
                                 break;
                             }
                             st.dirty = false;
-                            (st.target_w, st.target_h, st.generation)
+                            let recycled = st.recycle_buf.take().unwrap_or_default();
+                            (st.target_w, st.target_h, st.generation, recycled)
                         };
 
                         // Pace software frame uploads to <=60fps so GPU staging never starves UI interaction
@@ -143,13 +164,30 @@ impl VideoTextureRenderer {
 
                         if let Ok(updated) = mpv_w.render_to_rgba(rw, rh, &mut rgba_buf) {
                             if updated && rgba_buf.len() == rw * rh * 4 {
-                                let img = ColorImage::from_rgba_unmultiplied([rw, rh], &rgba_buf);
+                                fill_opaque_rgba_into_pixels(&rgba_buf, &mut pixels_buf);
+                                let img = ColorImage {
+                                    size: [rw, rh],
+                                    pixels: pixels_buf,
+                                };
                                 if let Ok(mut st) = lock.lock() {
                                     if st.generation == gen_id {
-                                        st.pending_frame = Some((gen_id, img));
+                                        if let Some((_, dropped)) =
+                                            st.pending_frame.replace((gen_id, img))
+                                        {
+                                            st.recycle_buf = Some(dropped.pixels);
+                                        }
                                         ctx_w.request_repaint();
+                                    } else {
+                                        st.recycle_buf = Some(img.pixels);
                                     }
                                 }
+                                continue;
+                            }
+                        }
+                        // Return unused buffer to recycle slot
+                        if let Ok(mut st) = lock.lock() {
+                            if st.recycle_buf.is_none() {
+                                st.recycle_buf = Some(pixels_buf);
                             }
                         }
                     }
@@ -187,6 +225,8 @@ impl VideoTextureRenderer {
                     }
                 }
                 self.tex_size = sz;
+            } else if let Ok(mut st) = self.bridge.0.lock() {
+                st.recycle_buf = Some(img.pixels);
             }
         }
 

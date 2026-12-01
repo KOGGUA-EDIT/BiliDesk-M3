@@ -25,6 +25,7 @@ struct BiliDeskApp {
     async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>>,
     fonts_ready: bool,
     last_dwm_sync: Instant,
+    last_dwm_dark: bool,
     splash_frames: u32,
     splash_elapsed: f32,
     splash_done: bool,
@@ -72,6 +73,7 @@ impl BiliDeskApp {
             async_fonts,
             fonts_ready: false,
             last_dwm_sync: Instant::now(),
+            last_dwm_dark: tokens.is_dark,
             splash_frames: 0,
             splash_elapsed: 0.0,
             splash_done: false,
@@ -116,8 +118,11 @@ impl eframe::App for BiliDeskApp {
         let tokens = Md3Tokens::from_settings(&self.state.settings, system_dark);
         tokens.apply(ctx);
 
-        if self.last_dwm_sync.elapsed() >= Duration::from_millis(200) {
+        if self.last_dwm_dark != tokens.is_dark
+            || self.last_dwm_sync.elapsed() >= Duration::from_millis(2500)
+        {
             self.last_dwm_sync = Instant::now();
+            self.last_dwm_dark = tokens.is_dark;
             platform::sync_windows_dwm_chrome(tokens.is_dark);
         }
 

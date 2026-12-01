@@ -46,4 +46,13 @@ eframe = { version = "0.31", default-features = false, features = ["default_font
 egui = "0.31"
 egui-wgpu = "0.31"
 egui_extras = { version = "0.31", features = ["all_loaders"] }
-tray-icon = "0.20"
+
+# Optimize heavy graphics/image/network dependencies even in dev builds!
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

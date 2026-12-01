@@ -167,6 +167,21 @@ impl Md3Tokens {
 
     /// Apply strict Zero-Border M3 tonal hierarchy to `egui::Context`.
     pub fn apply(&self, ctx: &egui::Context) {
+        // Fast path: skip rebuilding Visuals + Style BTreeMap every frame when theme is unchanged!
+        let sig = (self.is_dark, self.primary);
+        let unchanged = ctx.data_mut(|d| {
+            let key = egui::Id::new("md3_tokens_applied_sig");
+            if d.get_temp::<(bool, Color32)>(key) == Some(sig) {
+                true
+            } else {
+                d.insert_temp(key, sig);
+                false
+            }
+        });
+        if unchanged {
+            return;
+        }
+
         let mut visuals = if self.is_dark {
             Visuals::dark()
         } else {
@@ -221,7 +236,10 @@ impl Md3Tokens {
             style.spacing.button_padding = egui::vec2(SPACE_4, SPACE_2);
             style.spacing.window_margin = egui::Margin::same(SPACE_4 as i8);
             style.animation_time = 0.16;
-            style.debug.show_unaligned = false;
+            #[cfg(debug_assertions)]
+            {
+                style.debug.show_unaligned = false;
+            }
             style.text_styles = [
                 (TextStyle::Heading, FontId::new(TYPE_TITLE_LARGE, FontFamily::Proportional)),
                 (TextStyle::Body, FontId::new(TYPE_BODY_MEDIUM, FontFamily::Proportional)),

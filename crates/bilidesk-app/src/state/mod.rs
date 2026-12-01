@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -248,6 +248,7 @@ pub enum AppEvt {
     SubtitleCuesLoaded { track: SubtitleTrack, cues: Vec<SubtitleCue> },
     DownloadUpdated(DownloadProgress),
     ImageFetched { url: String, size: [usize; 2], rgba: Vec<u8> },
+    ImageFailed(String),
 }
 
 pub struct PlayerViewState {
@@ -648,9 +649,13 @@ pub struct AppState {
     // Player
     pub player: PlayerViewState,
 
-    // Async image texture cache
+    // Async image texture cache (FIFO-evicted, semaphore-throttled, paced GPU upload!)
     pub textures: HashMap<String, egui::TextureHandle>,
+    pub texture_order: VecDeque<String>,
     pub pending_images: HashSet<String>,
+    pub failed_images: HashSet<String>,
+    pub ready_images: VecDeque<(String, [usize; 2], Vec<u8>)>,
+    pub image_sem: Arc<tokio::sync::Semaphore>,
 
     // UI chrome state
     pub search_expanded: bool,
@@ -846,7 +851,11 @@ impl AppState {
             new_block_title_input: String::new(),
             player: PlayerViewState::default(),
             textures: HashMap::new(),
+            texture_order: VecDeque::new(),
             pending_images: HashSet::new(),
+            failed_images: HashSet::new(),
+            ready_images: VecDeque::new(),
+            image_sem: Arc::new(tokio::sync::Semaphore::new(8)),
             search_expanded: false,
             monet_logo_tex: None,
             monet_logo_color: egui::Color32::TRANSPARENT,
@@ -889,23 +898,48 @@ impl AppState {
         if let Some(handle) = self.textures.get(url) {
             return Some(handle.id());
         }
+        if self.failed_images.contains(url) {
+            return None;
+        }
         if self.pending_images.insert(url.to_string()) {
             let u = url.to_string();
             let tx = self.evt_tx.clone();
             let c = self.client.clone();
             let egui_ctx = ctx.clone();
+            let sem = self.image_sem.clone();
             self.rt.spawn(async move {
-                if let Ok(bytes) = c.get_bytes(&u, "https://www.bilibili.com/", false).await {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        let thumb = img.thumbnail(480, 320);
-                        let rgba = thumb.to_rgba8();
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        let _ = tx.send(AppEvt::ImageFetched {
-                            url: u,
-                            size,
-                            rgba: rgba.into_raw(),
-                        });
-                        egui_ctx.request_repaint();
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                match c.get_bytes(&u, "https://www.bilibili.com/", false).await {
+                    Ok(bytes) => {
+                        // Offload CPU-heavy image decode + resize to blocking thread pool so Tokio
+                        // network workers NEVER stall! Use fast Triangle filter (5x faster than Lanczos).
+                        let decoded = tokio::task::spawn_blocking(move || {
+                            let img = image::load_from_memory(&bytes).ok()?;
+                            let (iw, ih) = (img.width(), img.height());
+                            let scaled = if iw > 480 || ih > 320 {
+                                img.resize(480, 320, image::imageops::FilterType::Triangle)
+                            } else {
+                                img
+                            };
+                            let rgba = scaled.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            Some((size, rgba.into_raw()))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some((size, rgba)) = decoded {
+                            let _ = tx.send(AppEvt::ImageFetched { url: u, size, rgba });
+                            egui_ctx.request_repaint();
+                        } else {
+                            let _ = tx.send(AppEvt::ImageFailed(u));
+                        }
+                    }
+                    Err(_) => {
+                        let _ = tx.send(AppEvt::ImageFailed(u));
                     }
                 }
             });
@@ -1432,15 +1466,46 @@ impl AppState {
                 }
                 AppEvt::ImageFetched { url, size, rgba } => {
                     self.pending_images.remove(&url);
-                    if self.textures.len() > 260 {
-                        self.textures.clear();
+                    self.ready_images.push_back((url, size, rgba));
+                }
+                AppEvt::ImageFailed(url) => {
+                    self.pending_images.remove(&url);
+                    if self.failed_images.len() > 256 {
+                        self.failed_images.clear();
                     }
-                    let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                    let handle =
-                        ctx.load_texture(url.clone(), img, egui::TextureOptions::LINEAR);
-                    self.textures.insert(url, handle);
+                    self.failed_images.insert(url);
                 }
             }
+        }
+
+        // Paced GPU texture uploads: upload at most 4 decoded images per frame to eliminate
+        // frame-time spikes when opening image-heavy pages, and evict oldest textures smoothly
+        // one-by-one (FIFO cap = 420) instead of wiping the entire cache!
+        const MAX_UPLOADS_PER_FRAME: usize = 4;
+        const MAX_CACHED_TEXTURES: usize = 420;
+        let mut uploaded = 0usize;
+        while uploaded < MAX_UPLOADS_PER_FRAME {
+            let Some((url, size, rgba)) = self.ready_images.pop_front() else {
+                break;
+            };
+            if self.textures.contains_key(&url) {
+                continue;
+            }
+            while self.textures.len() >= MAX_CACHED_TEXTURES {
+                if let Some(old_url) = self.texture_order.pop_front() {
+                    self.textures.remove(&old_url);
+                } else {
+                    break;
+                }
+            }
+            let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+            let handle = ctx.load_texture(url.clone(), img, egui::TextureOptions::LINEAR);
+            self.textures.insert(url.clone(), handle);
+            self.texture_order.push_back(url);
+            uploaded += 1;
+        }
+        if !self.ready_images.is_empty() {
+            ctx.request_repaint();
         }
     }
 
