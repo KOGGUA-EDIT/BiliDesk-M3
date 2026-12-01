@@ -274,7 +274,20 @@ impl BiliClient {
             let duration = item
                 .get("player_args")
                 .map(|p| val_i64(p, "duration"))
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(parse_duration_str(&val_str(item, "cover_right_text")));
+            let parse_cn_num = |s: &str| -> i64 {
+                let t = s.trim();
+                if let Some(w) = t.strip_suffix('万') {
+                    (w.parse::<f64>().unwrap_or(0.0) * 10_000.0) as i64
+                } else if let Some(y) = t.strip_suffix('亿') {
+                    (y.parse::<f64>().unwrap_or(0.0) * 100_000_000.0) as i64
+                } else {
+                    t.parse::<i64>().unwrap_or(0)
+                }
+            };
+            let view_count = parse_cn_num(&val_str(item, "cover_left_text_1"));
+            let danmaku_count = parse_cn_num(&val_str(item, "cover_left_text_2"));
             let author = item
                 .get("args")
                 .map(|a| val_str(a, "up_name"))
@@ -285,6 +298,16 @@ impl BiliClient {
                         .unwrap_or_default()
                 });
             let author_mid = item.get("args").map(|a| val_i64(a, "up_id")).unwrap_or(0);
+            let author_face = item
+                .get("avatar")
+                .map(|a| norm_url(&val_str(a, "cover")))
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    item.get("up")
+                        .map(|u| norm_url(&val_str(u, "face")))
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
             out.push(VideoItem {
                 bvid: av_to_bv(aid),
                 aid,
@@ -293,11 +316,10 @@ impl BiliClient {
                 cover: norm_url(&val_str(item, "cover")),
                 author_name: author,
                 author_mid,
-                author_face: item
-                    .get("avatar")
-                    .map(|a| norm_url(&val_str(a, "cover")))
-                    .unwrap_or_default(),
+                author_face,
                 duration_sec: duration,
+                view_count,
+                danmaku_count,
                 ..Default::default()
             });
         }

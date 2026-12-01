@@ -133,6 +133,7 @@ pub struct AppSettings {
     // Persisted UX state
     pub follow_card_wall: bool,
     pub player_volume: f64,
+    pub player_side_panel_width: f32,
     pub fast_forward_rate: f64,
     /// Horizontal pixels per frame when dragging directly on video picture to scrub (MuxVideo style).
     pub scrub_ppf: f64,
@@ -199,6 +200,7 @@ impl Default for AppSettings {
 
             follow_card_wall: false,
             player_volume: 80.0,
+            player_side_panel_width: 380.0,
             fast_forward_rate: 2.0,
             scrub_ppf: 4.0,
             dynamic_read_ts: HashMap::new(),
@@ -240,6 +242,7 @@ impl AppSettings {
         self.danmaku_font_scale_percent = self.danmaku_font_scale_percent.clamp(50, 300);
         self.danmaku_speed_level = self.danmaku_speed_level.min(4);
         self.player_volume = self.player_volume.clamp(0.0, 100.0);
+        self.player_side_panel_width = self.player_side_panel_width.clamp(260.0, 760.0);
         self.filter_blocked_ups.truncate(500);
         self.filter_blocked_titles.truncate(500);
         self.search_history.truncate(30);

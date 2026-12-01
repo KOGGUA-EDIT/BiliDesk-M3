@@ -321,7 +321,7 @@ impl BiliClient {
             }
         }
         let resp = req.send().await?;
-        if resp.status().as_u16() == 304 {
+        if resp.status().as_u16() == 304 || !resp.status().is_success() {
             return Ok(Vec::new());
         }
         if let Some(code_hdr) = resp.headers().get("Bili-Status-Code") {

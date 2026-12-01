@@ -480,6 +480,10 @@ pub enum M3Icon {
     Highlight,
     Copy,
     Close,
+    MoreVert,
+    ZoomIn,
+    ZoomOut,
+    ExternalLink,
 }
 
 pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, size: f32) {
@@ -993,6 +997,47 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
             painter.line_segment([pos2(c.x - 4.2 * u, c.y - 4.2 * u), pos2(c.x + 4.2 * u, c.y + 4.2 * u)], s);
             painter.line_segment([pos2(c.x + 4.2 * u, c.y - 4.2 * u), pos2(c.x - 4.2 * u, c.y + 4.2 * u)], s);
         }
+        M3Icon::MoreVert => {
+            let r = (1.35 * u).max(1.2);
+            painter.circle_filled(pos2(c.x, c.y - 4.4 * u), r, color);
+            painter.circle_filled(pos2(c.x, c.y), r, color);
+            painter.circle_filled(pos2(c.x, c.y + 4.4 * u), r, color);
+        }
+        M3Icon::ZoomIn => {
+            let center = pos2(c.x - 1.2 * u, c.y - 1.2 * u);
+            painter.circle_stroke(center, 4.4 * u, s);
+            painter.line_segment([pos2(center.x - 2.0 * u, center.y), pos2(center.x + 2.0 * u, center.y)], s);
+            painter.line_segment([pos2(center.x, center.y - 2.0 * u), pos2(center.x, center.y + 2.0 * u)], s);
+            painter.line_segment([pos2(c.x + 2.0 * u, c.y + 2.0 * u), pos2(c.x + 5.6 * u, c.y + 5.6 * u)], s);
+        }
+        M3Icon::ZoomOut => {
+            let center = pos2(c.x - 1.2 * u, c.y - 1.2 * u);
+            painter.circle_stroke(center, 4.4 * u, s);
+            painter.line_segment([pos2(center.x - 2.0 * u, center.y), pos2(center.x + 2.0 * u, center.y)], s);
+            painter.line_segment([pos2(c.x + 2.0 * u, c.y + 2.0 * u), pos2(c.x + 5.6 * u, c.y + 5.6 * u)], s);
+        }
+        M3Icon::ExternalLink => {
+            let bx = Rect::from_min_max(pos2(c.x - 5.4 * u, c.y - 2.2 * u), pos2(c.x + 2.4 * u, c.y + 5.4 * u));
+            painter.add(Shape::line(
+                vec![
+                    pos2(bx.right(), c.y + 0.6 * u),
+                    pos2(bx.right(), bx.bottom()),
+                    pos2(bx.left(), bx.bottom()),
+                    pos2(bx.left(), bx.top()),
+                    pos2(c.x - 0.6 * u, bx.top()),
+                ],
+                s,
+            ));
+            painter.line_segment([pos2(c.x - 0.8 * u, c.y + 0.8 * u), pos2(c.x + 5.4 * u, c.y - 5.4 * u)], s);
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x + 1.4 * u, c.y - 5.4 * u),
+                    pos2(c.x + 5.4 * u, c.y - 5.4 * u),
+                    pos2(c.x + 5.4 * u, c.y - 1.4 * u),
+                ],
+                s,
+            ));
+        }
     }
 }
 
@@ -1230,8 +1275,8 @@ pub fn m3_sliding_tabs<T: Copy + PartialEq>(
     }
 
     let ctx = ui.ctx().clone();
-    let font = FontId::new(TYPE_LABEL_LARGE, font_medium());
-    let item_h = 34.0;
+    let font = FontId::new(tokens.fs(TYPE_LABEL_LARGE), font_medium());
+    let item_h = (34.0 * tokens.font_scale.max(1.0)).round();
     let pad = 3.0;
     let gap = 2.0;
 
@@ -1838,10 +1883,10 @@ pub enum M3BtnVariant {
 }
 
 pub fn m3_button(ui: &mut Ui, tokens: &Md3Tokens, label: &str, variant: M3BtnVariant) -> Response {
-    let font = FontId::new(TYPE_LABEL_LARGE, font_medium());
+    let font = FontId::new(tokens.fs(TYPE_LABEL_LARGE), font_medium());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
     let h_pad = if variant == M3BtnVariant::Text { 12.0 } else { 18.0 };
-    let h = 36.0;
+    let h = (36.0 * tokens.font_scale.max(1.0)).round();
     let w = (galley.size().x + h_pad * 2.0).max(56.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if resp.clicked() {
@@ -1896,10 +1941,11 @@ pub fn m3_button(ui: &mut Ui, tokens: &Md3Tokens, label: &str, variant: M3BtnVar
 }
 
 pub fn m3_filter_chip(ui: &mut Ui, tokens: &Md3Tokens, label: &str, selected: bool) -> Response {
-    let font = FontId::new(TYPE_LABEL_MEDIUM, font_medium());
+    let font = FontId::new(tokens.fs(TYPE_LABEL_MEDIUM), font_medium());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
     let w = (galley.size().x + 24.0).max(52.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let h = (32.0 * tokens.font_scale.max(1.0)).round();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if resp.clicked() {
         let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
         trigger_m3_ripple(ui.ctx(), resp.id, origin);
@@ -2668,9 +2714,15 @@ pub fn render_extracted_highlights(
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.0;
-            for item in &items {
+            let inner_w = ui.available_width().max(120.0);
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let row_h = (tokens.fs(12.0) * 1.45 + 6.0).max(24.0);
+            let badge_font = FontId::new(tokens.fs(10.5), font_medium());
+            let text_font = FontId::proportional(tokens.fs(12.0));
+            let btn_sz = 24.0_f32;
+
+            for (idx, item) in items.iter().enumerate() {
                 let icon = match item.kind {
                     HighlightKind::Link => M3Icon::Link,
                     HighlightKind::Bvid => M3Icon::Play,
@@ -2678,80 +2730,111 @@ pub fn render_extracted_highlights(
                     HighlightKind::Contact => M3Icon::Mail,
                     HighlightKind::KeyPoint => M3Icon::Highlight,
                 };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (ir, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
-                    draw_m3_icon(ui.painter(), ir.center(), icon, accent, 12.5);
+                let (row_rect, _) = ui.allocate_exact_size(vec2(inner_w, row_h), Sense::hover());
+                let cy = row_rect.center().y;
 
-                    egui::Frame::NONE
-                        .fill(tokens.primary_container)
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(egui::Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(item.label)
-                                    .size(10.5)
-                                    .color(tokens.on_primary_container),
-                            );
-                        });
+                // 1. Left icon
+                draw_m3_icon(ui.painter(), pos2(row_rect.left() + 7.0, cy), icon, accent, 12.5);
 
-                    let max_chars = 36usize;
-                    let disp = if item.display.chars().count() > max_chars {
-                        format!("{}…", item.display.chars().take(max_chars - 1).collect::<String>())
-                    } else {
-                        item.display.clone()
-                    };
-                    let lbl_resp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(disp)
-                                .size(12.0)
-                                .color(if matches!(item.kind, HighlightKind::Link | HighlightKind::Bvid) {
-                                    accent
-                                } else {
-                                    tokens.on_surface
-                                }),
-                        )
-                        .truncate()
-                        .sense(Sense::click()),
+                // 2. Category tonal badge
+                let bg_galley = ui.painter().layout_no_wrap(
+                    item.label.to_string(),
+                    badge_font.clone(),
+                    tokens.on_primary_container,
+                );
+                let badge_w = bg_galley.size().x + 10.0;
+                let badge_h = (bg_galley.size().y + 4.0).min(row_h - 2.0);
+                let badge_rect = Rect::from_min_size(
+                    pos2(row_rect.left() + 20.0, cy - badge_h * 0.5),
+                    vec2(badge_w, badge_h),
+                );
+                ui.painter().rect_filled(badge_rect, CornerRadius::same(5), tokens.primary_container);
+                ui.painter().galley(
+                    pos2(badge_rect.left() + 5.0, cy - bg_galley.size().y * 0.5),
+                    bg_galley,
+                    tokens.on_primary_container,
+                );
+
+                // 3. Far-right action button strictly reserved BEFORE laying out middle text!
+                let btn_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - btn_sz, cy - btn_sz * 0.5),
+                    vec2(btn_sz, btn_sz),
+                );
+                let action_tip = match item.kind {
+                    HighlightKind::Link => "复制链接",
+                    HighlightKind::Bvid => "播放视频",
+                    _ => "复制内容",
+                };
+                let act_icon = match item.kind {
+                    HighlightKind::Bvid => M3Icon::Play,
+                    _ => M3Icon::Copy,
+                };
+                let btn_resp = ui.interact(btn_rect, ui.id().with(("hl_act", idx, &item.payload)), Sense::click());
+                if btn_resp.hovered() {
+                    ui.painter().rect_filled(
+                        btn_rect,
+                        CornerRadius::same((btn_sz * 0.5) as u8),
+                        Color32::from_rgba_unmultiplied(
+                            tokens.on_surface.r(),
+                            tokens.on_surface.g(),
+                            tokens.on_surface.b(),
+                            22,
+                        ),
                     );
-                    if lbl_resp.clicked() {
-                        match item.kind {
-                            HighlightKind::Link => {
-                                let _ = open::that(&item.payload);
-                            }
-                            HighlightKind::Bvid => {
-                                *on_open_bvid = Some(item.payload.clone());
-                            }
-                            _ => {
-                                ui.ctx().copy_text(item.payload.clone());
-                                *on_toast = Some(format!("已复制{}: {}", item.label, item.payload));
-                            }
+                }
+                draw_m3_icon(ui.painter(), btn_rect.center(), act_icon, tokens.on_surface_variant, 13.0);
+                if btn_resp.on_hover_text(action_tip).clicked() {
+                    match item.kind {
+                        HighlightKind::Bvid => {
+                            *on_open_bvid = Some(item.payload.clone());
+                        }
+                        _ => {
+                            ui.ctx().copy_text(item.payload.clone());
+                            *on_toast = Some(format!("已复制: {}", item.payload));
                         }
                     }
+                }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let action_tip = match item.kind {
-                            HighlightKind::Link => "复制链接",
-                            HighlightKind::Bvid => "播放视频",
-                            _ => "复制内容",
-                        };
-                        let act_icon = match item.kind {
-                            HighlightKind::Bvid => M3Icon::Play,
-                            _ => M3Icon::Copy,
-                        };
-                        if m3_icon_button(ui, tokens, act_icon, false, 22.0, action_tip).clicked() {
-                            match item.kind {
-                                HighlightKind::Bvid => {
-                                    *on_open_bvid = Some(item.payload.clone());
-                                }
-                                _ => {
-                                    ui.ctx().copy_text(item.payload.clone());
-                                    *on_toast = Some(format!("已复制: {}", item.payload));
-                                }
-                            }
+                // 4. Middle text strictly bounded to [badge_rect.right() + 7, btn_rect.left() - 8] -> guaranteed `...` with ZERO overlap!
+                let text_left = badge_rect.right() + 7.0;
+                let text_right = (btn_rect.left() - 8.0).max(text_left + 20.0);
+                let text_rect = Rect::from_min_max(pos2(text_left, row_rect.top()), pos2(text_right, row_rect.bottom()));
+                let text_col = if matches!(item.kind, HighlightKind::Link | HighlightKind::Bvid) {
+                    accent
+                } else {
+                    tokens.on_surface
+                };
+                let lbl_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                        ui.set_clip_rect(text_rect);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&item.display)
+                                        .font(text_font.clone())
+                                        .color(text_col),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            )
+                        })
+                        .inner
+                    })
+                    .inner;
+                if lbl_resp.on_hover_text(&item.payload).clicked() {
+                    match item.kind {
+                        HighlightKind::Link => {
+                            let _ = open::that(&item.payload);
                         }
-                    });
-                });
+                        HighlightKind::Bvid => {
+                            *on_open_bvid = Some(item.payload.clone());
+                        }
+                        _ => {
+                            ui.ctx().copy_text(item.payload.clone());
+                            *on_toast = Some(format!("已复制{}: {}", item.label, item.payload));
+                        }
+                    }
+                }
             }
         });
 }

@@ -222,14 +222,17 @@ impl BiliClient {
     }
 
     pub async fn get_videoshot(&self, aid: i64, cid: i64) -> Result<VideoshotData> {
+        let mut params = vec![
+            ("aid".into(), aid.to_string()),
+            ("index".into(), "1".into()),
+        ];
+        if cid > 0 {
+            params.push(("cid".into(), cid.to_string()));
+        }
         let data = self
             .get_json(
                 "https://api.bilibili.com/x/player/videoshot",
-                &[
-                    ("aid".into(), aid.to_string()),
-                    ("cid".into(), cid.to_string()),
-                    ("index".into(), "1".into()),
-                ],
+                &params,
                 false,
                 true,
                 "https://www.bilibili.com/",

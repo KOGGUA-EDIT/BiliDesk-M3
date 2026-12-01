@@ -196,15 +196,22 @@ pub fn render_player_viewport(
         // Tick playback progress, SponsorBlock skip, and AutoPlay countdown
         tick_player_policies(state, vp_ctx);
 
-        // Animated right Info Panel width (FillWindow smooth slide animation!)
+        // Animated / User-Resizable right Info Panel width (FillWindow smooth slide + interactive drag splitter!)
         let want_side_panel =
             !state.player.fullscreen && !state.player.fill_window && !state.player.mini_window;
-        let side_w = spring(
-            vp_ctx,
-            Id::new("player-side-panel-w"),
-            if want_side_panel { 360.0 } else { 0.0 },
-            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
-        );
+        let max_side_w = (screen_rect.width() * 0.62).clamp(320.0, 760.0);
+        let desired_side_w = state.settings.player_side_panel_width.clamp(260.0, max_side_w);
+        let side_w = if state.player.side_panel_dragging && want_side_panel {
+            spring_reset(vp_ctx, Id::new("player-side-panel-w"), desired_side_w, 0.0);
+            desired_side_w
+        } else {
+            spring(
+                vp_ctx,
+                Id::new("player-side-panel-w"),
+                if want_side_panel { desired_side_w } else { 0.0 },
+                SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
+            )
+        };
 
         // Custom Frameless M3 Player Title Bar (Monet cat logo + Home button + history + window controls)
         if !state.player.fullscreen && !state.player.mini_window {
@@ -361,13 +368,15 @@ pub fn render_player_viewport(
                 });
         }
 
-        // Right Info Panel with smooth spring width animation for FillWindow!
+        // Right Info Panel with smooth spring width animation for FillWindow + user drag resizing!
+        let mut side_panel_left_x: Option<f32> = None;
         if side_w > 6.0 && !state.player.fullscreen && !state.player.mini_window {
-            let panel_alpha = ((side_w - 40.0) / 280.0).clamp(0.0, 1.0) * window_alpha;
-            egui::SidePanel::right("player_info_panel")
+            let clamped_w = side_w.clamp(6.0, max_side_w);
+            let panel_alpha = ((clamped_w - 40.0) / 220.0).clamp(0.0, 1.0) * window_alpha;
+            let side_resp = egui::SidePanel::right("player_info_panel")
                 .show_separator_line(false)
                 .resizable(false)
-                .exact_width(side_w.clamp(6.0, 380.0))
+                .exact_width(clamped_w)
                 .frame(
                     egui::Frame::NONE
                         .fill(Color32::from_rgba_unmultiplied(
@@ -381,7 +390,7 @@ pub fn render_player_viewport(
                 )
                 .show(vp_ctx, |ui| {
                     ui.set_opacity(panel_alpha);
-                    if side_w > 180.0 {
+                    if clamped_w > 180.0 {
                         if state.player.kind == PlayerKind::Live {
                             render_live_side_panel(state, ui, tokens);
                         } else {
@@ -389,6 +398,7 @@ pub fn render_player_viewport(
                         }
                     }
                 });
+            side_panel_left_x = Some(side_resp.response.rect.left());
         }
 
         // Central Video Surface + Overlays + Control Bar
@@ -417,6 +427,78 @@ pub fn render_player_viewport(
                 ui.set_opacity(window_alpha);
                 render_video_stage(state, ui, tokens, &vr_ref, window_alpha, win_r, bottom_right_r);
             });
+
+        // Interactive draggable vertical splitter between Video Stage and Info/Comments Panel!
+        if let Some(split_x) = side_panel_left_x {
+            if want_side_panel && !state.player.closing {
+                let top_y = screen_rect.top() + 48.0;
+                let split_h = (screen_rect.bottom() - top_y).max(80.0);
+                let hit_w = 10.0_f32;
+                let split_rect = Rect::from_min_size(pos2(split_x - hit_w * 0.5, top_y), vec2(hit_w, split_h));
+                Area::new(Id::new("player_side_panel_splitter"))
+                    .order(Order::Foreground)
+                    .fixed_pos(split_rect.min)
+                    .show(vp_ctx, |ui| {
+                        let (r, resp) = ui.allocate_exact_size(split_rect.size(), Sense::click_and_drag());
+                        if resp.hovered() || resp.dragged() {
+                            vp_ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        }
+                        if resp.double_clicked() {
+                            state.settings.player_side_panel_width = 380.0;
+                            state.save_settings();
+                        }
+                        if resp.drag_started() {
+                            state.player.side_panel_dragging = true;
+                        }
+                        if resp.dragged() {
+                            state.player.side_panel_dragging = true;
+                            if let Some(ptr) = vp_ctx.pointer_latest_pos() {
+                                let new_w = (screen_rect.right() - ptr.x).clamp(260.0, max_side_w);
+                                state.settings.player_side_panel_width = new_w;
+                                spring_reset(vp_ctx, Id::new("player-side-panel-w"), new_w, 0.0);
+                            }
+                        } else if state.player.side_panel_dragging {
+                            state.player.side_panel_dragging = false;
+                            state.save_settings();
+                        }
+
+                        let active = resp.dragged() || state.player.side_panel_dragging;
+                        let hov = spring(
+                            vp_ctx,
+                            Id::new("player-split-hov"),
+                            if active {
+                                1.0
+                            } else if resp.hovered() {
+                                0.65
+                            } else {
+                                0.0
+                            },
+                            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                        );
+                        if hov > 0.02 {
+                            let cx = r.center().x;
+                            let line_col = if active {
+                                tokens.primary
+                            } else {
+                                Color32::from_rgba_unmultiplied(
+                                    tokens.primary.r(),
+                                    tokens.primary.g(),
+                                    tokens.primary.b(),
+                                    (hov * 140.0) as u8,
+                                )
+                            };
+                            ui.painter().line_segment(
+                                [pos2(cx, r.top() + 8.0), pos2(cx, r.bottom() - 8.0)],
+                                Stroke::new(if active { 2.0 } else { 1.2 }, line_col),
+                            );
+                            let pill = Rect::from_center_size(pos2(cx, r.center().y), vec2(4.0, 46.0));
+                            ui.painter().rect_filled(pill, CornerRadius::same(2), line_col);
+                        }
+                    });
+            }
+        } else {
+            state.player.side_panel_dragging = false;
+        }
 
         // Modals (Coin / Fav / Download — anchored near their trigger buttons!)
         if !state.player.closing {
@@ -1732,7 +1814,12 @@ fn render_vod_info_tab_body(
             intro_clip = ui.clip_rect();
             // Breathing margin so the video title sits cleanly below the top scroll fade at rest
             ui.add_space(26.0);
-            ui.label(RichText::new(&detail.title).strong().size(15.0));
+            ui.label(
+                RichText::new(&detail.title)
+                    .strong()
+                    .size(tokens.fs(15.0))
+                    .line_height(Some(tokens.line_h(15.0))),
+            );
             ui.add_space(5.0);
             // Row 1: Play icon + view count + Danmaku icon + count + publish date (vertically centered!)
             ui.horizontal(|ui| {
@@ -2094,12 +2181,22 @@ fn render_vod_info_tab_body(
                     } else {
                         format!("{}…", preview)
                     };
-                    ui.label(RichText::new(preview).size(12.5).color(tokens.on_surface_variant));
+                    ui.label(
+                        RichText::new(preview)
+                            .size(tokens.fs(12.5))
+                            .line_height(Some(tokens.line_h(12.5)))
+                            .color(tokens.on_surface_variant),
+                    );
                     if m3_button(ui, tokens, "展开", M3BtnVariant::Text).clicked() {
                         state.player.desc_expanded = true;
                     }
                 } else {
-                    ui.label(RichText::new(&detail.desc).size(12.5).color(tokens.on_surface_variant));
+                    ui.label(
+                        RichText::new(&detail.desc)
+                            .size(tokens.fs(12.5))
+                            .line_height(Some(tokens.line_h(12.5)))
+                            .color(tokens.on_surface_variant),
+                    );
                     if is_long && m3_button(ui, tokens, "收起", M3BtnVariant::Text).clicked() {
                         state.player.desc_expanded = false;
                     }
@@ -2643,6 +2740,7 @@ fn render_vod_info_tab_body(
                         let msg = state.player.comment_input.trim().to_string();
                         state.player.comment_input.clear();
                         state.send(AppCmd::PostComment {
+                            target: crate::state::CommentTarget::Player,
                             oid,
                             comment_type: 1,
                             message: msg,
@@ -2859,12 +2957,17 @@ fn render_vod_info_tab_body(
                                 if char_len > 40 && !text_expanded {
                                     let preview: String =
                                         format!("{}…", c.message.chars().take(40).collect::<String>());
-                                    ui.label(RichText::new(preview).size(13.0).color(tokens.on_surface));
+                                    ui.label(
+                                        RichText::new(preview)
+                                            .size(tokens.fs(13.0))
+                                            .line_height(Some(tokens.line_h(13.0)))
+                                            .color(tokens.on_surface),
+                                    );
                                     if ui
                                         .add(
                                             egui::Label::new(
                                                 RichText::new("展开")
-                                                    .size(12.0)
+                                                    .size(tokens.fs(12.0))
                                                     .color(tokens.primary),
                                             )
                                             .sense(Sense::click()),
@@ -2874,13 +2977,18 @@ fn render_vod_info_tab_body(
                                         state.player.expanded_comment_texts.insert(c.rpid);
                                     }
                                 } else {
-                                    ui.label(RichText::new(&c.message).size(13.0).color(tokens.on_surface));
+                                    ui.label(
+                                        RichText::new(&c.message)
+                                            .size(tokens.fs(13.0))
+                                            .line_height(Some(tokens.line_h(13.0)))
+                                            .color(tokens.on_surface),
+                                    );
                                     if char_len > 40
                                         && ui
                                             .add(
                                                 egui::Label::new(
                                                     RichText::new("收起")
-                                                        .size(12.0)
+                                                        .size(tokens.fs(12.0))
                                                         .color(tokens.primary),
                                                 )
                                                 .sense(Sense::click()),
@@ -3099,14 +3207,15 @@ fn render_vod_info_tab_body(
                                             );
                                             ui.label(
                                                 RichText::new(prev)
-                                                    .size(12.5)
+                                                    .size(tokens.fs(12.5))
+                                                    .line_height(Some(tokens.line_h(12.5)))
                                                     .color(tokens.on_surface),
                                             );
                                             if ui
                                                 .add(
                                                     egui::Label::new(
                                                         RichText::new("展开")
-                                                            .size(11.5)
+                                                            .size(tokens.fs(11.5))
                                                             .color(tokens.primary),
                                                     )
                                                     .sense(Sense::click()),
@@ -3118,7 +3227,8 @@ fn render_vod_info_tab_body(
                                         } else {
                                             ui.label(
                                                 RichText::new(&sub.message)
-                                                    .size(12.5)
+                                                    .size(tokens.fs(12.5))
+                                                    .line_height(Some(tokens.line_h(12.5)))
                                                     .color(tokens.on_surface),
                                             );
                                             if sub_chars > 40
@@ -3126,7 +3236,7 @@ fn render_vod_info_tab_body(
                                                     .add(
                                                         egui::Label::new(
                                                             RichText::new("收起")
-                                                                .size(11.5)
+                                                                .size(tokens.fs(11.5))
                                                                 .color(tokens.primary),
                                                         )
                                                         .sense(Sense::click()),
@@ -3191,8 +3301,7 @@ fn render_vod_info_tab_body(
                                                 } else {
                                                     state.player.inline_reply_target =
                                                         Some((c.rpid, sub.rpid, sub.uname.clone()));
-                                                    state.player.inline_reply_input =
-                                                        format!("回复 @{} : ", sub.uname);
+                                                    state.player.inline_reply_input.clear();
                                                     state.player.show_inline_emote = false;
                                                 }
                                             }
@@ -3247,19 +3356,20 @@ fn render_vod_info_tab_body(
                                 flush_trunk_and_branches(ui.painter(), ox, ot, &list);
                             }
 
-                            // Inline pseudo-comment composer card right inside this comment thread!
+                            // Inline pseudo-comment composer card right inside this comment thread (strictly vertical inside!)
                             if let Some((root_id, parent_id, target_name)) =
                                 state.player.inline_reply_target.clone()
                             {
                                 if root_id == c.rpid {
                                     let mut composer_av_rect = Rect::NOTHING;
-                                    ui.add_space(4.0);
+                                    ui.add_space(6.0);
                                     ui.horizontal_top(|ui| {
                                         ui.add_space(30.0);
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         let my_tex = state.request_image(&my_face, ui.ctx());
                                         let av_r = paint_circle_avatar(ui, tokens, my_tex, 22.0, &my_uname);
                                         composer_av_rect = av_r.rect;
+                                        let box_w = ui.available_width().max(150.0);
                                         egui::Frame::NONE
                                             .fill(tokens.surface_container)
                                             .stroke(Stroke::new(
@@ -3271,118 +3381,148 @@ fn render_vod_info_tab_body(
                                                     95,
                                                 ),
                                             ))
-                                            .corner_radius(CornerRadius::same(10))
-                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .corner_radius(CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::symmetric(10, 8))
                                             .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(format!("回复 @{}", target_name))
-                                                        .size(11.0)
-                                                        .color(tokens.primary),
-                                                );
-                                                ui.add_space(3.0);
-                                                let ed = ui.add(
-                                                    egui::TextEdit::multiline(
-                                                        &mut state.player.inline_reply_input,
-                                                    )
-                                                    .desired_rows(2)
-                                                    .desired_width(ui.available_width())
-                                                    .hint_text("写下你的回复..."),
-                                                );
-                                                ui.add_space(4.0);
-                                                ui.horizontal(|ui| {
-                                                    if m3_icon_button(
-                                                        ui,
-                                                        tokens,
-                                                        M3Icon::Emote,
-                                                        state.player.show_inline_emote,
-                                                        24.0,
-                                                        "插入表情",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        state.player.show_inline_emote =
-                                                            !state.player.show_inline_emote;
-                                                        if state.player.show_inline_emote
-                                                            && state.player.emotes.is_empty()
-                                                        {
-                                                            state.send(AppCmd::LoadEmotes);
-                                                        }
-                                                    }
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            let ctrl_enter = ed.has_focus()
-                                                                && ui.input(|i| {
-                                                                    i.modifiers.ctrl
-                                                                        && i.key_pressed(
-                                                                            egui::Key::Enter,
-                                                                        )
-                                                                });
-                                                            if (ctrl_enter
-                                                                || m3_button(
+                                                let inner_w = (box_w - 20.0).max(130.0);
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(inner_w);
+                                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("回复 @{}", target_name))
+                                                                .size(tokens.fs(11.5))
+                                                                .color(tokens.primary),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                if m3_icon_button(
                                                                     ui,
                                                                     tokens,
-                                                                    "发送",
-                                                                    M3BtnVariant::Filled,
+                                                                    M3Icon::Close,
+                                                                    false,
+                                                                    20.0,
+                                                                    "关闭",
                                                                 )
-                                                                .clicked())
-                                                                && !state
-                                                                    .player
-                                                                    .inline_reply_input
-                                                                    .trim()
-                                                                    .is_empty()
-                                                                && oid > 0
-                                                            {
-                                                                let msg = state
-                                                                    .player
-                                                                    .inline_reply_input
-                                                                    .trim()
-                                                                    .to_string();
-                                                                state.player.inline_reply_input.clear();
-                                                                state.player.inline_reply_target = None;
-                                                                state.player.show_inline_emote = false;
-                                                                state.send(AppCmd::PostComment {
-                                                                    oid,
-                                                                    comment_type: 1,
-                                                                    message: msg,
-                                                                    root: Some(root_id),
-                                                                    parent: Some(parent_id),
-                                                                });
-                                                            }
-                                                            if m3_button(
-                                                                ui,
-                                                                tokens,
-                                                                "取消",
-                                                                M3BtnVariant::Text,
-                                                            )
-                                                            .clicked()
-                                                            {
-                                                                state.player.inline_reply_target = None;
-                                                                state.player.inline_reply_input.clear();
-                                                                state.player.show_inline_emote = false;
-                                                            }
-                                                        },
+                                                                .clicked()
+                                                                {
+                                                                    state.player.inline_reply_target = None;
+                                                                    state.player.inline_reply_input.clear();
+                                                                    state.player.show_inline_emote = false;
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+
+                                                    let ed = ui.add(
+                                                        egui::TextEdit::multiline(
+                                                            &mut state.player.inline_reply_input,
+                                                        )
+                                                        .desired_rows(2)
+                                                        .desired_width(inner_w)
+                                                        .hint_text(format!("回复 @{}... (Ctrl+Enter 发送)", target_name)),
                                                     );
-                                                });
-                                                if state.player.show_inline_emote {
-                                                    ui.add_space(4.0);
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        for em in [
-                                                            "[doge]", "[笑哭]", "[点赞]", "[妙啊]",
-                                                            "[吃瓜]", "[打call]", "[支持]", "[滑稽]",
-                                                        ] {
-                                                            if ui.small_button(em).clicked() {
-                                                                state
-                                                                    .player
-                                                                    .inline_reply_input
-                                                                    .push_str(em);
+
+                                                    ui.horizontal(|ui| {
+                                                        if m3_icon_button(
+                                                            ui,
+                                                            tokens,
+                                                            M3Icon::Emote,
+                                                            state.player.show_inline_emote,
+                                                            26.0,
+                                                            "插入表情",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            state.player.show_inline_emote =
+                                                                !state.player.show_inline_emote;
+                                                            if state.player.show_inline_emote
+                                                                && state.player.emotes.is_empty()
+                                                            {
+                                                                state.send(AppCmd::LoadEmotes);
                                                             }
                                                         }
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                let ctrl_enter = ed.has_focus()
+                                                                    && ui.input(|i| {
+                                                                        i.modifiers.ctrl
+                                                                            && i.key_pressed(egui::Key::Enter)
+                                                                    });
+                                                                if (ctrl_enter
+                                                                    || m3_button(
+                                                                        ui,
+                                                                        tokens,
+                                                                        "发送",
+                                                                        M3BtnVariant::Filled,
+                                                                    )
+                                                                    .clicked())
+                                                                    && !state
+                                                                        .player
+                                                                        .inline_reply_input
+                                                                        .trim()
+                                                                        .is_empty()
+                                                                    && oid > 0
+                                                                {
+                                                                    let raw = state
+                                                                        .player
+                                                                        .inline_reply_input
+                                                                        .trim()
+                                                                        .to_string();
+                                                                    let msg = if parent_id != root_id
+                                                                        && !raw.starts_with("回复 @")
+                                                                    {
+                                                                        format!("回复 @{} : {}", target_name, raw)
+                                                                    } else {
+                                                                        raw
+                                                                    };
+                                                                    state.player.inline_reply_input.clear();
+                                                                    state.player.inline_reply_target = None;
+                                                                    state.player.show_inline_emote = false;
+                                                                    state.send(AppCmd::PostComment {
+                                                                        target: crate::state::CommentTarget::Player,
+                                                                        oid,
+                                                                        comment_type: 1,
+                                                                        message: msg,
+                                                                        root: Some(root_id),
+                                                                        parent: Some(parent_id),
+                                                                    });
+                                                                }
+                                                                if m3_button(
+                                                                    ui,
+                                                                    tokens,
+                                                                    "取消",
+                                                                    M3BtnVariant::Text,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    state.player.inline_reply_target = None;
+                                                                    state.player.inline_reply_input.clear();
+                                                                    state.player.show_inline_emote = false;
+                                                                }
+                                                            },
+                                                        );
                                                     });
-                                                }
+
+                                                    if state.player.show_inline_emote {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                            for em in [
+                                                                "[doge]", "[笑哭]", "[点赞]", "[妙啊]",
+                                                                "[吃瓜]", "[打call]", "[支持]", "[滑稽]",
+                                                            ] {
+                                                                if ui.small_button(em).clicked() {
+                                                                    state
+                                                                        .player
+                                                                        .inline_reply_input
+                                                                        .push_str(em);
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                });
                                             });
                                     });
                                     if composer_av_rect.is_positive() {
@@ -3429,6 +3569,7 @@ fn render_vod_info_tab_body(
                                         {
                                             state.player.loading_replies.insert(c.rpid);
                                             state.send(AppCmd::LoadSubReplies {
+                                                target: crate::state::CommentTarget::Player,
                                                 oid,
                                                 comment_type: 1,
                                                 root_rpid: c.rpid,
@@ -3455,6 +3596,7 @@ fn render_vod_info_tab_body(
                                                 + 1;
                                             state.player.loading_replies.insert(c.rpid);
                                             state.send(AppCmd::LoadSubReplies {
+                                                target: crate::state::CommentTarget::Player,
                                                 oid,
                                                 comment_type: 1,
                                                 root_rpid: c.rpid,

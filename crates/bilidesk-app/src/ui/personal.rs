@@ -1152,6 +1152,7 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                 slot.is_liked = next_like;
                                             }
                                             state.send(AppCmd::LikeComment {
+                                                target: crate::state::CommentTarget::Player,
                                                 oid: it.subject_id,
                                                 comment_type: ctype,
                                                 rpid: it.source_id,
@@ -1207,6 +1208,7 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                 let ctype = if it.business_id > 0 { it.business_id } else { 1 };
                                                 let root = if it.root_id > 0 { it.root_id } else { it.source_id };
                                                 state.send(AppCmd::PostComment {
+                                                    target: crate::state::CommentTarget::Player,
                                                     oid: it.subject_id,
                                                     comment_type: ctype,
                                                     message: txt,

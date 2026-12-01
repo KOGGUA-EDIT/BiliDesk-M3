@@ -45,6 +45,7 @@ pub fn font_medium() -> FontFamily {
 #[derive(Debug, Clone, Copy)]
 pub struct Md3Tokens {
     pub is_dark: bool,
+    pub font_scale: f32,
     pub seed: Color32,
     pub surface: Color32,
     pub surface_container_lowest: Color32,
@@ -84,6 +85,7 @@ impl Md3Tokens {
         };
         let seed = parse_hex_color(&settings.accent_color)
             .unwrap_or(Color32::from_rgb(0xFB, 0x72, 0x99));
+        let font_scale = (settings.ui_font_size_percent as f32 / 100.0).clamp(0.80, 1.40);
         let (h, s, _) = rgb_to_hsl(seed);
         let sat = s.clamp(0.32, 0.88);
         let h_tert = (h + 50.0) % 360.0;
@@ -91,6 +93,7 @@ impl Md3Tokens {
         if is_dark {
             Self {
                 is_dark: true,
+                font_scale,
                 seed,
                 // Subtle Monet neutral tint from seed hue (zero harsh borders needed!)
                 surface: hsl_to_rgb(h, 0.08, 0.08),
@@ -123,6 +126,7 @@ impl Md3Tokens {
         } else {
             Self {
                 is_dark: false,
+                font_scale,
                 seed,
                 surface: hsl_to_rgb(h, 0.22, 0.97),
                 surface_container_lowest: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -165,13 +169,26 @@ impl Md3Tokens {
         )
     }
 
+    /// Scale a base font size (pt) by the user's configured font scale so both glyphs and
+    /// `epaint`'s `ab_glyph` `row_height` scale proportionally with zero vertical crowding!
+    #[inline]
+    pub fn fs(&self, base_px: f32) -> f32 {
+        (base_px * self.font_scale).clamp(8.0, 40.0)
+    }
+
+    /// Comfortable CJK-friendly line height (`1.42x` scaled font size) for multi-line paragraphs.
+    #[inline]
+    pub fn line_h(&self, base_px: f32) -> f32 {
+        (self.fs(base_px) * 1.42).round()
+    }
+
     /// Apply strict Zero-Border M3 tonal hierarchy to `egui::Context`.
     pub fn apply(&self, ctx: &egui::Context) {
-        // Fast path: skip rebuilding Visuals + Style BTreeMap every frame when theme is unchanged!
-        let sig = (self.is_dark, self.primary);
+        // Fast path: skip rebuilding Visuals + Style BTreeMap every frame when theme & font scale are unchanged!
+        let sig = (self.is_dark, self.primary, self.font_scale.to_bits());
         let unchanged = ctx.data_mut(|d| {
             let key = egui::Id::new("md3_tokens_applied_sig");
-            if d.get_temp::<(bool, Color32)>(key) == Some(sig) {
+            if d.get_temp::<(bool, Color32, u32)>(key) == Some(sig) {
                 true
             } else {
                 d.insert_temp(key, sig);
@@ -232,7 +249,8 @@ impl Md3Tokens {
 
         ctx.style_mut(|style| {
             style.visuals = visuals;
-            style.spacing.item_spacing = egui::vec2(SPACE_2, SPACE_2);
+            let row_sp = (SPACE_2 * self.font_scale.max(1.0)).round();
+            style.spacing.item_spacing = egui::vec2(SPACE_2, row_sp);
             style.spacing.button_padding = egui::vec2(SPACE_4, SPACE_2);
             style.spacing.window_margin = egui::Margin::same(SPACE_4 as i8);
             style.animation_time = 0.16;
@@ -241,11 +259,11 @@ impl Md3Tokens {
                 style.debug.show_unaligned = false;
             }
             style.text_styles = [
-                (TextStyle::Heading, FontId::new(TYPE_TITLE_LARGE, FontFamily::Proportional)),
-                (TextStyle::Body, FontId::new(TYPE_BODY_MEDIUM, FontFamily::Proportional)),
-                (TextStyle::Button, FontId::new(TYPE_LABEL_LARGE, font_medium())),
-                (TextStyle::Small, FontId::new(TYPE_BODY_SMALL, FontFamily::Proportional)),
-                (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+                (TextStyle::Heading, FontId::new(self.fs(TYPE_TITLE_LARGE), FontFamily::Proportional)),
+                (TextStyle::Body, FontId::new(self.fs(TYPE_BODY_MEDIUM), FontFamily::Proportional)),
+                (TextStyle::Button, FontId::new(self.fs(TYPE_LABEL_LARGE), font_medium())),
+                (TextStyle::Small, FontId::new(self.fs(TYPE_BODY_SMALL), FontFamily::Proportional)),
+                (TextStyle::Monospace, FontId::new(self.fs(13.0), FontFamily::Monospace)),
             ]
             .into();
         });
@@ -327,17 +345,11 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color32 {
 static CACHED_BASE_FONTS: std::sync::OnceLock<parking_lot::Mutex<Option<FontDefinitions>>> =
     std::sync::OnceLock::new();
 
-fn scale_font_defs(base: &FontDefinitions, font_size_percent: u32) -> FontDefinitions {
-    let scale = (font_size_percent as f32 / 100.0).clamp(0.80, 1.40);
-    let mut defs = base.clone();
-    for (name, data) in defs.font_data.iter_mut() {
-        if name == "m3-regular" || name == "m3-medium" {
-            let mut cloned = (**data).clone();
-            cloned.tweak.scale = scale;
-            *data = Arc::new(cloned);
-        }
-    }
-    defs
+fn scale_font_defs(base: &FontDefinitions, _font_size_percent: u32) -> FontDefinitions {
+    // Keep FontTweak::scale = 1.0! `epaint` computes `row_height` BEFORE applying `tweak.scale`,
+    // so mutating `tweak.scale` enlarges glyphs without enlarging line height (causing vertical collisions).
+    // Instead, `Md3Tokens::fs()` scales `FontId::size` directly so both glyph size and line spacing scale in lockstep!
+    base.clone()
 }
 
 /// Build CJK dual-weight font definitions (safe to run on a background thread during startup!).

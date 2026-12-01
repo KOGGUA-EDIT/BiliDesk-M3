@@ -84,7 +84,13 @@ pub fn render_main_window(
         refresh_current_page(state);
     }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if state.show_partition_overlay {
+        if state.image_viewer.open {
+            state.image_viewer.open = false;
+        } else if state.dyn_comments.open {
+            state.dyn_comments.open = false;
+        } else if state.card_menu_open.is_some() {
+            state.card_menu_open = None;
+        } else if state.show_partition_overlay {
             state.show_partition_overlay = false;
         } else if state.show_filter_popup {
             state.show_filter_popup = false;
@@ -453,6 +459,10 @@ pub fn render_main_window(
 
     // Bottom-right floating vertical toolbar cluster (matching original BiliDesk preview!)
     render_floating_toolbar(state, ctx, tokens);
+
+    // Native in-app Dynamic Comments Drawer & Lightbox Image Viewer overlays
+    browse::render_dynamic_comments_drawer(state, ctx, tokens);
+    render_image_viewer_overlay(state, ctx, tokens);
 
     // Search History & Trending Dropdown anchored right below the expanded top search bar
     if state.search_expanded {
@@ -1370,8 +1380,34 @@ pub fn search_highlight_color(tokens: &Md3Tokens) -> Color32 {
     }
 }
 
-/// Original BiliDesk-style Borderless Video Card Grid:
-/// Pure vertical layout: 16:9 rounded cover (with corner view/duration pills) + 2-line title + author.
+/// Format a Unix timestamp into concise YouTube-style relative time ("4周前", "2天前", "3小时前").
+pub fn format_relative_time(pubdate: i64) -> String {
+    if pubdate <= 0 {
+        return String::new();
+    }
+    let now = chrono::Utc::now().timestamp();
+    let diff = (now - pubdate).max(0);
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{}分钟前", diff / 60)
+    } else if diff < 86400 {
+        format!("{}小时前", diff / 3600)
+    } else if diff < 86400 * 7 {
+        format!("{}天前", diff / 86400)
+    } else if diff < 86400 * 30 {
+        format!("{}周前", diff / (86400 * 7))
+    } else if diff < 86400 * 365 {
+        format!("{}个月前", diff / (86400 * 30))
+    } else {
+        format!("{}年前", diff / (86400 * 365))
+    }
+}
+
+/// YouTube-inspired M3E Video Card Grid:
+/// - Clean 16:9 thumbnail with bottom-right duration pill + smooth hover ambient backdrop
+/// - Built-in Videoshot hover storyboard preview with bottom progress bar & pointer scrubbing
+/// - Below thumbnail: 36px circular UP avatar + 2-line bold title + `UP · ▷ 播放量 · 相对时间` + `⋮` More menu!
 pub fn render_video_grid(
     state: &mut AppState,
     ui: &mut egui::Ui,
@@ -1394,11 +1430,16 @@ pub fn render_video_grid_hl(
     let cols = if state.settings.card_columns > 0 {
         state.settings.card_columns as usize
     } else {
-        ((avail / 270.0).floor() as usize).clamp(2, 5)
+        ((avail / 300.0).floor() as usize).clamp(2, 5)
     };
-    let spacing = 16.0;
-    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(190.0);
+    let spacing = 18.0;
+    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(200.0);
     let cover_h = (card_w * 9.0 / 16.0).round();
+    let title_fs = tokens.fs(14.0);
+    let meta_fs = tokens.fs(12.0);
+    let title_box_h = (title_fs * 2.85).max(38.0).round();
+    let info_h = (title_box_h + meta_fs * 1.55 + 14.0).max(66.0);
+    let card_total_h = cover_h + 10.0 + info_h;
     let hl_col = search_highlight_color(tokens);
 
     let filtered: Vec<&VideoItem> = items
@@ -1422,116 +1463,242 @@ pub fn render_video_grid_hl(
     let mut open_up: Option<i64> = None;
     let mut add_wl: Option<i64> = None;
     let mut block_up: Option<String> = None;
+    let mut copy_link: Option<String> = None;
+    let mut hovered_card_now: Option<(i64, String, i64, Rect)> = None;
+    let mut menu_video_item: Option<(VideoItem, String)> = None;
 
     for row in filtered.chunks(cols) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = spacing;
             for v in row {
-                let fade_key = if !v.bvid.is_empty() {
-                    format!("v:{}", v.bvid)
+                let resolved_bvid = if !v.bvid.is_empty() {
+                    v.bvid.clone()
+                } else if v.aid > 0 {
+                    bili_api::av_to_bv(v.aid)
+                } else {
+                    String::new()
+                };
+                let fade_key = if !resolved_bvid.is_empty() {
+                    format!("v:{}", resolved_bvid)
                 } else {
                     format!("v:{}", v.aid)
                 };
                 let card_alpha = state.card_fade_alpha(&fade_key, ui.ctx());
-                let tex = state.request_image(&v.cover, ui.ctx());
-                let face_tex = state.request_image(&v.author_face, ui.ctx());
-                ui.allocate_ui_with_layout(
-                    vec2(card_w, cover_h + 72.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
+                let cover_tex = state.request_image(&v.cover, ui.ctx());
+                let face_tex = state.resolve_up_face(v.author_mid, &v.author_face, ui.ctx());
+
+                if state
+                    .card_menu_open
+                    .as_ref()
+                    .is_some_and(|(k, _)| *k == fade_key)
+                {
+                    menu_video_item = Some(((*v).clone(), resolved_bvid.clone()));
+                }
+
+                // Allocate full card slot so we can paint YouTube's ambient tinted backdrop behind the ENTIRE card!
+                let (card_rect, card_bg_sense) =
+                    ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::hover());
+                let card_id = Id::new(("yt-card", &fade_key));
+                let ptr_in_card = ui
+                    .ctx()
+                    .pointer_latest_pos()
+                    .is_some_and(|p| card_rect.expand(4.0).contains(p))
+                    && ui.rect_contains_pointer(card_rect.expand(4.0));
+                let menu_open_here = state
+                    .card_menu_open
+                    .as_ref()
+                    .is_some_and(|(k, _)| *k == fade_key);
+                let is_hovered = card_bg_sense.hovered() || ptr_in_card || menu_open_here;
+                let hov_t = spring(
+                    ui.ctx(),
+                    card_id.with("hov"),
+                    if is_hovered { 1.0 } else { 0.0 },
+                    SpringSpec::EMPHASIZED_DECELERATE,
+                )
+                .clamp(0.0, 1.0);
+
+                // YouTube Ambient Hover Card Backdrop (expands softly around thumbnail + info row!)
+                if hov_t > 0.01 {
+                    let ambient_base = Md3Tokens::state_layer(
+                        tokens.surface_container_high,
+                        tokens.primary,
+                        if tokens.is_dark { 0.14 } else { 0.08 },
+                    );
+                    let ambient_col = Color32::from_rgba_unmultiplied(
+                        ambient_base.r(),
+                        ambient_base.g(),
+                        ambient_base.b(),
+                        (hov_t * card_alpha * if tokens.is_dark { 205.0 } else { 225.0 }).round() as u8,
+                    );
+                    ui.painter().rect_filled(
+                        card_rect.expand(8.0 * hov_t),
+                        CornerRadius::same(14),
+                        ambient_col,
+                    );
+                }
+
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("yt-card-body", &fade_key))
+                        .max_rect(card_rect),
                     |ui| {
                         if card_alpha < 0.999 {
                             ui.set_opacity(card_alpha);
                         }
                         ui.set_width(card_w);
-                        let (base_rect, resp) =
-                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        let rect = paint_rounded_hover_cover(
-                            ui,
-                            tokens,
-                            resp.id.with("vhov"),
-                            base_rect,
-                            resp.hovered(),
-                            tex,
-                            12,
-                        );
 
-                        // Bottom-left view count + danmaku/comment pill (with crisp mini vector icons!)
-                        if v.view_count > 0 || v.danmaku_count > 0 {
-                            let view_s = format_count(v.view_count);
-                            let dm_s = format_count(v.danmaku_count);
-                            let vg = ui.painter().layout_no_wrap(
-                                view_s,
-                                FontId::proportional(TYPE_LABEL_SMALL),
-                                Color32::WHITE,
-                            );
-                            let dmg = ui.painter().layout_no_wrap(
-                                dm_s,
-                                FontId::proportional(TYPE_LABEL_SMALL),
-                                Color32::WHITE,
-                            );
-                            let pill_w = 18.0 + vg.size().x + 8.0 + 16.0 + dmg.size().x + 8.0;
-                            let pill_h = vg.size().y.max(14.0) + 4.0;
-                            let pill = Rect::from_min_size(
-                                pos2(rect.left() + 6.0, rect.bottom() - pill_h - 6.0),
-                                vec2(pill_w, pill_h),
-                            );
-                            ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(155));
-                            let icon_y = pill.center().y + 1.0;
-                            draw_mini_play_icon(
-                                ui.painter(),
-                                pos2(pill.left() + 11.0, icon_y),
-                                Color32::WHITE,
-                            );
-                            ui.painter().galley(
-                                pos2(pill.left() + 20.0, pill.center().y - vg.size().y * 0.5 - 0.3),
-                                vg.clone(),
-                                Color32::WHITE,
-                            );
-                            let dm_icon_x = pill.left() + 20.0 + vg.size().x + 12.0;
-                            draw_mini_danmaku_icon(
-                                ui.painter(),
-                                pos2(dm_icon_x, icon_y),
-                                Color32::WHITE,
-                            );
-                            ui.painter().galley(
-                                pos2(dm_icon_x + 9.0, pill.center().y - dmg.size().y * 0.5 - 0.3),
-                                dmg,
-                                Color32::WHITE,
-                            );
+                        // 1. Clean 16:9 Thumbnail (with live Videoshot Hover Preview!)
+                        let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
+                        let thumb_resp =
+                            ui.interact(thumb_rect, card_id.with("thumb"), Sense::click());
+                        let r = CornerRadius::same(12);
+
+                        if thumb_resp.hovered() && v.aid > 0 {
+                            hovered_card_now = Some((v.aid, resolved_bvid.clone(), v.cid, thumb_rect));
                         }
 
-                        // Bottom-right duration pill
+                        // Check if live Videoshot hover preview is ready for this card
+                        let mut preview_drawn = false;
+                        let mut preview_frac: Option<f32> = None;
+                        let mut preview_sec: Option<i64> = None;
+                        if let Some(ref hp) = state.hover_preview {
+                            if hp.aid == v.aid && hp.started_at.elapsed().as_secs_f32() >= 0.35 {
+                                if let Some(Some(vs)) = state.videoshot_cache.get(&v.aid).cloned() {
+                                    let per_sheet = (vs.img_x_len.max(1) * vs.img_y_len.max(1)) as usize;
+                                    let total_frames = if !vs.index_sec.is_empty() {
+                                        vs.index_sec.len()
+                                    } else {
+                                        vs.images.len() * per_sheet
+                                    };
+                                    if total_frames > 0 && !vs.images.is_empty() {
+                                        let frac = if let Some(sf) = hp.scrub_frac {
+                                            sf.clamp(0.0, 0.999)
+                                        } else {
+                                            let elapsed = (hp.started_at.elapsed().as_secs_f32() - 0.35).max(0.0);
+                                            // Auto-advance smoothly across storyboard (~2.2 frames/sec)
+                                            let cycle = (total_frames as f32 / 2.2).clamp(4.0, 28.0);
+                                            (elapsed % cycle) / cycle
+                                        };
+                                        let frame_idx = ((frac * total_frames as f32).floor() as usize)
+                                            .min(total_frames - 1);
+                                        let sheet_idx = (frame_idx / per_sheet).min(vs.images.len() - 1);
+                                        let in_sheet = frame_idx % per_sheet;
+                                        let col = in_sheet % vs.img_x_len.max(1) as usize;
+                                        let row_i = in_sheet / vs.img_x_len.max(1) as usize;
+                                        if let Some(sheet_tid) =
+                                            state.request_image_original(&vs.images[sheet_idx], ui.ctx())
+                                        {
+                                            let u0 = col as f32 / vs.img_x_len.max(1) as f32;
+                                            let u1 = (col + 1) as f32 / vs.img_x_len.max(1) as f32;
+                                            let v0 = row_i as f32 / vs.img_y_len.max(1) as f32;
+                                            let v1 = (row_i + 1) as f32 / vs.img_y_len.max(1) as f32;
+                                            let uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
+                                            ui.painter().add(egui::Shape::Rect(
+                                                egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
+                                                    .with_texture(sheet_tid, uv),
+                                            ));
+                                            preview_drawn = true;
+                                            preview_frac = Some(frac);
+                                            preview_sec = vs
+                                                .index_sec
+                                                .get(frame_idx)
+                                                .copied()
+                                                .or_else(|| {
+                                                    if v.duration_sec > 0 {
+                                                        Some((frac * v.duration_sec as f32) as i64)
+                                                    } else {
+                                                        None
+                                                    }
+                                                });
+                                            ui.ctx().request_repaint();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !preview_drawn {
+                            if let Some(tid) = cover_tex {
+                                let uv = cover_aspect_uv(ui.ctx(), tid, thumb_rect);
+                                ui.painter().add(egui::Shape::Rect(
+                                    egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
+                                        .with_texture(tid, uv),
+                                ));
+                            } else {
+                                ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
+                            }
+                        }
+
+                        // YouTube-style sleek bottom preview progress bar when hover-previewing!
+                        if let Some(frac) = preview_frac {
+                            let bar_h = 3.5_f32;
+                            let bar_rect = Rect::from_min_max(
+                                pos2(thumb_rect.left() + 4.0, thumb_rect.bottom() - bar_h - 1.0),
+                                pos2(thumb_rect.right() - 4.0, thumb_rect.bottom() - 1.0),
+                            );
+                            ui.painter().rect_filled(
+                                bar_rect,
+                                CornerRadius::same(2),
+                                Color32::from_white_alpha(90),
+                            );
+                            let fill_w = (bar_rect.width() * frac.clamp(0.02, 1.0)).max(6.0);
+                            let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
+                            ui.painter().rect_filled(fill_rect, CornerRadius::same(2), tokens.primary);
+
+                            // Top-right subtle "预览 · 01:23" pill
+                            if let Some(sec) = preview_sec {
+                                let badge = format!("预览 {}", format_duration(sec));
+                                let bg_g = ui.painter().layout_no_wrap(
+                                    badge,
+                                    FontId::new(tokens.fs(10.5), font_medium()),
+                                    Color32::WHITE,
+                                );
+                                let pill = Rect::from_min_size(
+                                    pos2(thumb_rect.right() - bg_g.size().x - 18.0, thumb_rect.top() + 8.0),
+                                    bg_g.size() + vec2(10.0, 4.0),
+                                );
+                                ui.painter().rect_filled(
+                                    pill,
+                                    CornerRadius::same(6),
+                                    Color32::from_black_alpha(180),
+                                );
+                                ui.painter().galley(pill.min + vec2(5.0, 2.0), bg_g, Color32::WHITE);
+                            }
+                        }
+
+                        // Bottom-right duration badge (YouTube crisp dark translucent pill, NO noisy left overlay!)
                         if v.duration_sec > 0 {
                             let dur_s = format_duration(v.duration_sec);
                             let dg = ui.painter().layout_no_wrap(
                                 dur_s,
-                                FontId::proportional(TYPE_LABEL_SMALL),
+                                FontId::new(tokens.fs(11.0), font_medium()),
                                 Color32::WHITE,
                             );
+                            let pill_y_off = if preview_frac.is_some() { 10.0 } else { 7.0 };
                             let pill = Rect::from_min_size(
-                                pos2(rect.right() - dg.size().x - 16.0, rect.bottom() - dg.size().y - 10.0),
+                                pos2(
+                                    thumb_rect.right() - dg.size().x - 16.0,
+                                    thumb_rect.bottom() - dg.size().y - pill_y_off - 4.0,
+                                ),
                                 dg.size() + vec2(10.0, 4.0),
                             );
-                            ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(165));
+                            ui.painter().rect_filled(
+                                pill,
+                                CornerRadius::same(5),
+                                Color32::from_black_alpha(195),
+                            );
                             ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
                         }
 
-                        let resolved_bvid = if !v.bvid.is_empty() {
-                            v.bvid.clone()
-                        } else if v.aid > 0 {
-                            bili_api::av_to_bv(v.aid)
-                        } else {
-                            String::new()
-                        };
-                        if resp.clicked() && !resolved_bvid.is_empty() {
+                        if thumb_resp.clicked() && !resolved_bvid.is_empty() {
                             open_vid = Some((resolved_bvid.clone(), v.cid));
                         }
-                        resp.context_menu(|ui| {
+                        thumb_resp.context_menu(|ui| {
                             if !resolved_bvid.is_empty() && ui.button("播放视频").clicked() {
                                 open_vid = Some((resolved_bvid.clone(), v.cid));
                                 ui.close_menu();
                             }
-                            if v.aid > 0 && ui.button("加入稍后再看").clicked() {
+                            if v.aid > 0 && ui.button("保存到“稍后再看”").clicked() {
                                 add_wl = Some(v.aid);
                                 ui.close_menu();
                             }
@@ -1539,93 +1706,304 @@ pub fn render_video_grid_hl(
                                 open_up = Some(v.author_mid);
                                 ui.close_menu();
                             }
-                            if !v.author_name.is_empty() && ui.button("屏蔽该 UP 主").clicked() {
+                            if !resolved_bvid.is_empty() && ui.button("分享（复制链接）").clicked() {
+                                copy_link = Some(format!("https://www.bilibili.com/video/{}", resolved_bvid));
+                                ui.close_menu();
+                            }
+                            if !v.author_name.is_empty() && ui.button("不要推荐此 UP 主").clicked() {
                                 block_up = Some(v.author_name.clone());
                                 ui.close_menu();
                             }
                         });
 
-                        ui.add_space(6.0);
-                        // Fixed 2-line title slot (38px height) so the UP avatar row ALWAYS aligns on row 3!
-                        let title_short: String = if v.title.chars().count() > 34 {
-                            format!("{}…", v.title.chars().take(33).collect::<String>())
+                        // 2. YouTube-Style 3-Column Info Row below thumbnail: [36px Avatar] [2-line Title + Meta] [⋮ Menu]
+                        let info_top = thumb_rect.bottom() + 10.0;
+                        let av_sz = 36.0_f32;
+                        let av_rect = Rect::from_min_size(pos2(card_rect.left(), info_top + 1.0), vec2(av_sz, av_sz));
+                        let av_resp = ui.interact(av_rect, card_id.with("av"), Sense::click());
+                        let av_r = CornerRadius::same((av_sz * 0.5).ceil() as u8);
+                        if let Some(tid) = face_tex {
+                            let uv = cover_aspect_uv(ui.ctx(), tid, av_rect);
+                            ui.painter().add(egui::Shape::Rect(
+                                egui::epaint::RectShape::filled(av_rect, av_r, Color32::WHITE)
+                                    .with_texture(tid, uv),
+                            ));
+                        } else {
+                            ui.painter().rect_filled(av_rect, av_r, tokens.primary_container);
+                            let initial = v
+                                .author_name
+                                .chars()
+                                .next()
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "U".into());
+                            ui.painter().text(
+                                av_rect.center(),
+                                Align2::CENTER_CENTER,
+                                initial,
+                                FontId::new(15.0, font_medium()),
+                                tokens.on_primary_container,
+                            );
+                        }
+                        if av_resp.clicked() && v.author_mid > 0 {
+                            open_up = Some(v.author_mid);
+                        }
+
+                        // Right `⋮` MoreVert button (28x28 circular hover!)
+                        let more_sz = 28.0_f32;
+                        let more_rect = Rect::from_min_size(
+                            pos2(card_rect.right() - more_sz, info_top),
+                            vec2(more_sz, more_sz),
+                        );
+                        let more_resp = ui.interact(more_rect, card_id.with("more"), Sense::click());
+                        if more_resp.hovered() || menu_open_here {
+                            ui.painter().rect_filled(
+                                more_rect,
+                                CornerRadius::same((more_sz * 0.5) as u8),
+                                Color32::from_rgba_unmultiplied(
+                                    tokens.on_surface.r(),
+                                    tokens.on_surface.g(),
+                                    tokens.on_surface.b(),
+                                    if menu_open_here { 38 } else { 22 },
+                                ),
+                            );
+                        }
+                        draw_m3_icon(
+                            ui.painter(),
+                            more_rect.center(),
+                            M3Icon::MoreVert,
+                            if more_resp.hovered() || menu_open_here {
+                                tokens.on_surface
+                            } else {
+                                tokens.on_surface_variant
+                            },
+                            15.0,
+                        );
+                        if more_resp.on_hover_text("更多操作").clicked() {
+                            if menu_open_here {
+                                state.card_menu_open = None;
+                            } else {
+                                state.card_menu_open =
+                                    Some((fade_key.clone(), pos2(more_rect.right(), more_rect.bottom() + 4.0)));
+                            }
+                        }
+
+                        // Middle column: 2-line Title + Single-line Metadata (`UP主  ▷ 播放量  相对时间`)
+                        let text_left = av_rect.right() + 10.0;
+                        let text_w = (more_rect.left() - text_left - 4.0).max(60.0);
+                        let title_rect = Rect::from_min_size(pos2(text_left, info_top), vec2(text_w, title_box_h));
+                        let title_resp = ui.interact(title_rect, card_id.with("title"), Sense::click());
+                        let title_font = FontId::new(title_fs, font_medium());
+                        let title_short: String = if v.title.chars().count() > 36 {
+                            format!("{}…", v.title.chars().take(35).collect::<String>())
                         } else {
                             v.title.clone()
                         };
-                        let (title_slot, title_resp) =
-                            ui.allocate_exact_size(vec2(card_w, 38.0), Sense::click());
-                        let title_font = FontId::new(TYPE_BODY_MEDIUM, font_medium());
-                        let title_galley = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                            let job = build_highlighted_layout_job(
+                        let mut title_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                            build_highlighted_layout_job(
                                 &title_short,
                                 kw,
                                 title_font,
                                 tokens.on_surface,
                                 hl_col,
-                                card_w,
-                            );
-                            ui.painter().layout_job(job)
+                                text_w,
+                            )
                         } else {
-                            ui.painter().layout(title_short, title_font, tokens.on_surface, card_w)
+                            let mut j = egui::text::LayoutJob::default();
+                            j.wrap.max_width = text_w;
+                            let mut fmt = egui::TextFormat::simple(title_font, tokens.on_surface);
+                            fmt.line_height = Some((title_fs * 1.38).round());
+                            j.append(&title_short, 0.0, fmt);
+                            j
                         };
-                        ui.painter().with_clip_rect(title_slot).galley(
-                            title_slot.min,
+                        title_job.wrap.max_rows = 2;
+                        title_job.wrap.break_anywhere = true;
+                        let title_galley = ui.painter().layout_job(title_job);
+                        let actual_title_h = title_galley.size().y.min(title_box_h);
+                        ui.painter().with_clip_rect(title_rect).galley(
+                            title_rect.min,
                             title_galley,
                             tokens.on_surface,
                         );
                         if title_resp.clicked() && !resolved_bvid.is_empty() {
-                            open_vid = Some((resolved_bvid, v.cid));
+                            open_vid = Some((resolved_bvid.clone(), v.cid));
                         }
 
-                        ui.add_space(4.0);
-                        // Row 3: UP avatar + author name (strictly aligned horizontally across all cards!)
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            if paint_circle_avatar(ui, tokens, face_tex, 18.0, &v.author_name).clicked()
-                                && v.author_mid > 0
-                            {
-                                open_up = Some(v.author_mid);
-                            }
-                            let author_resp = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                                let job = build_highlighted_layout_job(
-                                    &v.author_name,
-                                    kw,
-                                    FontId::proportional(TYPE_BODY_SMALL),
-                                    tokens.on_surface_variant,
-                                    hl_col,
-                                    (card_w - 26.0).max(60.0),
-                                );
-                                ui.add(egui::Label::new(job).truncate().sense(Sense::click()))
-                            } else {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&v.author_name)
-                                            .size(TYPE_BODY_SMALL)
-                                            .color(tokens.on_surface_variant),
-                                    )
-                                    .truncate()
-                                    .sense(Sense::click()),
-                                )
-                            };
-                            if author_resp.clicked() && v.author_mid > 0 {
-                                open_up = Some(v.author_mid);
-                            }
-                        });
+                        // Metadata line cleanly placed right below title (or fixed rhythm if 1-line title)
+                        let meta_y = info_top + actual_title_h + 4.0;
+                        let meta_rect = Rect::from_min_size(
+                            pos2(text_left, meta_y),
+                            vec2(text_w, meta_fs * 1.45),
+                        );
+                        let meta_resp = ui.interact(meta_rect, card_id.with("meta"), Sense::click());
+                        let rel_t = format_relative_time(v.pubdate);
+                        let mut meta_parts = String::new();
+                        meta_parts.push_str(&v.author_name);
+                        if v.view_count > 0 {
+                            meta_parts.push_str("  ▷ ");
+                            meta_parts.push_str(&format_count(v.view_count));
+                        }
+                        if !rel_t.is_empty() {
+                            meta_parts.push_str("  ");
+                            meta_parts.push_str(&rel_t);
+                        }
+                        let mut meta_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                            build_highlighted_layout_job(
+                                &meta_parts,
+                                kw,
+                                FontId::proportional(meta_fs),
+                                tokens.on_surface_variant,
+                                hl_col,
+                                text_w,
+                            )
+                        } else {
+                            let mut j = egui::text::LayoutJob::default();
+                            j.wrap.max_width = text_w;
+                            j.append(
+                                &meta_parts,
+                                0.0,
+                                egui::TextFormat::simple(FontId::proportional(meta_fs), tokens.on_surface_variant),
+                            );
+                            j
+                        };
+                        meta_job.wrap.max_rows = 1;
+                        meta_job.wrap.break_anywhere = true;
+                        let meta_galley = ui.painter().layout_job(meta_job);
+                        ui.painter().with_clip_rect(meta_rect).galley(
+                            meta_rect.min,
+                            meta_galley,
+                            tokens.on_surface_variant,
+                        );
+                        if meta_resp.clicked() && v.author_mid > 0 {
+                            open_up = Some(v.author_mid);
+                        }
                     },
                 );
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(18.0);
+    }
+
+    // Update YouTube hover storyboard preview state machine
+    if let Some((aid, bvid, cid, thumb_rect)) = hovered_card_now {
+        let ptr_x = ui.ctx().pointer_latest_pos().map(|p| p.x).unwrap_or(thumb_rect.center().x);
+        let same = state.hover_preview.as_ref().is_some_and(|hp| hp.aid == aid);
+        if !same {
+            state.hover_preview = Some(crate::state::HoverPreviewState {
+                aid,
+                bvid,
+                cid,
+                started_at: Instant::now(),
+                requested: false,
+                scrub_frac: None,
+                last_ptr_x: ptr_x,
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(360));
+        } else if let Some(ref mut hp) = state.hover_preview {
+            let elapsed = hp.started_at.elapsed().as_secs_f32();
+            if elapsed < 0.35 {
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
+            } else {
+                if !hp.requested {
+                    hp.requested = true;
+                    state.ensure_card_videoshot(aid, cid);
+                }
+                if let Some(ref mut hp2) = state.hover_preview {
+                    if (ptr_x - hp2.last_ptr_x).abs() > 3.0 {
+                        hp2.last_ptr_x = ptr_x;
+                        let f = ((ptr_x - thumb_rect.left()) / thumb_rect.width().max(1.0)).clamp(0.0, 0.999);
+                        hp2.scrub_frac = Some(f);
+                    }
+                }
+            }
+        }
+    } else if state.hover_preview.is_some() {
+        // Clear hover preview once pointer leaves all thumbnails
+        state.hover_preview = None;
+    }
+
+    // Floating YouTube-style `⋮` More Menu popup!
+    if let (Some((_, anchor_tr)), Some((mv, mv_bvid))) = (state.card_menu_open.clone(), menu_video_item) {
+        let menu_w = 196.0_f32;
+        let screen = ui.ctx().screen_rect();
+        let pos_x = (anchor_tr.x - menu_w).clamp(screen.left() + 8.0, screen.right() - menu_w - 8.0);
+        let pos_y = anchor_tr.y.clamp(screen.top() + 8.0, screen.bottom() - 210.0);
+        let mut close_menu = false;
+        let area_resp = Area::new(Id::new("yt_card_more_menu"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(pos_x, pos_y))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(tokens.surface_container_highest)
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(6, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w - 12.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let mut menu_row = |ui: &mut egui::Ui, icon: M3Icon, label: &str| -> bool {
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(
+                                    r,
+                                    CornerRadius::same(8),
+                                    Md3Tokens::state_layer(tokens.surface_container_highest, tokens.on_surface, STATE_HOVER),
+                                );
+                            }
+                            draw_m3_icon(ui.painter(), pos2(r.left() + 18.0, r.center().y), icon, tokens.on_surface, 15.0);
+                            ui.painter().text(
+                                pos2(r.left() + 38.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(tokens.fs(13.0)),
+                                tokens.on_surface,
+                            );
+                            resp.clicked()
+                        };
+                        if !mv_bvid.is_empty() && menu_row(ui, M3Icon::Play, "播放视频") {
+                            open_vid = Some((mv_bvid.clone(), mv.cid));
+                            close_menu = true;
+                        }
+                        if mv.aid > 0 && menu_row(ui, M3Icon::WatchLater, "保存到“稍后再看”") {
+                            add_wl = Some(mv.aid);
+                            close_menu = true;
+                        }
+                        if mv.author_mid > 0 && menu_row(ui, M3Icon::Home, "打开 UP 主主页") {
+                            open_up = Some(mv.author_mid);
+                            close_menu = true;
+                        }
+                        if !mv_bvid.is_empty() && menu_row(ui, M3Icon::Share, "分享（复制链接）") {
+                            copy_link = Some(format!("https://www.bilibili.com/video/{}", mv_bvid));
+                            close_menu = true;
+                        }
+                        if !mv.author_name.is_empty() && menu_row(ui, M3Icon::Close, "不要推荐此 UP 主") {
+                            block_up = Some(mv.author_name.clone());
+                            close_menu = true;
+                        }
+                    });
+            });
+        if close_menu {
+            state.card_menu_open = None;
+        } else if ui.ctx().input(|i| i.pointer.any_pressed())
+            && let Some(ptr) = ui.ctx().pointer_latest_pos()
+            && !area_resp.response.rect.contains(ptr)
+        {
+            state.card_menu_open = None;
+        }
     }
 
     if let Some((bvid, cid)) = open_vid {
+        state.card_menu_open = None;
         state.open_video(bvid, cid);
     }
     if let Some(mid) = open_up {
+        state.card_menu_open = None;
         state.open_user_space(mid);
     }
     if let Some(aid) = add_wl {
         state.send(AppCmd::AddWatchLater(aid));
+    }
+    if let Some(link) = copy_link {
+        ui.ctx().copy_text(link);
+        state.show_toast("已复制视频链接");
     }
     if let Some(up) = block_up {
         if !state.settings.filter_blocked_ups.contains(&up) {
@@ -1861,5 +2239,234 @@ pub fn render_bangumi_grid_hl(
 
     if let Some(sid) = open_sid {
         state.open_bangumi(sid);
+    }
+}
+
+/// Native in-app M3E Lightbox Image Viewer (replaces browser redirects when clicking dynamic/comment images).
+/// Supports wheel zoom, drag-to-pan, double-click zoom toggle, keyboard Left/Right/Esc, copy link & open original.
+pub fn render_image_viewer_overlay(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    tokens: &Md3Tokens,
+) {
+    if !state.image_viewer.open || state.image_viewer.urls.is_empty() {
+        return;
+    }
+
+    let total = state.image_viewer.urls.len();
+    if state.image_viewer.index >= total {
+        state.image_viewer.index = total - 1;
+    }
+
+    // Keyboard Left / Right navigation
+    if total > 1 {
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            state.image_viewer.index = (state.image_viewer.index + total - 1) % total;
+            state.image_viewer.zoom = 1.0;
+            state.image_viewer.pan = Vec2::ZERO;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            state.image_viewer.index = (state.image_viewer.index + 1) % total;
+            state.image_viewer.zoom = 1.0;
+            state.image_viewer.pan = Vec2::ZERO;
+        }
+    }
+
+    let cur_url = state.image_viewer.urls[state.image_viewer.index].clone();
+    // Request crisp full-res original image (fallback to cached thumbnail while loading!)
+    let hi_tex = state.request_image_original(&cur_url, ctx);
+    let fallback_tex = if hi_tex.is_none() {
+        state.request_image_hd(&cur_url, ctx).or_else(|| state.request_image(&cur_url, ctx))
+    } else {
+        None
+    };
+    let active_tex = hi_tex.or(fallback_tex);
+
+    let screen = ctx.screen_rect();
+    let mut close_req = false;
+    let mut nav_delta: i32 = 0;
+
+    Area::new(Id::new("bili_image_lightbox_overlay"))
+        .order(Order::Tooltip)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            // Dim backdrop scrim
+            ui.painter().rect_filled(bg_rect, CornerRadius::ZERO, Color32::from_black_alpha(214));
+
+            // Scroll wheel zooms image cleanly
+            let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
+            if scroll_y.abs() > 0.1 {
+                let factor = if scroll_y > 0.0 { 1.14 } else { 1.0 / 1.14 };
+                state.image_viewer.zoom = (state.image_viewer.zoom * factor).clamp(0.5, 5.0);
+                if state.image_viewer.zoom <= 1.02 {
+                    state.image_viewer.pan = Vec2::ZERO;
+                }
+            }
+
+            // Compute fitted image rectangle
+            let avail_w = (screen.width() - 120.0).max(200.0);
+            let avail_h = (screen.height() - 120.0).max(160.0);
+            let mut img_rect = Rect::from_center_size(screen.center(), vec2(320.0, 220.0));
+
+            if let Some(tid) = active_tex {
+                let [tw, th] = ctx
+                    .tex_manager()
+                    .read()
+                    .meta(tid)
+                    .map(|m| m.size)
+                    .unwrap_or([800, 600]);
+                let tw = (tw as f32).max(1.0);
+                let th = (th as f32).max(1.0);
+                let fit = (avail_w / tw).min(avail_h / th).min(1.5);
+                let disp_w = tw * fit * state.image_viewer.zoom;
+                let disp_h = th * fit * state.image_viewer.zoom;
+                img_rect = Rect::from_center_size(
+                    screen.center() + state.image_viewer.pan,
+                    vec2(disp_w, disp_h),
+                );
+                ui.painter().add(egui::Shape::Rect(
+                    egui::epaint::RectShape::filled(img_rect, CornerRadius::same(10), Color32::WHITE)
+                        .with_texture(tid, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+                ));
+            } else {
+                crate::theme::draw_m3_polygon_loader(
+                    ctx,
+                    ui.painter(),
+                    Id::new("lightbox-loader"),
+                    screen.center(),
+                    16.0,
+                    ctx.input(|i| i.time as f32),
+                    tokens.primary,
+                );
+                ctx.request_repaint();
+            }
+
+            // Drag to pan when zoomed in; double-click toggles 1x <-> 2x; click outside image closes!
+            if bg_resp.dragged_by(egui::PointerButton::Primary) && state.image_viewer.zoom > 1.01 {
+                state.image_viewer.pan += bg_resp.drag_delta();
+            } else if bg_resp.double_clicked() {
+                if state.image_viewer.zoom > 1.2 {
+                    state.image_viewer.zoom = 1.0;
+                    state.image_viewer.pan = Vec2::ZERO;
+                } else {
+                    state.image_viewer.zoom = 2.0;
+                }
+            } else if bg_resp.clicked() {
+                if let Some(ptr) = bg_resp.interact_pointer_pos() {
+                    if !img_rect.contains(ptr) {
+                        close_req = true;
+                    }
+                }
+            }
+
+            // Left / Right Prev & Next circular arrows for multi-image galleries
+            if total > 1 {
+                let left_r = Rect::from_center_size(pos2(screen.left() + 44.0, screen.center().y), vec2(44.0, 44.0));
+                let l_resp = ui.interact(left_r, Id::new("lightbox_prev"), Sense::click());
+                ui.painter().circle_filled(
+                    left_r.center(),
+                    22.0,
+                    Color32::from_black_alpha(if l_resp.hovered() { 195 } else { 135 }),
+                );
+                draw_m3_icon(ui.painter(), left_r.center(), M3Icon::Prev, Color32::WHITE, 18.0);
+                if l_resp.on_hover_text("上一张 (←)").clicked() {
+                    nav_delta = -1;
+                }
+
+                let right_r = Rect::from_center_size(pos2(screen.right() - 44.0, screen.center().y), vec2(44.0, 44.0));
+                let r_resp = ui.interact(right_r, Id::new("lightbox_next"), Sense::click());
+                ui.painter().circle_filled(
+                    right_r.center(),
+                    22.0,
+                    Color32::from_black_alpha(if r_resp.hovered() { 195 } else { 135 }),
+                );
+                draw_m3_icon(ui.painter(), right_r.center(), M3Icon::Next, Color32::WHITE, 18.0);
+                if r_resp.on_hover_text("下一张 (→)").clicked() {
+                    nav_delta = 1;
+                }
+            }
+
+            // Top floating M3E toolbar pill (Zoom, Copy URL, Open in Browser, Close)
+            let bar_pos = pos2(screen.right() - 296.0, screen.top() + 18.0);
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(Rect::from_min_size(bar_pos, vec2(280.0, 44.0))),
+                |ui| {
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgba_unmultiplied(24, 24, 30, 224))
+                        .corner_radius(CornerRadius::same(22))
+                        .inner_margin(egui::Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if m3_icon_button(ui, tokens, M3Icon::ZoomOut, false, 30.0, "缩小").clicked() {
+                                    state.image_viewer.zoom = (state.image_viewer.zoom / 1.25).clamp(0.5, 5.0);
+                                    if state.image_viewer.zoom <= 1.02 {
+                                        state.image_viewer.pan = Vec2::ZERO;
+                                    }
+                                }
+                                let z_txt = format!("{}%", (state.image_viewer.zoom * 100.0).round() as i32);
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(z_txt)
+                                                .size(tokens.fs(12.0))
+                                                .color(Color32::WHITE),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_text("重置缩放")
+                                    .clicked()
+                                {
+                                    state.image_viewer.zoom = 1.0;
+                                    state.image_viewer.pan = Vec2::ZERO;
+                                }
+                                if m3_icon_button(ui, tokens, M3Icon::ZoomIn, false, 30.0, "放大").clicked() {
+                                    state.image_viewer.zoom = (state.image_viewer.zoom * 1.25).clamp(0.5, 5.0);
+                                }
+                                if m3_icon_button(ui, tokens, M3Icon::Copy, false, 30.0, "复制图片链接").clicked() {
+                                    ctx.copy_text(cur_url.clone());
+                                    state.show_toast("已复制图片链接");
+                                }
+                                if m3_icon_button(ui, tokens, M3Icon::ExternalLink, false, 30.0, "在浏览器打开原图").clicked() {
+                                    let _ = open::that(&cur_url);
+                                }
+                                if m3_icon_button(ui, tokens, M3Icon::Close, false, 30.0, "关闭 (Esc)").clicked() {
+                                    close_req = true;
+                                }
+                            });
+                        });
+                },
+            );
+
+            // Bottom index indicator pill (e.g. `2 / 6`)
+            if total > 1 {
+                let idx_txt = format!("{} / {}", state.image_viewer.index + 1, total);
+                let g = ui.painter().layout_no_wrap(
+                    idx_txt,
+                    FontId::new(tokens.fs(13.0), font_medium()),
+                    Color32::WHITE,
+                );
+                let pill = Rect::from_center_size(
+                    pos2(screen.center().x, screen.bottom() - 32.0),
+                    g.size() + vec2(22.0, 10.0),
+                );
+                ui.painter().rect_filled(pill, CornerRadius::same(14), Color32::from_black_alpha(180));
+                ui.painter().galley(pill.center() - g.size() * 0.5, g, Color32::WHITE);
+            }
+        });
+
+    if nav_delta != 0 && total > 1 {
+        let next = if nav_delta > 0 {
+            (state.image_viewer.index + 1) % total
+        } else {
+            (state.image_viewer.index + total - 1) % total
+        };
+        state.image_viewer.index = next;
+        state.image_viewer.zoom = 1.0;
+        state.image_viewer.pan = Vec2::ZERO;
+    }
+    if close_req {
+        state.image_viewer.open = false;
     }
 }

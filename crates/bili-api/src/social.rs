@@ -348,6 +348,29 @@ impl BiliClient {
     }
 
     // --- User Space & Relations ---
+    /// Lightweight UP avatar resolver for feeds (such as App recommend) that omit `owner.face`.
+    pub async fn get_user_face(&self, mid: i64) -> Result<String> {
+        if mid <= 0 {
+            return Ok(String::new());
+        }
+        let referer = format!("https://space.bilibili.com/{}/", mid);
+        let d = self
+            .get_json(
+                "https://api.bilibili.com/x/web-interface/card",
+                &[("mid".into(), mid.to_string())],
+                false,
+                true,
+                &referer,
+                "data",
+            )
+            .await?;
+        let face = d
+            .get("card")
+            .map(|c| norm_url(&val_str(c, "face")))
+            .unwrap_or_default();
+        Ok(face)
+    }
+
     pub async fn get_user_space_info(&self, mid: i64) -> Result<UserCard> {
         let referer = format!("https://space.bilibili.com/{}/", mid);
         let info = self
