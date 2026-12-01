@@ -92,30 +92,45 @@ pub fn paint_m3_ripple_rounded(
     let alpha = ((1.0 - t).powf(1.35) * 0.26 * 255.0).round() as u8;
     if alpha > 0 {
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
-        let feather_col = Color32::from_rgba_unmultiplied(
-            color.r(),
-            color.g(),
-            color.b(),
-            ((alpha as f32) * 0.45).round() as u8,
-        );
+        let col_zero = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
         let center = clamp_to_rounded_rect(st.origin, clip_rect, corner_radius);
-        let steps = 64usize;
+        let steps = 96usize;
+        let feather_px = 1.8_f32;
         let mut mesh = Mesh::default();
-        let mut perimeter = Vec::with_capacity(steps);
+        // Vertex 0: center
         mesh.colored_vertex(center, col);
+        // Vertices 1..=steps: inner solid perimeter (alpha = col.a())
+        // Vertices (1+steps)..=(2*steps): outer AA feather perimeter (alpha = 0)
         for i in 0..steps {
             let a = (i as f32 / steps as f32) * TAU;
-            let raw = pos2(st.origin.x + a.cos() * radius, st.origin.y + a.sin() * radius);
-            let clamped = clamp_to_rounded_rect(raw, clip_rect, corner_radius);
-            mesh.colored_vertex(clamped, col);
-            perimeter.push(clamped);
+            let raw_in = pos2(
+                st.origin.x + a.cos() * (radius - feather_px).max(0.5),
+                st.origin.y + a.sin() * (radius - feather_px).max(0.5),
+            );
+            let clamped_in = clamp_to_rounded_rect(raw_in, clip_rect, corner_radius);
+            mesh.colored_vertex(clamped_in, col);
         }
         for i in 0..steps {
-            mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % steps) as u32);
+            let a = (i as f32 / steps as f32) * TAU;
+            let raw_out = pos2(
+                st.origin.x + a.cos() * (radius + feather_px),
+                st.origin.y + a.sin() * (radius + feather_px),
+            );
+            let clamped_out = clamp_to_rounded_rect(raw_out, clip_rect, corner_radius);
+            mesh.colored_vertex(clamped_out, col_zero);
+        }
+        for i in 0..steps {
+            let i0 = 1 + i as u32;
+            let i1 = 1 + ((i + 1) % steps) as u32;
+            let o0 = 1 + steps as u32 + i as u32;
+            let o1 = 1 + steps as u32 + ((i + 1) % steps) as u32;
+            // Inner fan triangle
+            mesh.add_triangle(0, i0, i1);
+            // Smooth GPU-interpolated alpha->0 AA feather ring quad
+            mesh.add_triangle(i0, o0, o1);
+            mesh.add_triangle(i0, o1, i1);
         }
         painter.add(Shape::mesh(mesh));
-        // Anti-aliased feathered edge stroke along the clamped ripple perimeter
-        painter.add(Shape::closed_line(perimeter, Stroke::new(1.15, feather_col)));
     }
     ctx.request_repaint();
 }
@@ -1768,21 +1783,28 @@ pub fn draw_m3_polygon_loader(
     elapsed: f32,
     color: Color32,
 ) {
-    // Track per-instance start time so newly mounted loaders NEVER race from step 0 -> app_uptime!
-    let t0 = ctx.data_mut(|d| {
-        let key = id.with("poly_t0");
-        if let Some(prev) = d.get_temp::<f32>(key) {
-            if elapsed < prev || (elapsed - prev) > 3600.0 {
-                d.insert_temp(key, elapsed);
-                elapsed
-            } else {
-                prev
-            }
+    // Track per-instance start & last-seen time: if unmounted for >0.25s (e.g. switching videos),
+    // reset t0 AND spring state to 0.0 so the loader NEVER races at warp speed!
+    let (t0, reset_spring) = ctx.data_mut(|d| {
+        let key_t0 = id.with("poly_t0");
+        let key_last = id.with("poly_last_t");
+        let prev_t0 = d.get_temp::<f32>(key_t0);
+        let prev_last = d.get_temp::<f32>(key_last);
+        let stale = match (prev_t0, prev_last) {
+            (Some(t0), Some(last)) => elapsed < t0 || (elapsed - last) > 0.25 || (elapsed - t0) > 3600.0,
+            _ => true,
+        };
+        d.insert_temp(key_last, elapsed);
+        if stale {
+            d.insert_temp(key_t0, elapsed);
+            (elapsed, true)
         } else {
-            d.insert_temp(key, elapsed);
-            elapsed
+            (prev_t0.unwrap_or(elapsed), false)
         }
     });
+    if reset_spring {
+        crate::theme::spring_reset(ctx, id, 0.0, 0.0);
+    }
     let rel = (elapsed - t0).max(0.0);
     let target_step = (rel / 0.65).floor();
     let step = spring(ctx, id, target_step, SpringSpec { damping: 0.6, stiffness: 200.0 });

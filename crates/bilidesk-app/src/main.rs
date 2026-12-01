@@ -50,9 +50,10 @@ impl BiliDeskApp {
         let async_fonts: Arc<Mutex<Option<egui::FontDefinitions>>> = Arc::new(Mutex::new(None));
         let fonts_slot = async_fonts.clone();
         let font_fam = state.settings.ui_font_family.clone();
+        let font_scale = state.settings.ui_font_size_percent;
         let repaint_ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
-            let defs = build_cjk_fonts(&font_fam);
+            let defs = crate::theme::build_cjk_fonts_scaled(&font_fam, font_scale);
             *fonts_slot.lock() = Some(defs);
             repaint_ctx.request_repaint();
         });

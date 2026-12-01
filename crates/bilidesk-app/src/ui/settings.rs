@@ -160,7 +160,32 @@ fn render_settings_tab_body(
                             .pick_file()
                         {
                             state.settings.ui_font_family = p.to_string_lossy().into_owned();
-                            configure_fonts(ui.ctx(), &state.settings.ui_font_family);
+                            let defs = crate::theme::build_cjk_fonts_scaled(
+                                &state.settings.ui_font_family,
+                                state.settings.ui_font_size_percent,
+                            );
+                            ui.ctx().set_fonts(defs);
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                if m3_slider_u32(
+                    ui,
+                    tokens,
+                    "界面字体大小",
+                    &mut state.settings.ui_font_size_percent,
+                    80..=140,
+                    "%",
+                ) {
+                    crate::theme::apply_font_scale(ui.ctx(), state.settings.ui_font_size_percent);
+                    changed = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label, pct) in [("小 90%", 90u32), ("标准 100%", 100), ("大 115%", 115), ("特大 130%", 130)] {
+                        if m3_filter_chip(ui, tokens, label, state.settings.ui_font_size_percent == pct).clicked() {
+                            state.settings.ui_font_size_percent = pct;
+                            crate::theme::apply_font_scale(ui.ctx(), pct);
                             changed = true;
                         }
                     }

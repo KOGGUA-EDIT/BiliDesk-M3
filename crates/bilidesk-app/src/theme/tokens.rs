@@ -306,8 +306,24 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color32 {
     )
 }
 
+static CACHED_BASE_FONTS: std::sync::OnceLock<parking_lot::Mutex<Option<FontDefinitions>>> =
+    std::sync::OnceLock::new();
+
+fn scale_font_defs(base: &FontDefinitions, font_size_percent: u32) -> FontDefinitions {
+    let scale = (font_size_percent as f32 / 100.0).clamp(0.80, 1.40);
+    let mut defs = base.clone();
+    for (name, data) in defs.font_data.iter_mut() {
+        if name == "m3-regular" || name == "m3-medium" {
+            let mut cloned = (**data).clone();
+            cloned.tweak.scale = scale;
+            *data = Arc::new(cloned);
+        }
+    }
+    defs
+}
+
 /// Build CJK dual-weight font definitions (safe to run on a background thread during startup!).
-pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
+pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut reg_candidates: Vec<String> = Vec::new();
     if !custom_font_path.trim().is_empty() {
@@ -317,6 +333,9 @@ pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
         r"C:\Windows\Fonts\msyh.ttc".to_string(),
         r"C:\Windows\Fonts\msyh.ttf".to_string(),
         r"C:\Windows\Fonts\simhei.ttf".to_string(),
+        "/System/Library/Fonts/PingFang.ttc".to_string(),
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
     ]);
     let mut reg_loaded = false;
     for path in reg_candidates {
@@ -346,6 +365,7 @@ pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
     let med_candidates = [
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyhbd.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
     ];
     let mut med_loaded = false;
     for path in med_candidates {
@@ -368,7 +388,21 @@ pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
     if !med_loaded && reg_loaded {
         fonts.families.insert(font_medium(), vec!["m3-regular".to_owned()]);
     }
-    fonts
+    let cache = CACHED_BASE_FONTS.get_or_init(|| parking_lot::Mutex::new(None));
+    *cache.lock() = Some(fonts.clone());
+    scale_font_defs(&fonts, font_size_percent)
+}
+
+pub fn build_cjk_fonts(custom_font_path: &str) -> FontDefinitions {
+    build_cjk_fonts_scaled(custom_font_path, 100)
+}
+
+pub fn apply_font_scale(ctx: &egui::Context, font_size_percent: u32) {
+    if let Some(cache) = CACHED_BASE_FONTS.get() {
+        if let Some(base) = cache.lock().as_ref() {
+            ctx.set_fonts(scale_font_defs(base, font_size_percent));
+        }
+    }
 }
 
 pub fn configure_fonts(ctx: &egui::Context, custom_family: &str) {

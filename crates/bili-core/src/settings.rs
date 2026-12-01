@@ -81,6 +81,7 @@ pub struct AppSettings {
     pub theme_mode: ThemeMode,
     pub accent_color: String, // "" = #FB7299
     pub ui_font_family: String,
+    pub ui_font_size_percent: u32,
     pub ui_scale_percent: u32,
     pub wheel_speed_percent: u32,
     pub card_columns: u32, // 0 = auto, 2..=8
@@ -147,6 +148,7 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::System,
             accent_color: "#FB7299".to_string(),
             ui_font_family: String::new(),
+            ui_font_size_percent: 100,
             ui_scale_percent: 100,
             wheel_speed_percent: 250,
             card_columns: 0,

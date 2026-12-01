@@ -369,6 +369,8 @@ pub struct PlayerViewState {
 
     // Last report timestamp
     pub last_progress_report: Instant,
+    // Collapsible video description state
+    pub desc_expanded: bool,
 }
 
 impl Default for PlayerViewState {
@@ -465,6 +467,7 @@ impl Default for PlayerViewState {
             triple_triggered_in_hold: false,
             triple_burst_at: None,
             last_progress_report: Instant::now(),
+            desc_expanded: false,
         }
     }
 }
@@ -1147,6 +1150,9 @@ impl AppState {
                     self.player.sponsors = sponsors;
                     self.player.skipped_sponsor_uuids.clear();
                     self.player.danmaku_engine.load_vod(danmaku);
+                    if !self.player.window_open || self.player.closing {
+                        return;
+                    }
                     self.player.autoplay_countdown = None;
 
                     // Start libmpv playback
@@ -1167,6 +1173,9 @@ impl AppState {
 
                     self.start_mpv_from_playurl(&detail.bvid, &playurl, start_sec);
                     self.player.playurl = Some(playurl);
+                    if !self.player.window_open || self.player.closing {
+                        return;
+                    }
                     self.player.autoplay_countdown = None;
                     self.player.autoplay_cancelled_for_cid = None;
                     self.player.video_loaded_at = Instant::now();
@@ -1227,6 +1236,9 @@ impl AppState {
                     }
                 }
                 AppEvt::VideoQualitySwitched(playurl) => {
+                    if !self.player.window_open || self.player.closing {
+                        return;
+                    }
                     let cur_pos = self.mpv.as_ref().map(|m| m.state().position);
                     let bvid = self
                         .player
@@ -1239,6 +1251,9 @@ impl AppState {
                     self.player.playurl = Some(playurl);
                 }
                 AppEvt::LivePrepared { room, play_info } => {
+                    if !self.player.window_open || self.player.closing {
+                        return;
+                    }
                     if let Some(cancel) = self.player.live_ws_cancel.take() {
                         let _ = cancel.send(());
                     }
@@ -1414,12 +1429,15 @@ impl AppState {
         }
         let was_open = self.player.window_open && !self.player.closing;
         self.player.loading_bvid = Some(bvid.clone());
+        self.player.desc_expanded = false;
         self.player.clear_video_frame_requested = true;
         self.player.closing = false;
         self.player.close_started = None;
         if !was_open {
             self.player.open_started = Some(Instant::now());
             self.player.viewport_warmup_frames = 0;
+        } else {
+            crate::platform::focus_player_window();
         }
         if let Some(mpv) = &self.mpv {
             let _ = mpv.stop();
@@ -1447,6 +1465,8 @@ impl AppState {
         if !was_open {
             self.player.open_started = Some(Instant::now());
             self.player.viewport_warmup_frames = 0;
+        } else {
+            crate::platform::focus_player_window();
         }
         if let Some(mpv) = &self.mpv {
             let _ = mpv.stop();
@@ -1469,6 +1489,8 @@ impl AppState {
         if !was_open {
             self.player.open_started = Some(Instant::now());
             self.player.viewport_warmup_frames = 0;
+        } else {
+            crate::platform::focus_player_window();
         }
         self.player
             .history_stack

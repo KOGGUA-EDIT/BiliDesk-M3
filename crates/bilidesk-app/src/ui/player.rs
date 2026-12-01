@@ -59,6 +59,7 @@ pub fn render_player_viewport(
 
     let mut builder = ViewportBuilder::default()
         .with_title(title)
+        .with_visible(true)
         .with_decorations(false)
         .with_transparent(true)
         .with_min_inner_size([320.0, 200.0]);
@@ -465,7 +466,7 @@ fn render_video_stage(
         state.player.mini_window = false;
     } else if video_resp.clicked() && state.player.kind != PlayerKind::Live {
         if let Some(mpv) = &state.mpv {
-            let _ = mpv.toggle_pause();
+            toggle_play_or_replay(mpv);
         }
     }
     if video_resp.secondary_clicked() {
@@ -833,11 +834,17 @@ fn render_video_stage(
                 // Control buttons row — crisp M3 vector icons + anchor rects for popups!
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    let play_icon = if mpv_state.paused { M3Icon::Play } else { M3Icon::Pause };
-                    let play_tip = if mpv_state.paused { "播放 (Space)" } else { "暂停 (Space)" };
+                    let play_icon = if mpv_state.paused || mpv_state.eof_reached { M3Icon::Play } else { M3Icon::Pause };
+                    let play_tip = if mpv_state.eof_reached {
+                        "重新播放 (Space)"
+                    } else if mpv_state.paused {
+                        "播放 (Space)"
+                    } else {
+                        "暂停 (Space)"
+                    };
                     if m3_icon_button(ui, tokens, play_icon, false, 32.0, play_tip).clicked() {
                         if let Some(mpv) = &state.mpv {
-                            let _ = mpv.toggle_pause();
+                            toggle_play_or_replay(mpv);
                         }
                     }
                     if state.player.kind != PlayerKind::Live {
@@ -1547,21 +1554,45 @@ fn render_vod_info_tab_body(
             ui.label("正在加载视频详情...");
             return;
         };
-        let scroll_bounds = ui.available_rect_before_wrap();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let intro_scroll = egui::ScrollArea::vertical().show(ui, |ui| {
             // Breathing margin so the video title sits cleanly below the 32px top scroll fade at rest
             ui.add_space(24.0);
             ui.label(RichText::new(&detail.title).strong().size(15.0));
-            ui.label(
-                RichText::new(format!(
-                    "播放 {} · 弹幕 {} · {}",
-                    format_count(detail.view),
-                    format_count(detail.danmaku),
-                    detail.bvid
-                ))
-                .size(12.0)
-                .color(tokens.on_surface_variant),
-            );
+            ui.add_space(4.0);
+            // Vector icons for view count & danmaku count + publish timestamp + BVID
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (play_r, _) = ui.allocate_exact_size(vec2(13.0, 14.0), Sense::hover());
+                draw_mini_play_icon(ui.painter(), play_r.center(), tokens.on_surface_variant);
+                ui.label(
+                    RichText::new(format_count(detail.view))
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(4.0);
+                let (dm_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                draw_mini_danmaku_icon(ui.painter(), dm_r.center(), tokens.on_surface_variant);
+                ui.label(
+                    RichText::new(format_count(detail.danmaku))
+                        .size(12.0)
+                        .color(tokens.on_surface_variant),
+                );
+                if detail.pubdate > 0 {
+                    if let Some(dt) = chrono::DateTime::from_timestamp(detail.pubdate, 0) {
+                        let local = dt.with_timezone(&chrono::Local);
+                        ui.label(
+                            RichText::new(format!("· {}", local.format("%Y-%m-%d %H:%M")))
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                        );
+                    }
+                }
+                ui.label(
+                    RichText::new(format!("· {}", detail.bvid))
+                        .size(11.5)
+                        .color(tokens.on_surface_variant),
+                );
+            });
             ui.add_space(8.0);
 
             // UP Card with 36x36 circular avatar!
@@ -1865,7 +1896,31 @@ fn render_vod_info_tab_body(
 
             if !detail.desc.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new(&detail.desc).size(12.5).color(tokens.on_surface_variant));
+                let line_count = detail.desc.lines().count();
+                let char_count = detail.desc.chars().count();
+                let is_long = line_count > 3 || char_count > 84;
+                if is_long && !state.player.desc_expanded {
+                    let preview: String = detail
+                        .desc
+                        .lines()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let preview = if preview.chars().count() > 84 {
+                        format!("{}…", preview.chars().take(84).collect::<String>())
+                    } else {
+                        format!("{}…", preview)
+                    };
+                    ui.label(RichText::new(preview).size(12.5).color(tokens.on_surface_variant));
+                    if m3_button(ui, tokens, "展开简介 ▾", M3BtnVariant::Text).clicked() {
+                        state.player.desc_expanded = true;
+                    }
+                } else {
+                    ui.label(RichText::new(&detail.desc).size(12.5).color(tokens.on_surface_variant));
+                    if is_long && m3_button(ui, tokens, "收起简介 ▴", M3BtnVariant::Text).clicked() {
+                        state.player.desc_expanded = false;
+                    }
+                }
             }
 
             if !detail.tags.is_empty() {
@@ -2326,7 +2381,7 @@ fn render_vod_info_tab_body(
                 }
             }
         });
-        crate::ui::paint_top_scroll_fade(ui.painter(), scroll_bounds, tokens.surface);
+        crate::ui::paint_top_scroll_fade(ui.painter(), intro_scroll.inner_rect, tokens.surface);
     } else {
         // Comments Tab
         let oid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
@@ -2397,18 +2452,53 @@ fn render_vod_info_tab_body(
                         .max_height(110.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                let mut had_remote = false;
-                                for pkg in state.player.emotes.iter().take(2) {
-                                    for em in pkg.emotes.iter().take(24) {
-                                        had_remote = true;
-                                        if ui.small_button(&em.text).clicked() {
-                                            state.player.comment_input.push_str(&em.text);
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                let mut picked_emote: Option<String> = None;
+                                let emotes_snapshot: Vec<(String, String)> = state
+                                    .player
+                                    .emotes
+                                    .iter()
+                                    .take(3)
+                                    .flat_map(|pkg| pkg.emotes.iter().take(28))
+                                    .map(|em| (em.text.clone(), em.url.clone()))
+                                    .collect();
+                                if !emotes_snapshot.is_empty() {
+                                    for (text, url) in &emotes_snapshot {
+                                        let tex = if !url.is_empty() {
+                                            state.request_image(url, ui.ctx())
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(tid) = tex {
+                                            let (er, eresp) =
+                                                ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                                            if eresp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    er.expand(2.0),
+                                                    CornerRadius::same(8),
+                                                    tokens.surface_container_high,
+                                                );
+                                            }
+                                            ui.painter().add(egui::Shape::Rect(
+                                                egui::epaint::RectShape::filled(
+                                                    er,
+                                                    CornerRadius::same(6),
+                                                    Color32::WHITE,
+                                                )
+                                                .with_texture(
+                                                    tid,
+                                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                                ),
+                                            ));
+                                            if eresp.on_hover_text(text.as_str()).clicked() {
+                                                picked_emote = Some(text.clone());
+                                            }
+                                        } else if ui.small_button(text).clicked() {
+                                            picked_emote = Some(text.clone());
                                         }
                                     }
-                                }
-                                if !had_remote {
-                                    // Built-in popular Bilibili emotes immediately usable even before login/fetch!
+                                } else {
+                                    // Fallback while emotes are loading
                                     const FALLBACK_EMOTES: &[&str] = &[
                                         "[doge]", "[笑哭]", "[点赞]", "[妙啊]", "[吃瓜]", "[打call]",
                                         "[支持]", "[星星眼]", "[脱单doge]", "[滑稽]", "[喜极而泣]",
@@ -2417,9 +2507,12 @@ fn render_vod_info_tab_body(
                                     ];
                                     for &em in FALLBACK_EMOTES {
                                         if ui.small_button(em).clicked() {
-                                            state.player.comment_input.push_str(em);
+                                            picked_emote = Some(em.to_string());
                                         }
                                     }
+                                }
+                                if let Some(txt) = picked_emote {
+                                    state.player.comment_input.push_str(&txt);
                                 }
                             });
                         });
@@ -2427,10 +2520,9 @@ fn render_vod_info_tab_body(
         }
 
         ui.add_space(6.0);
-        // Place top scroll fade strictly on the comment list area (BELOW sort tabs & input box!)
-        let comment_list_rect = ui.available_rect_before_wrap();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(22.0);
+        // Place top scroll fade strictly aligned to the exact inner_rect of the comment ScrollArea!
+        let comment_scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(24.0);
             let comments = state.player.comments.clone();
             let thread_col = Color32::from_rgba_unmultiplied(
                 tokens.on_surface_variant.r(),
@@ -2542,17 +2634,19 @@ fn render_vod_info_tab_body(
                             let mut prev_l1_av: Option<(i64, Rect)> = None;
                             let mut prev_l2_last_y: Option<(f32, f32, f32)> = None; // (x, top_y, bottom_y)
 
-                            // Helper to paint a smooth rounded L-branch from (x, y_center) to (target_x, y_center)
-                            let paint_curved_branch = |painter: &egui::Painter, x: f32, target_x: f32, y: f32| {
+                            // Helper to paint a smooth rounded L-branch from (x, y - r) to (target_x, y)
+                            // Returns the exact vertical join Y (`y - r`) so trunks NEVER gap or double-overlap!
+                            let paint_curved_branch = |painter: &egui::Painter, x: f32, target_x: f32, y: f32| -> f32 {
                                 let r = 8.0_f32.min((target_x - x).max(2.0) * 0.6);
                                 let mut pts = Vec::with_capacity(8);
                                 pts.push(pos2(x, y - r));
-                                for k in 1..=5 {
-                                    let a = std::f32::consts::PI - (k as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+                                for k in 1..=6 {
+                                    let a = std::f32::consts::PI - (k as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
                                     pts.push(pos2(x + r + a.cos() * r, (y - r) + a.sin() * r));
                                 }
                                 pts.push(pos2(target_x, y));
                                 painter.add(egui::Shape::line(pts, thread_stroke));
+                                y - r
                             };
 
                             ui.add_space(6.0);
@@ -2633,10 +2727,10 @@ fn render_vod_info_tab_body(
                                     if let Some((_, p_rect)) = prev_l1_av {
                                         let sub_x = p_rect.center().x;
                                         let sub_top = p_rect.bottom() + 2.0;
-                                        paint_curved_branch(ui.painter(), sub_x, sub_av_rect.left() - 3.0, cy);
+                                        let join_y = paint_curved_branch(ui.painter(), sub_x, sub_av_rect.left() - 3.0, cy);
                                         match prev_l2_last_y {
                                             Some((x, t, b)) if (x - sub_x).abs() < 1.0 => {
-                                                prev_l2_last_y = Some((x, t, b.max(cy - 8.0)));
+                                                prev_l2_last_y = Some((x, t, b.max(join_y)));
                                             }
                                             _ => {
                                                 if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
@@ -2644,12 +2738,12 @@ fn render_vod_info_tab_body(
                                                         ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
                                                     }
                                                 }
-                                                prev_l2_last_y = Some((sub_x, sub_top, cy - 8.0));
+                                                prev_l2_last_y = Some((sub_x, sub_top, join_y));
                                             }
                                         }
                                     } else {
-                                        paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
-                                        last_branch_y = last_branch_y.max(cy - 8.0);
+                                        let join_y = paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
+                                        last_branch_y = last_branch_y.max(join_y);
                                     }
                                 } else {
                                     // Flush previous L2 vertical trunk before starting a new L1 node
@@ -2658,8 +2752,8 @@ fn render_vod_info_tab_body(
                                             ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
                                         }
                                     }
-                                    paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
-                                    last_branch_y = last_branch_y.max(cy - 8.0);
+                                    let join_y = paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
+                                    last_branch_y = last_branch_y.max(join_y);
                                     prev_l1_av = Some((sub.rpid, sub_av_rect));
                                 }
                                 ui.add_space(4.0);
@@ -2741,7 +2835,7 @@ fn render_vod_info_tab_body(
                 ui.add_space(6.0);
             }
         });
-        crate::ui::paint_top_scroll_fade(ui.painter(), comment_list_rect, tokens.surface);
+        crate::ui::paint_top_scroll_fade(ui.painter(), comment_scroll.inner_rect, tokens.surface);
     }
 }
 
@@ -3172,7 +3266,7 @@ fn handle_player_shortcuts(state: &mut AppState, ctx: &egui::Context) {
 
     if space && state.player.kind != PlayerKind::Live {
         if let Some(mpv) = &state.mpv {
-            let _ = mpv.toggle_pause();
+            toggle_play_or_replay(mpv);
         }
     }
     if left && state.player.kind != PlayerKind::Live {
@@ -3370,6 +3464,17 @@ fn navigate_player_target(state: &mut AppState, target: PlayerTarget) {
                 let _ = mpv.load_local(&path.to_string_lossy(), None);
             }
         }
+    }
+}
+
+fn toggle_play_or_replay(mpv: &bili_mpv::MpvPlayer) {
+    let st = mpv.state();
+    let at_end = st.eof_reached || (st.duration > 1.0 && st.position >= st.duration - 0.8 && st.paused);
+    if at_end {
+        let _ = mpv.seek_absolute(0.0);
+        let _ = mpv.set_pause(false);
+    } else {
+        let _ = mpv.toggle_pause();
     }
 }
 

@@ -251,6 +251,14 @@ pub fn render_main_window(
                             crate::platform::toggle_main_window_maximize(tokens.is_dark);
                         }
                         WindowChromeAction::Close => {
+                            state.player.window_open = false;
+                            state.player.closing = false;
+                            if let Some(cancel) = state.player.live_ws_cancel.take() {
+                                let _ = cancel.send(());
+                            }
+                            if let Some(mpv) = &state.mpv {
+                                let _ = mpv.stop();
+                            }
                             crate::platform::hide_all_process_windows();
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }

@@ -342,7 +342,11 @@ mod imp {
                     ctx.found = hwnd;
                     return 0;
                 }
-            } else if !is_main && (ctx.api.is_visible)(hwnd) != 0 {
+            } else if !is_main
+                && (title.contains("BiliDesk")
+                    || title.contains("本地播放")
+                    || title.starts_with("[直播]"))
+            {
                 ctx.found = hwnd;
                 return 0;
             }
@@ -640,6 +644,27 @@ mod imp {
         }
     }
 
+    /// Bring an already-open player window to the front (restore if minimized/hidden and focus).
+    pub fn focus_player_window() {
+        let Some(api) = api() else { return };
+        let Some(hwnd) = find_process_window(false) else { return };
+        unsafe {
+            if (api.is_iconic)(hwnd) != 0 || (api.is_visible)(hwnd) == 0 {
+                let _ = (api.show_window)(hwnd, SW_RESTORE);
+            }
+            let _ = (api.set_window_pos)(
+                hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = (api.set_foreground)(hwnd);
+        }
+    }
+
     /// Immediately hide the HWND via `SW_HIDE` BEFORE destroying its Vulkan swapchain,
     /// completely eliminating the 1-frame Windows Classic GDI titlebar flash on close!
     pub fn hide_window_before_close(want_main: bool) {
@@ -667,12 +692,13 @@ mod imp {
     pub fn is_main_window_maximized() -> bool { false }
     pub fn reset_player_window_placement() {}
     pub fn focus_main_window() {}
+    pub fn focus_player_window() {}
     pub fn hide_window_before_close(_want_main: bool) {}
     pub fn hide_all_process_windows() {}
 }
 
 pub use imp::{
-    focus_main_window, hide_all_process_windows, hide_window_before_close,
+    focus_main_window, focus_player_window, hide_all_process_windows, hide_window_before_close,
     is_main_window_maximized, is_player_window_maximized, reset_player_window_placement,
     set_player_window_fullscreen, sync_windows_dwm_chrome, toggle_main_window_maximize,
     toggle_player_window_maximize,
