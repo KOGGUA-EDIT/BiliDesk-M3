@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Instant;
 
 use egui::{
@@ -142,18 +142,51 @@ pub fn paint_m3_ripple_rounded(
     if alpha > 0 {
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
         let col_zero = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
-        let steps = 96usize;
         let feather_px = 1.6_f32;
+        let r = corner_radius.clamp(0.0, clip_rect.width().min(clip_rect.height()) * 0.5);
+
+        // Combine 72 uniform angles WITH exact polar angles aimed at all 4 rounded corners
+        // and corner-arc subdivisions so ultra-wide/flat pills (e.g. 340x36) NEVER cut corners
+        // diagonally or form weird diamond polygons!
+        let mut angles: Vec<f32> = Vec::with_capacity(112);
+        let uniform = 72usize;
+        for i in 0..uniform {
+            angles.push((i as f32 / uniform as f32) * TAU - PI);
+        }
+        let corner_arcs: [(f32, f32, f32, f32); 4] = [
+            (clip_rect.right() - r, clip_rect.bottom() - r, 0.0, FRAC_PI_2),
+            (clip_rect.left() + r, clip_rect.bottom() - r, FRAC_PI_2, PI),
+            (clip_rect.left() + r, clip_rect.top() + r, -PI, -FRAC_PI_2),
+            (clip_rect.right() - r, clip_rect.top() + r, -FRAC_PI_2, 0.0),
+        ];
+        for (cx, cy, a0, a1) in corner_arcs {
+            for k in 0..=6 {
+                let ca = a0 + (a1 - a0) * (k as f32 / 6.0);
+                let px = cx + ca.cos() * r;
+                let py = cy + ca.sin() * r;
+                let dx = px - center.x;
+                let dy = py - center.y;
+                if dx * dx + dy * dy > 1.0 {
+                    angles.push(dy.atan2(dx));
+                }
+            }
+        }
+        angles.sort_by(|a, b| a.total_cmp(b));
+        angles.dedup_by(|a, b| (*a - *b).abs() < 0.004);
+        let steps = angles.len();
+        if steps < 3 {
+            return;
+        }
+
         let mut mesh = Mesh::default();
         // Vertex 0: interior origin
         mesh.colored_vertex(center, col);
-        let mut r_edges = [0.0_f32; 96];
-        let mut dirs = [(0.0_f32, 0.0_f32); 96];
-        for i in 0..steps {
-            let a = (i as f32 / steps as f32) * TAU;
+        let mut r_edges = Vec::with_capacity(steps);
+        let mut dirs = Vec::with_capacity(steps);
+        for &a in &angles {
             let (dx, dy) = (a.cos(), a.sin());
-            dirs[i] = (dx, dy);
-            r_edges[i] = ray_rounded_rect_dist(center, dx, dy, clip_rect, corner_radius);
+            dirs.push((dx, dy));
+            r_edges.push(ray_rounded_rect_dist(center, dx, dy, clip_rect, corner_radius));
         }
         // Vertices 1..=steps: inner solid perimeter strictly inside r_out <= r_edge
         for i in 0..steps {

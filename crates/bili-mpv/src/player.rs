@@ -29,6 +29,7 @@ pub struct PlaybackState {
     pub speed: f64,
     pub video_width: i64,
     pub video_height: i64,
+    pub fps: f64,
     pub cache_duration: f64,
     pub hwdec_current: String,
     pub audio_only: bool,
@@ -49,6 +50,7 @@ impl Default for PlaybackState {
             speed: 1.0,
             video_width: 0,
             video_height: 0,
+            fps: 30.0,
             cache_duration: 0.0,
             hwdec_current: String::new(),
             audio_only: false,
@@ -178,6 +180,7 @@ impl MpvPlayer {
             ("speed", MpvFormat::Double),
             ("width", MpvFormat::Int64),
             ("height", MpvFormat::Int64),
+            ("estimated-vf-fps", MpvFormat::Double),
             ("demuxer-cache-duration", MpvFormat::Double),
             ("hwdec-current", MpvFormat::String),
         ];
@@ -535,6 +538,24 @@ impl MpvPlayer {
         self.command(&["seek", &s, "absolute"])
     }
 
+    /// Frame-accurate exact seek (used when releasing scrub or non-4K frame scrubbing).
+    pub fn seek_absolute_exact(&self, sec: f64) -> Result<()> {
+        if !sec.is_finite() {
+            return Ok(());
+        }
+        let s = format!("{:.3}", sec.max(0.0));
+        self.command(&["seek", &s, "absolute+exact"])
+    }
+
+    /// Fast keyframe-only seek (used while actively dragging the scrubber or scrubbing 4K video).
+    pub fn seek_absolute_fast(&self, sec: f64) -> Result<()> {
+        if !sec.is_finite() {
+            return Ok(());
+        }
+        let s = format!("{:.3}", sec.max(0.0));
+        self.command(&["seek", &s, "absolute+keyframes"])
+    }
+
     pub fn seek_relative(&self, delta_sec: f64) -> Result<()> {
         let s = format!("{:.3}", delta_sec);
         self.command(&["seek", &s, "relative"])
@@ -721,6 +742,12 @@ impl MpvPlayer {
                 }
                 "height" if fmt == MpvFormat::Int64 as c_int => {
                     st.video_height = unsafe { *(data as *const i64) };
+                }
+                "estimated-vf-fps" if fmt == MpvFormat::Double as c_int => {
+                    let f = unsafe { *(data as *const c_double) };
+                    if f.is_finite() && f > 1.0 && f <= 240.0 {
+                        st.fps = f;
+                    }
                 }
                 "demuxer-cache-duration" if fmt == MpvFormat::Double as c_int => {
                     st.cache_duration = unsafe { *(data as *const c_double) };

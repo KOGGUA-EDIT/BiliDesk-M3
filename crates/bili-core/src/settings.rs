@@ -134,6 +134,10 @@ pub struct AppSettings {
     pub follow_card_wall: bool,
     pub player_volume: f64,
     pub fast_forward_rate: f64,
+    /// Horizontal pixels per frame when dragging directly on video picture to scrub (MuxVideo style).
+    pub scrub_ppf: f64,
+    /// Persisted last-read dynamic timestamp per UP mid so update dots don't reset on every restart.
+    pub dynamic_read_ts: HashMap<i64, i64>,
     pub filter_title_keyword: String,
     pub filter_up_keyword: String,
     pub filter_blocked_ups: Vec<String>,
@@ -196,6 +200,8 @@ impl Default for AppSettings {
             follow_card_wall: false,
             player_volume: 80.0,
             fast_forward_rate: 2.0,
+            scrub_ppf: 4.0,
+            dynamic_read_ts: HashMap::new(),
             filter_title_keyword: String::new(),
             filter_up_keyword: String::new(),
             filter_blocked_ups: Vec::new(),

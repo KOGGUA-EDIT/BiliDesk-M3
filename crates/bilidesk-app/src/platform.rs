@@ -8,6 +8,7 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
 
     const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+    const DWMWA_CLOAK: u32 = 13;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -644,11 +645,18 @@ mod imp {
         }
     }
 
-    /// Bring an already-open player window to the front (restore if minimized/hidden and focus).
+    /// Bring an already-open player window to the front (uncloak, restore if minimized/hidden and focus).
     pub fn focus_player_window() {
         let Some(api) = api() else { return };
         let Some(hwnd) = find_process_window(false) else { return };
         unsafe {
+            let uncloak: u32 = 0;
+            let _ = (api.dwm_set_attr)(
+                hwnd,
+                DWMWA_CLOAK,
+                &uncloak as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
             if (api.is_iconic)(hwnd) != 0 || (api.is_visible)(hwnd) == 0 {
                 let _ = (api.show_window)(hwnd, SW_RESTORE);
             }
@@ -665,12 +673,25 @@ mod imp {
         }
     }
 
-    /// Immediately hide the HWND via `SW_HIDE` BEFORE destroying its Vulkan swapchain,
-    /// completely eliminating the 1-frame Windows Classic GDI titlebar flash on close!
+    /// Instantly cloak via `DWMWA_CLOAK = 1` + disable transitions + `SW_HIDE` BEFORE destroying
+    /// the Vulkan swapchain, eliminating ALL Win11 close gradient/GDI titlebar ghost artifacts!
     pub fn hide_window_before_close(want_main: bool) {
         let Some(api) = api() else { return };
         if let Some(hwnd) = find_process_window(want_main) {
             unsafe {
+                let one: u32 = 1;
+                let _ = (api.dwm_set_attr)(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    &one as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let _ = (api.dwm_set_attr)(
+                    hwnd,
+                    DWMWA_CLOAK,
+                    &one as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
                 let _ = (api.show_window)(hwnd, SW_HIDE);
             }
         }

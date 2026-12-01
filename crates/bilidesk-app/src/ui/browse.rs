@@ -218,12 +218,15 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
 
                 if let Some(next_mid) = pick_mid {
                     if let Some(m) = next_mid {
-                        // Mark this UP's dynamic update dot as read immediately when opened!
+                        // Mark this UP's dynamic update dot as read AND persist across restarts!
                         for u in &mut state.dynamic_portal {
                             if u.mid == m {
                                 u.has_update = false;
                             }
                         }
+                        let now_ts = chrono::Utc::now().timestamp();
+                        state.settings.dynamic_read_ts.insert(m, now_ts);
+                        state.save_settings();
                     }
                     state.dynamic_slide_dir = if next_mid.is_none() { -1.0 } else { 1.0 };
                     state.dynamic_selected_mid = next_mid;
@@ -366,17 +369,126 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                                         ui.label(&d.text);
                                     }
                                     if let Some(ref v) = d.video {
-                                        ui.add_space(6.0);
-                                        if m3_icon_text_button(
-                                            ui,
-                                            tokens,
-                                            M3Icon::Play,
-                                            &v.title,
-                                            false,
-                                            "播放视频",
-                                        )
-                                        .clicked()
-                                        {
+                                        ui.add_space(8.0);
+                                        let card_w = ui.available_width().min(540.0).max(240.0);
+                                        let card_h = 98.0_f32;
+                                        let (card_rect, card_resp) =
+                                            ui.allocate_exact_size(vec2(card_w, card_h), egui::Sense::click());
+                                        let bg = if card_resp.hovered() {
+                                            tokens.surface_container_high
+                                        } else {
+                                            tokens.surface_container
+                                        };
+                                        ui.painter().rect_filled(card_rect, CornerRadius::same(12), bg);
+
+                                        // Left 16:9 rounded video thumbnail with cover_aspect_uv & duration badge
+                                        let thumb_rect = egui::Rect::from_min_size(
+                                            card_rect.min + vec2(6.0, 6.0),
+                                            vec2(154.0, 86.0),
+                                        );
+                                        if let Some(tid) = state.request_image(&v.cover, ui.ctx()) {
+                                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, thumb_rect);
+                                            ui.painter().add(egui::Shape::Rect(
+                                                egui::epaint::RectShape::filled(
+                                                    thumb_rect,
+                                                    CornerRadius::same(8),
+                                                    egui::Color32::WHITE,
+                                                )
+                                                .with_texture(tid, uv),
+                                            ));
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                thumb_rect,
+                                                CornerRadius::same(8),
+                                                tokens.surface_container_highest,
+                                            );
+                                            draw_m3_icon(
+                                                ui.painter(),
+                                                thumb_rect.center(),
+                                                M3Icon::Play,
+                                                tokens.on_surface_variant,
+                                                20.0,
+                                            );
+                                        }
+                                        if v.duration_sec > 0 {
+                                            let ds = bili_core::format_duration(v.duration_sec);
+                                            let dg = ui.painter().layout_no_wrap(
+                                                ds,
+                                                egui::FontId::proportional(10.5),
+                                                egui::Color32::WHITE,
+                                            );
+                                            let pill = egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    thumb_rect.right() - dg.size().x - 10.0,
+                                                    thumb_rect.bottom() - dg.size().y - 6.0,
+                                                ),
+                                                dg.size() + vec2(6.0, 2.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                pill,
+                                                CornerRadius::same(4),
+                                                egui::Color32::from_black_alpha(175),
+                                            );
+                                            ui.painter().galley(
+                                                pill.min + vec2(3.0, 1.0),
+                                                dg,
+                                                egui::Color32::WHITE,
+                                            );
+                                        }
+
+                                        // Right title + view/danmaku stats
+                                        let tx = thumb_rect.right() + 12.0;
+                                        let tw = (card_rect.right() - tx - 10.0).max(80.0);
+                                        let title_clip = egui::Rect::from_min_size(
+                                            egui::pos2(tx, card_rect.top() + 10.0),
+                                            vec2(tw, 44.0),
+                                        );
+                                        let tg = ui.painter().layout(
+                                            v.title.clone(),
+                                            egui::FontId::new(13.5, crate::theme::font_medium()),
+                                            tokens.on_surface,
+                                            tw,
+                                        );
+                                        ui.painter()
+                                            .with_clip_rect(title_clip)
+                                            .galley(title_clip.min, tg, tokens.on_surface);
+
+                                        let stat_y = card_rect.bottom() - 18.0;
+                                        let icon_y = stat_y + 1.0;
+                                        crate::theme::draw_mini_play_icon(
+                                            ui.painter(),
+                                            egui::pos2(tx + 6.0, icon_y),
+                                            tokens.on_surface_variant,
+                                        );
+                                        let vg = ui.painter().layout_no_wrap(
+                                            bili_core::format_count(v.view_count),
+                                            egui::FontId::proportional(11.5),
+                                            tokens.on_surface_variant,
+                                        );
+                                        let vw = vg.size().x;
+                                        ui.painter().galley(
+                                            egui::pos2(tx + 16.0, stat_y - vg.size().y * 0.5 - 0.3),
+                                            vg,
+                                            tokens.on_surface_variant,
+                                        );
+                                        let dm_x = tx + 16.0 + vw + 14.0;
+                                        crate::theme::draw_mini_danmaku_icon(
+                                            ui.painter(),
+                                            egui::pos2(dm_x, icon_y),
+                                            tokens.on_surface_variant,
+                                        );
+                                        let dmg = ui.painter().layout_no_wrap(
+                                            bili_core::format_count(v.danmaku_count),
+                                            egui::FontId::proportional(11.5),
+                                            tokens.on_surface_variant,
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(dm_x + 10.0, stat_y - dmg.size().y * 0.5 - 0.3),
+                                            dmg,
+                                            tokens.on_surface_variant,
+                                        );
+
+                                        if card_resp.on_hover_text("点击播放视频").clicked() {
                                             state.open_video(v.bvid.clone(), v.cid);
                                         }
                                     }

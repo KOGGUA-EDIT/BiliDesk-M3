@@ -459,15 +459,120 @@ fn render_video_stage(
         }
     }
 
-    // Video area mouse interactions:
+    // Video area mouse interactions (including MuxVideo / RV-Player style direct frame scrubbing!):
     // - Double click -> Fullscreen
-    // - Single click -> Play/Pause (VOD/Local)
+    // - Left drag (>5px) -> Frame-by-frame picture scrubbing (Shift = fine 10 px/frame)
+    // - Single click (<5px) -> Play/Pause (or Replay on EOF)
     // - Right click -> FillWindow toggle
     // - Scroll wheel -> Volume ±5 (or FF speed tier if long-press active)
+    if state.player.kind != PlayerKind::Live && !state.player.mini_window {
+        let mpv_state = state.mpv.as_ref().map(|m| m.state()).unwrap_or_default();
+        let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+
+        if video_resp.is_pointer_button_down_on() && !state.player.pic_scrub_pressed {
+            if let Some(p) = ptr_pos {
+                state.player.pic_scrub_pressed = true;
+                state.player.pic_scrub_active = false;
+                state.player.pic_scrub_start_x = p.x;
+                state.player.pic_scrub_frame0 = mpv_state.position;
+                state.player.pic_scrub_last_target = mpv_state.position;
+                state.player.pic_scrub_seek_at = Instant::now() - Duration::from_secs(1);
+            }
+        }
+
+        if state.player.pic_scrub_pressed {
+            if primary_down {
+                if let Some(p) = ptr_pos {
+                    let tx = p.x - state.player.pic_scrub_start_x;
+                    if !state.player.pic_scrub_active && tx.abs() > 5.0 {
+                        state.player.pic_scrub_active = true;
+                        if let Some(mpv) = &state.mpv {
+                            let _ = mpv.set_pause(true);
+                        }
+                    }
+                    if state.player.pic_scrub_active {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        let fps = if mpv_state.fps.is_finite() && mpv_state.fps >= 5.0 {
+                            mpv_state.fps
+                        } else {
+                            30.0
+                        };
+                        let dur = mpv_state.duration.max(0.0);
+                        let fine = ui.input(|i| i.modifiers.shift);
+                        let ppf = if fine {
+                            10.0
+                        } else {
+                            state.settings.scrub_ppf.clamp(1.0, 50.0)
+                        };
+                        let frames_delta = (tx as f64) / ppf.max(0.1);
+                        let mut target = state.player.pic_scrub_frame0 + frames_delta / fps;
+                        if dur > 0.0 {
+                            target = target.clamp(0.0, dur);
+                        } else {
+                            target = target.max(0.0);
+                        }
+                        state.player.scrub_preview_sec = Some(target);
+                        let moved_enough = (target - state.player.pic_scrub_last_target).abs() >= 0.25 / fps;
+                        let is_4k = mpv_state.video_height >= 1800;
+                        let min_gap = if is_4k {
+                            Duration::from_millis(90)
+                        } else {
+                            Duration::from_millis(16)
+                        };
+                        if moved_enough && state.player.pic_scrub_seek_at.elapsed() >= min_gap {
+                            if let Some(mpv) = &state.mpv {
+                                if is_4k {
+                                    let _ = mpv.seek_absolute_fast(target);
+                                } else {
+                                    let _ = mpv.seek_absolute_exact(target);
+                                }
+                            }
+                            state.player.danmaku_engine.seek(target);
+                            state.player.pic_scrub_last_target = target;
+                            state.player.pic_scrub_seek_at = Instant::now();
+                        }
+                        let cur_frame = (target * fps).round() as i64;
+                        let total_frames = (dur * fps).round() as i64;
+                        state.player.osd_notice = Some((
+                            format!(
+                                "帧 {} / {}  ·  {} / {}",
+                                cur_frame,
+                                total_frames,
+                                format_duration(target as i64),
+                                format_duration(dur as i64)
+                            ),
+                            Instant::now() + Duration::from_millis(900),
+                        ));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else {
+                // Pointer released: commit exact landing frame if we scrubbed
+                if state.player.pic_scrub_active {
+                    let final_target = state
+                        .player
+                        .scrub_preview_sec
+                        .unwrap_or(state.player.pic_scrub_last_target);
+                    if let Some(mpv) = &state.mpv {
+                        let _ = mpv.seek_absolute_exact(final_target);
+                    }
+                    state.player.danmaku_engine.seek(final_target);
+                    state.player.scrub_preview_sec = None;
+                }
+                state.player.pic_scrub_pressed = false;
+                state.player.pic_scrub_active = false;
+            }
+        }
+    }
+
     if video_resp.double_clicked() {
         state.player.fullscreen = !state.player.fullscreen;
         state.player.mini_window = false;
-    } else if video_resp.clicked() && state.player.kind != PlayerKind::Live {
+    } else if video_resp.clicked()
+        && !state.player.pic_scrub_active
+        && state.player.kind != PlayerKind::Live
+    {
         if let Some(mpv) = &state.mpv {
             toggle_play_or_replay(mpv);
         }
@@ -801,16 +906,61 @@ fn render_video_stage(
                 ui.disable();
             }
             ui.vertical(|ui| {
-                // Progress Bar (VOD & Local only — M3 Expressive Slider!)
+                // Progress Bar (VOD & Local only — MuxVideo-style throttled fast scrub + exact release landing!)
                 if state.player.kind != PlayerKind::Live {
                     let dur = mpv_state.duration.max(0.01) as f32;
-                    let mut pos = (mpv_state.position as f32).clamp(0.0, dur);
+                    let display_pos = state
+                        .player
+                        .scrub_preview_sec
+                        .unwrap_or(mpv_state.position);
+                    let mut pos = (display_pos as f32).clamp(0.0, dur);
                     let slider_resp = m3_slider_f32(ui, tokens, None, &mut pos, 0.0..=dur, "");
-                    if slider_resp.changed() {
-                        if let Some(mpv) = &state.mpv {
-                            let _ = mpv.seek_absolute(pos as f64);
+                    let dragging = slider_resp.dragged() || slider_resp.is_pointer_button_down_on();
+                    let now_t = ui.input(|i| i.time);
+                    let is_4k = mpv_state.video_height >= 1800;
+                    let min_gap = if is_4k { 0.09 } else { 0.03 };
+
+                    if dragging {
+                        let target = pos as f64;
+                        state.player.scrub_preview_sec = Some(target);
+                        state.player.slider_last_target = target;
+                        if slider_resp.changed()
+                            && (now_t - state.player.slider_last_seek_t >= min_gap
+                                || state.player.slider_last_seek_t < 0.0)
+                        {
+                            if let Some(mpv) = &state.mpv {
+                                let _ = mpv.seek_absolute_fast(target);
+                            }
+                            state.player.danmaku_engine.seek(target);
+                            state.player.slider_last_seek_t = now_t;
                         }
-                        state.player.danmaku_engine.seek(pos as f64);
+                        state.player.slider_was_dragging = true;
+                    } else if state.player.slider_was_dragging {
+                        let final_pos = if slider_resp.changed() {
+                            pos as f64
+                        } else {
+                            state.player.slider_last_target
+                        };
+                        if let Some(mpv) = &state.mpv {
+                            let _ = mpv.seek_absolute_exact(final_pos);
+                        }
+                        state.player.danmaku_engine.seek(final_pos);
+                        state.player.slider_was_dragging = false;
+                        state.player.slider_last_seek_t = -1.0;
+                        if !state.player.pic_scrub_active {
+                            state.player.scrub_preview_sec = None;
+                        }
+                    } else {
+                        if !state.player.pic_scrub_active {
+                            state.player.scrub_preview_sec = None;
+                        }
+                        if slider_resp.changed() {
+                            let target = pos as f64;
+                            if let Some(mpv) = &state.mpv {
+                                let _ = mpv.seek_absolute_exact(target);
+                            }
+                            state.player.danmaku_engine.seek(target);
+                        }
                     }
                     if slider_resp.hovered() {
                         if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
@@ -851,10 +1001,14 @@ fn render_video_stage(
                         }
                     }
                     if state.player.kind != PlayerKind::Live {
+                        let show_pos = state
+                            .player
+                            .scrub_preview_sec
+                            .unwrap_or(mpv_state.position);
                         ui.label(
                             RichText::new(format!(
                                 "{} / {}",
-                                format_duration(mpv_state.position as i64),
+                                format_duration(show_pos as i64),
                                 format_duration(mpv_state.duration as i64)
                             ))
                             .color(Color32::LIGHT_GRAY)

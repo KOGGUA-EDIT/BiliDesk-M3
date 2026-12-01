@@ -371,6 +371,18 @@ pub struct PlayerViewState {
     pub last_progress_report: Instant,
     // Collapsible video description state
     pub desc_expanded: bool,
+
+    // MuxVideo-style scrubbing (direct picture frame-by-frame drag + throttled slider scrub)
+    pub scrub_preview_sec: Option<f64>,
+    pub pic_scrub_pressed: bool,
+    pub pic_scrub_active: bool,
+    pub pic_scrub_start_x: f32,
+    pub pic_scrub_frame0: f64,
+    pub pic_scrub_last_target: f64,
+    pub pic_scrub_seek_at: Instant,
+    pub slider_was_dragging: bool,
+    pub slider_last_seek_t: f64,
+    pub slider_last_target: f64,
 }
 
 impl Default for PlayerViewState {
@@ -468,6 +480,16 @@ impl Default for PlayerViewState {
             triple_burst_at: None,
             last_progress_report: Instant::now(),
             desc_expanded: false,
+            scrub_preview_sec: None,
+            pic_scrub_pressed: false,
+            pic_scrub_active: false,
+            pic_scrub_start_x: 0.0,
+            pic_scrub_frame0: 0.0,
+            pic_scrub_last_target: 0.0,
+            pic_scrub_seek_at: Instant::now(),
+            slider_was_dragging: false,
+            slider_last_seek_t: -1.0,
+            slider_last_target: 0.0,
         }
     }
 }
@@ -987,7 +1009,42 @@ impl AppState {
                 }
                 AppEvt::DynamicLoaded { items, offset, has_more, reset } => {
                     self.dynamic_loading = false;
+                    // Update persisted read timestamps and re-light dots ONLY when a creator truly posted newer content!
                     if reset {
+                        if let Some(sel_mid) = self.dynamic_selected_mid {
+                            let max_ts = items
+                                .iter()
+                                .map(|d| d.pub_ts)
+                                .max()
+                                .unwrap_or(0)
+                                .max(chrono::Utc::now().timestamp());
+                            self.settings.dynamic_read_ts.insert(sel_mid, max_ts);
+                            self.save_settings();
+                            for u in &mut self.dynamic_portal {
+                                if u.mid == sel_mid {
+                                    u.has_update = false;
+                                }
+                            }
+                        } else {
+                            // Main "All Dynamics" feed: check if any followed creator has a post newer than our read ts
+                            let mut latest_by_mid: std::collections::HashMap<i64, i64> =
+                                std::collections::HashMap::new();
+                            for d in &items {
+                                if d.author_mid > 0 && d.pub_ts > 0 {
+                                    let entry = latest_by_mid.entry(d.author_mid).or_insert(0);
+                                    if d.pub_ts > *entry {
+                                        *entry = d.pub_ts;
+                                    }
+                                }
+                            }
+                            for u in &mut self.dynamic_portal {
+                                if let Some(&new_ts) = latest_by_mid.get(&u.mid) {
+                                    if let Some(&read_ts) = self.settings.dynamic_read_ts.get(&u.mid) {
+                                        u.has_update = new_ts > read_ts;
+                                    }
+                                }
+                            }
+                        }
                         self.dynamic_items = items;
                     } else {
                         self.dynamic_items.extend(items);
@@ -995,7 +1052,30 @@ impl AppState {
                     self.dynamic_offset = offset;
                     self.dynamic_has_more = has_more;
                 }
-                AppEvt::DynamicPortalLoaded(ups) => self.dynamic_portal = ups,
+                AppEvt::DynamicPortalLoaded(mut ups) => {
+                    // Suppress already-read creator dots across restarts unless a newer post is detected
+                    let mut latest_by_mid: std::collections::HashMap<i64, i64> =
+                        std::collections::HashMap::new();
+                    for d in &self.dynamic_items {
+                        if d.author_mid > 0 && d.pub_ts > 0 {
+                            let entry = latest_by_mid.entry(d.author_mid).or_insert(0);
+                            if d.pub_ts > *entry {
+                                *entry = d.pub_ts;
+                            }
+                        }
+                    }
+                    for u in &mut ups {
+                        if let Some(&read_ts) = self.settings.dynamic_read_ts.get(&u.mid) {
+                            let has_newer = latest_by_mid
+                                .get(&u.mid)
+                                .copied()
+                                .map(|ts| ts > read_ts)
+                                .unwrap_or(false);
+                            u.has_update = has_newer;
+                        }
+                    }
+                    self.dynamic_portal = ups;
+                }
                 AppEvt::TrendingLoaded(list) => self.search_trending = list,
                 AppEvt::SearchVideoLoaded { items, total, reset } => {
                     self.search_total = total;

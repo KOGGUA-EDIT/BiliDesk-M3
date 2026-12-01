@@ -287,6 +287,19 @@ fn render_settings_tab_body(
                         changed = true;
                     }
                 });
+                ui.add_space(8.0);
+                let mut ppf_u32 = state.settings.scrub_ppf.round().clamp(1.0, 50.0) as u32;
+                if m3_slider_u32(
+                    ui,
+                    tokens,
+                    "画面拖拽擦洗灵敏度 (按住左键拖动画面逐帧擦洗，Shift 精细)",
+                    &mut ppf_u32,
+                    1..=50,
+                    " px/帧",
+                ) {
+                    state.settings.scrub_ppf = ppf_u32 as f64;
+                    changed = true;
+                }
                 ui.add_space(6.0);
 
                 changed |= m3_switch_row(ui, tokens, "优先选择 HEVC (H.265) 编码", &mut state.settings.prefer_hevc);
