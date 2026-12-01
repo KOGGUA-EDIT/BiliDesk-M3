@@ -33,7 +33,7 @@ fn load_mine_tab_data(state: &mut AppState, tab: usize) {
     match tab {
         0 => {
             if state.history_videos.is_empty() {
-                state.send(AppCmd::LoadHistoryVideo { reset: true });
+                state.send(AppCmd::LoadHistoryVideo { page: 1, reset: true });
             }
         }
         1 => {
@@ -191,10 +191,9 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                     .clicked()
                     {
                         state.embedded_stack.push(EmbeddedPage::UserCenter { mid, tab: 0 });
-                        state.send(AppCmd::LoadDynamic {
-                            host_mid: Some(mid),
-                            reset: true,
-                        });
+                        state.dynamic_selected_mid = Some(mid);
+                        state.dynamic_items.clear();
+                        state.load_dynamic(Some(mid), true);
                     }
                 });
             },
@@ -222,7 +221,7 @@ pub fn render_mine_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
     if state.mine_tab == 0 && state.history_videos.is_empty() && state.history_lives.is_empty() {
         static MINE_INIT_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !MINE_INIT_SENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            state.send(AppCmd::LoadHistoryVideo { reset: true });
+            state.send(AppCmd::LoadHistoryVideo { page: 1, reset: true });
         }
     }
 
@@ -314,7 +313,7 @@ pub fn render_history_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
             &mut state.history_tab,
         ) {
             if state.history_tab == 0 {
-                state.send(AppCmd::LoadHistoryVideo { reset: true });
+                state.send(AppCmd::LoadHistoryVideo { page: 1, reset: true });
             } else {
                 state.send(AppCmd::LoadHistoryLive { reset: true });
             }
@@ -331,7 +330,7 @@ pub fn render_history_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
     });
     ui.add_space(10.0);
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let scroll_out = egui::ScrollArea::vertical().id_salt("hist_scroll").show(ui, |ui| {
         let kw = state.history_search.to_lowercase();
         if state.history_tab == 0 {
             let items: Vec<_> = state
@@ -358,16 +357,25 @@ pub fn render_history_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                         tokens.primary,
                     );
                     ui.ctx().request_repaint();
-                } else if m3_button(ui, tokens, "加载更多历史", M3BtnVariant::Tonal).clicked() {
-                    state.loading_more_history = true;
-                    state.send(AppCmd::LoadHistoryVideo { reset: false });
                 }
             });
+            ui.add_space(24.0);
         } else {
             let rooms = state.history_lives.clone();
             render_live_grid(state, ui, tokens, &rooms);
         }
     });
+    if state.history_tab == 0 && !state.history_videos.is_empty() && !state.loading_more_history {
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if max_scroll > 40.0 && scroll_out.state.offset.y >= max_scroll - 220.0 {
+            state.loading_more_history = true;
+            let pg = state.history_page.max(2);
+            state.send(AppCmd::LoadHistoryVideo {
+                page: pg,
+                reset: false,
+            });
+        }
+    }
 }
 
 pub fn render_favorites_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
@@ -709,8 +717,11 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                 state.im_selected_talker = s.talker_id;
                                 state.im_messages.clear();
                                 state.im_loading = true;
+                                state.im_has_more = true;
+                                state.im_loading_more = false;
                                 state.send(AppCmd::LoadImMessages {
                                     talker_id: s.talker_id,
+                                    end_seqno: None,
                                 });
                             }
                         }
@@ -769,6 +780,29 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.add_space(6.0);
+                        if state.im_loading_more {
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("正在加载更早消息...")
+                                        .size(11.5)
+                                        .color(tokens.on_surface_variant),
+                                );
+                            });
+                            ui.add_space(4.0);
+                        } else if state.im_has_more && !state.im_messages.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                if m3_button(ui, tokens, "加载更早消息", M3BtnVariant::Text).clicked() {
+                                    if let Some(first) = state.im_messages.first() {
+                                        state.im_loading_more = true;
+                                        state.send(AppCmd::LoadImMessages {
+                                            talker_id: state.im_selected_talker,
+                                            end_seqno: Some(first.msg_seqno),
+                                        });
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
                         let msgs = state.im_messages.clone();
                         for m in msgs {
                             let is_me = m.sender_uid == my_uid;
@@ -813,55 +847,99 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                             .corner_radius(CornerRadius::same(14))
                                             .inner_margin(egui::Margin::symmetric(12, 8))
                                             .show(ui, |ui| {
-                                                ui.set_max_width((chat_rect.width() * 0.68).max(180.0));
+                                                ui.set_max_width((chat_rect.width() * 0.72).max(220.0));
                                                 if m.is_recalled {
                                                     ui.label(
                                                         RichText::new("[已撤回]")
                                                             .color(tokens.on_surface_variant),
                                                     );
                                                 } else if let Some(ref img_url) = m.image_url {
-                                                    if let Some(tid) = state.request_image(img_url, ui.ctx()) {
-                                                        let img_resp = ui.add(
-                                                            egui::Image::new((tid, vec2(220.0, 150.0)))
-                                                                .corner_radius(CornerRadius::same(10))
-                                                                .sense(Sense::click()),
-                                                        );
-                                                        if img_resp.on_hover_text("点击在浏览器查看原图").clicked() {
-                                                            let _ = open::that(img_url);
-                                                        }
+                                                    let img_sz = vec2(280.0, 188.0);
+                                                    let (ir, img_resp) =
+                                                        ui.allocate_exact_size(img_sz, Sense::click());
+                                                    if let Some(tid) = state.request_image_hd(img_url, ui.ctx()) {
+                                                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
+                                                        ui.painter().add(egui::Shape::Rect(
+                                                            egui::epaint::RectShape::filled(
+                                                                ir,
+                                                                CornerRadius::same(10),
+                                                                Color32::WHITE,
+                                                            )
+                                                            .with_texture(tid, uv),
+                                                        ));
                                                     } else {
-                                                        // Fixed-size placeholder prevents scroll jump/flicker when image arrives!
-                                                        let (pr, _) = ui.allocate_exact_size(vec2(220.0, 150.0), Sense::hover());
-                                                        ui.painter().rect_filled(pr, CornerRadius::same(10), tokens.surface_container_high);
+                                                        ui.painter().rect_filled(
+                                                            ir,
+                                                            CornerRadius::same(10),
+                                                            tokens.surface_container_high,
+                                                        );
                                                         ui.painter().text(
-                                                            pr.center(),
-                                                            egui::Align2::CENTER_CENTER,
+                                                            ir.center(),
+                                                            Align2::CENTER_CENTER,
                                                             "图片加载中...",
                                                             FontId::proportional(12.0),
                                                             tokens.on_surface_variant,
                                                         );
                                                     }
+                                                    if img_resp.on_hover_text("点击在浏览器查看原图").clicked() {
+                                                        let _ = open::that(img_url);
+                                                    }
                                                 } else if !m.share_title.is_empty()
                                                     || m.share_bvid.is_some()
                                                     || m.share_thumb.is_some()
                                                 {
-                                                    // Shared video / dynamic card (fixed thumb height prevents jump!)
+                                                    // Expanded shared video / dynamic card (large 16:9 cover with play overlay!)
+                                                    let card_w = (chat_rect.width() * 0.62).clamp(260.0, 380.0);
+                                                    let card_h = (card_w * 9.0 / 16.0).round();
                                                     if let Some(ref thumb) = m.share_thumb {
-                                                        if let Some(tid) = state.request_image(thumb, ui.ctx()) {
-                                                            ui.add(
-                                                                egui::Image::new((tid, vec2(210.0, 118.0)))
-                                                                    .corner_radius(CornerRadius::same(8)),
-                                                            );
+                                                        let (tr, tresp) = ui.allocate_exact_size(
+                                                            vec2(card_w, card_h),
+                                                            Sense::click(),
+                                                        );
+                                                        if let Some(tid) = state.request_image_hd(thumb, ui.ctx()) {
+                                                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, tr);
+                                                            ui.painter().add(egui::Shape::Rect(
+                                                                egui::epaint::RectShape::filled(
+                                                                    tr,
+                                                                    CornerRadius::same(10),
+                                                                    Color32::WHITE,
+                                                                )
+                                                                .with_texture(tid, uv),
+                                                            ));
                                                         } else {
-                                                            let (pr, _) = ui.allocate_exact_size(vec2(210.0, 118.0), Sense::hover());
-                                                            ui.painter().rect_filled(pr, CornerRadius::same(8), tokens.surface_container_high);
+                                                            ui.painter().rect_filled(
+                                                                tr,
+                                                                CornerRadius::same(10),
+                                                                tokens.surface_container_high,
+                                                            );
                                                         }
-                                                        ui.add_space(4.0);
+                                                        if m.share_bvid.is_some() {
+                                                            ui.painter().circle_filled(
+                                                                tr.center(),
+                                                                20.0,
+                                                                Color32::from_black_alpha(155),
+                                                            );
+                                                            crate::theme::draw_m3_icon(
+                                                                ui.painter(),
+                                                                tr.center() + vec2(1.5, 0.0),
+                                                                M3Icon::Play,
+                                                                Color32::WHITE,
+                                                                15.0,
+                                                            );
+                                                        }
+                                                        if tresp.clicked() {
+                                                            if let Some(ref bvid) = m.share_bvid {
+                                                                state.open_video(bvid.clone(), 0);
+                                                            } else if let Some(ref url) = m.share_url {
+                                                                let _ = open::that(url);
+                                                            }
+                                                        }
+                                                        ui.add_space(6.0);
                                                     }
                                                     if !m.share_title.is_empty() {
                                                         ui.label(
                                                             RichText::new(&m.share_title)
-                                                                .font(FontId::new(13.5, font_medium()))
+                                                                .font(FontId::new(14.0, font_medium()))
                                                                 .color(tokens.on_surface),
                                                         );
                                                     }
@@ -873,7 +951,7 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                         );
                                                     }
                                                     if let Some(ref bvid) = m.share_bvid {
-                                                        ui.add_space(4.0);
+                                                        ui.add_space(5.0);
                                                         if m3_icon_text_button(
                                                             ui,
                                                             tokens,
@@ -887,7 +965,7 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                             state.open_video(bvid.clone(), 0);
                                                         }
                                                     } else if let Some(ref url) = m.share_url {
-                                                        ui.add_space(4.0);
+                                                        ui.add_space(5.0);
                                                         if m3_button(ui, tokens, "查看转发内容", M3BtnVariant::Tonal)
                                                             .clicked()
                                                         {
@@ -909,6 +987,21 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                             ui.add_space(6.0);
                         }
                     });
+                    // Auto-load older messages when scrolled to the very top of a long chat
+                    if scroll_out.content_size.y > scroll_out.inner_rect.height() + 80.0
+                        && scroll_out.state.offset.y <= 4.0
+                        && state.im_has_more
+                        && !state.im_loading_more
+                        && !state.im_messages.is_empty()
+                    {
+                        if let Some(first) = state.im_messages.first() {
+                            state.im_loading_more = true;
+                            state.send(AppCmd::LoadImMessages {
+                                talker_id: state.im_selected_talker,
+                                end_seqno: Some(first.msg_seqno),
+                            });
+                        }
+                    }
                     // Only show top fade when actually scrolled down -> short chats NEVER get obscured!
                     let fade_alpha = (scroll_out.state.offset.y / 24.0).clamp(0.0, 1.0);
                     crate::ui::paint_top_scroll_fade_alpha(
@@ -1198,10 +1291,9 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             &mut state.space_tab,
         ) {
             if state.space_tab == 1 {
-                state.send(AppCmd::LoadDynamic {
-                    host_mid: Some(mid),
-                    reset: true,
-                });
+                state.dynamic_selected_mid = Some(mid);
+                state.dynamic_items.clear();
+                state.load_dynamic(Some(mid), true);
             } else if state.space_tab == 2 {
                 state.send(AppCmd::LoadSpaceCollections(mid));
             }
@@ -1263,7 +1355,7 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         .map(|u| u.uname.clone())
         .unwrap_or_default();
 
-    egui::ScrollArea::vertical().show(ui, |ui| match state.space_tab {
+    let scroll_out = egui::ScrollArea::vertical().id_salt(("space_scroll", mid, state.space_tab)).show(ui, |ui| match state.space_tab {
         0 => {
             let mut vids = state.space_videos.clone();
             for v in &mut vids {
@@ -1305,52 +1397,32 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         }
         1 => {
             let items = state.dynamic_items.clone();
-            for d in items {
-                egui::Frame::NONE
-                    .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(&d.pub_time).size(11.5).color(tokens.on_surface_variant));
-                        if !d.text.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(&d.text);
-                        }
-                        if !d.images.is_empty() {
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                                for img_url in d.images.iter().take(9) {
-                                    if let Some(tid) = state.request_image(img_url, ui.ctx()) {
-                                        let (ir, iresp) = ui.allocate_exact_size(vec2(132.0, 132.0), Sense::click());
-                                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
-                                        ui.painter().add(egui::Shape::Rect(
-                                            egui::epaint::RectShape::filled(ir, CornerRadius::same(10), Color32::WHITE)
-                                                .with_texture(tid, uv),
-                                        ));
-                                        if iresp.on_hover_text("点击在浏览器查看原图").clicked() {
-                                            let _ = open::that(img_url);
-                                        }
-                                    } else {
-                                        let (ir, _) = ui.allocate_exact_size(vec2(132.0, 132.0), Sense::hover());
-                                        ui.painter().rect_filled(ir, CornerRadius::same(10), tokens.surface_container_high);
-                                    }
-                                }
-                            });
-                        }
-                        if let Some(ref v) = d.video {
-                            if !v.bvid.is_empty() || !v.title.is_empty() {
-                                ui.add_space(6.0);
-                                let lbl = if v.title.is_empty() { "播放关联视频" } else { v.title.as_str() };
-                                if m3_icon_text_button(ui, tokens, M3Icon::Play, lbl, false, "播放视频").clicked()
-                                    && !v.bvid.is_empty()
-                                {
-                                    state.open_video(v.bvid.clone(), v.cid);
-                                }
-                            }
-                        }
-                    });
-                ui.add_space(8.0);
+            let max_w = ui.available_width().min(820.0).max(320.0);
+            for d in &items {
+                ui.allocate_ui_with_layout(
+                    vec2(max_w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(max_w);
+                        crate::ui::browse::render_dynamic_card(state, ui, tokens, d);
+                    },
+                );
+                ui.add_space(12.0);
+            }
+            if state.loading_more_dynamic {
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("space-dyn-more-poly"),
+                        r.center(),
+                        13.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                });
             }
         }
         _ => {
@@ -1375,6 +1447,17 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             }
         }
     });
+    if state.space_tab == 1 {
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if max_scroll > 40.0
+            && scroll_out.state.offset.y >= max_scroll - 240.0
+            && state.dynamic_has_more
+            && !state.loading_more_dynamic
+            && !state.dynamic_items.is_empty()
+        {
+            state.load_dynamic(Some(mid), false);
+        }
+    }
 }
 
 pub fn render_space_collection(
@@ -1434,10 +1517,11 @@ pub fn render_user_center(
         &mut active_tab,
     ) {
         match active_tab {
-            0 => state.send(AppCmd::LoadDynamic {
-                host_mid: Some(mid),
-                reset: true,
-            }),
+            0 => {
+                state.dynamic_selected_mid = Some(mid);
+                state.dynamic_items.clear();
+                state.load_dynamic(Some(mid), true);
+            }
             1 => state.send(AppCmd::LoadFollowings {
                 mid,
                 page: 1,
@@ -1451,48 +1535,161 @@ pub fn render_user_center(
     }
     ui.add_space(10.0);
 
-    egui::ScrollArea::vertical().show(ui, |ui| match active_tab {
-        0 => {
-            let items = state.dynamic_items.clone();
-            for d in items {
-                egui::Frame::NONE
-                    .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.label(&d.text);
-                    });
-                ui.add_space(4.0);
+    let scroll_out = egui::ScrollArea::vertical()
+        .id_salt(("ucenter_scroll", mid, active_tab))
+        .show(ui, |ui| match active_tab {
+            0 => {
+                if state.dynamic_loading && state.dynamic_items.is_empty() {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("uc-dyn-init-poly"),
+                        r.center(),
+                        16.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                } else {
+                    let items = state.dynamic_items.clone();
+                    let max_w = ui.available_width().min(820.0).max(320.0);
+                    for d in &items {
+                        ui.allocate_ui_with_layout(
+                            vec2(max_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_width(max_w);
+                                crate::ui::browse::render_dynamic_card(state, ui, tokens, d);
+                            },
+                        );
+                        ui.add_space(12.0);
+                    }
+                    if state.loading_more_dynamic {
+                        ui.vertical_centered(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), Sense::hover());
+                            draw_m3_polygon_loader(
+                                ui.ctx(),
+                                ui.painter(),
+                                Id::new("uc-dyn-more-poly"),
+                                r.center(),
+                                13.0,
+                                ui.ctx().input(|i| i.time as f32),
+                                tokens.primary,
+                            );
+                            ui.ctx().request_repaint();
+                        });
+                    }
+                    ui.add_space(24.0);
+                }
             }
+            1 => {
+                ui.horizontal(|ui| {
+                    let ed = ui.add_sized(
+                        [240.0, 34.0],
+                        egui::TextEdit::singleline(&mut state.center_follow_kw)
+                            .vertical_align(egui::Align::Center)
+                            .hint_text("搜索关注列表..."),
+                    );
+                    let enter = (ed.lost_focus() || ed.has_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter || m3_button(ui, tokens, "搜索", M3BtnVariant::Tonal).clicked() {
+                        state.send(AppCmd::LoadFollowings {
+                            mid,
+                            page: 1,
+                            keyword: state.center_follow_kw.clone(),
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+                let users = state.center_followings.clone();
+                render_relation_user_cards(state, ui, tokens, &users);
+            }
+            _ => {
+                let users = state.center_followers.clone();
+                render_relation_user_cards(state, ui, tokens, &users);
+            }
+        });
+
+    if active_tab == 0 {
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if max_scroll > 40.0
+            && scroll_out.state.offset.y >= max_scroll - 240.0
+            && state.dynamic_has_more
+            && !state.loading_more_dynamic
+            && !state.dynamic_items.is_empty()
+        {
+            state.load_dynamic(Some(mid), false);
         }
-        1 => {
+    }
+}
+
+/// Full user relation cards (Avatar + Name + Bio preview + Open Space button) for Following / Followers!
+fn render_relation_user_cards(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    users: &[bili_api::UserCard],
+) {
+    if users.is_empty() {
+        ui.label(RichText::new("暂无列表数据").color(tokens.on_surface_variant));
+        return;
+    }
+    for u in users {
+        let tex = state.request_image(&u.face, ui.ctx());
+        m3_card(ui, tokens, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.center_follow_kw)
-                        .hint_text("搜索关注列表"),
-                );
-                if ui.button("搜索").clicked() {
-                    state.send(AppCmd::LoadFollowings {
-                        mid,
-                        page: 1,
-                        keyword: state.center_follow_kw.clone(),
+                if paint_circle_avatar(ui, tokens, tex, 46.0, &u.uname).clicked() {
+                    state.open_user_space(u.mid);
+                }
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&u.uname)
+                                        .font(FontId::new(15.0, font_medium()))
+                                        .color(tokens.on_surface),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
+                            state.open_user_space(u.mid);
+                        }
+                        ui.label(
+                            RichText::new(format!("UID {}", u.mid))
+                                .size(11.5)
+                                .color(tokens.on_surface_variant),
+                        );
                     });
-                }
+                    let bio = if u.sign.trim().is_empty() {
+                        "这个人很懒，什么都没有写".to_string()
+                    } else {
+                        let single = u.sign.replace(['\r', '\n'], " ");
+                        if single.chars().count() > 64 {
+                            format!("{}…", single.chars().take(63).collect::<String>())
+                        } else {
+                            single
+                        }
+                    };
+                    ui.label(
+                        RichText::new(bio)
+                            .size(12.5)
+                            .color(tokens.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_button(ui, tokens, "进主页", M3BtnVariant::Tonal).clicked() {
+                        state.open_user_space(u.mid);
+                    }
+                });
             });
-            let users = state.center_followings.clone();
-            for u in users {
-                if ui.link(format!("{} (UID {})", u.uname, u.mid)).clicked() {
-                    state.open_user_space(u.mid);
-                }
-            }
-        }
-        _ => {
-            let users = state.center_followers.clone();
-            for u in users {
-                if ui.link(format!("{} (UID {})", u.uname, u.mid)).clicked() {
-                    state.open_user_space(u.mid);
-                }
-            }
-        }
-    });
+        });
+        ui.add_space(8.0);
+    }
 }

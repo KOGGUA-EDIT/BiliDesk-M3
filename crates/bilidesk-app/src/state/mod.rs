@@ -91,29 +91,29 @@ pub enum AppCmd {
     Logout,
 
     // Home & Browse
-    LoadRecommend { reset: bool },
-    LoadPopular { reset: bool },
-    LoadLiveHome { parent_area: i32, area: i32, reset: bool },
+    LoadRecommend { reset: bool, fresh_idx: i32, app_idx: i64, last_aids: Vec<i64> },
+    LoadPopular { reset: bool, page: i32 },
+    LoadLiveHome { parent_area: i32, area: i32, page: i32, reset: bool },
     LoadLiveAreas,
     LoadCinema,
     LoadBangumiHome,
-    LoadRegion { tid: i32, name: String, reset: bool },
+    LoadRegion { tid: i32, name: String, display_id: i32, reset: bool },
 
     // Dynamic
-    LoadDynamic { host_mid: Option<i64>, reset: bool },
+    LoadDynamic { host_mid: Option<i64>, offset: Option<String>, reset: bool },
     LoadDynamicPortal,
     ThumbDynamic { id: String, like: bool },
 
     // Search
     LoadTrending,
-    Search { keyword: String, tab: SearchTab, order: SearchVideoOrder, reset: bool },
+    Search { keyword: String, tab: SearchTab, order: SearchVideoOrder, page: i32, reset: bool },
 
     // Bangumi
     OpenBangumi(i64),
     ToggleBangumiFollow { season_id: i64, follow: bool },
 
     // Personal
-    LoadHistoryVideo { reset: bool },
+    LoadHistoryVideo { page: i32, reset: bool },
     LoadHistoryLive { reset: bool },
     DeleteHistoryItem(String),
     ClearHistory,
@@ -132,7 +132,7 @@ pub enum AppCmd {
     // Messages
     LoadUnread,
     LoadImSessions,
-    LoadImMessages { talker_id: i64 },
+    LoadImMessages { talker_id: i64, end_seqno: Option<i64> },
     SendImText { talker_id: i64, text: String },
     LoadMsgFeed(String),
 
@@ -151,10 +151,11 @@ pub enum AppCmd {
     PlayLive { room_id: i64, record_history: bool },
     SwitchLiveQuality(i32),
     PlayLocal { path: PathBuf, record_history: bool },
-    LoadComments { oid: i64, comment_type: i32, mode: i32, reset: bool },
+    LoadComments { oid: i64, comment_type: i32, mode: i32, next_cursor: Option<i64>, reset: bool },
     LoadSubReplies { oid: i64, comment_type: i32, root_rpid: i64, page: i32 },
     PostComment { oid: i64, comment_type: i32, message: String, root: Option<i64>, parent: Option<i64> },
     LikeComment { oid: i64, comment_type: i32, rpid: i64, like: bool },
+    DislikeComment { oid: i64, comment_type: i32, rpid: i64, dislike: bool },
     DeleteComment { oid: i64, comment_type: i32, rpid: i64 },
     LoadEmotes,
     LoadSubtitleTrack(SubtitleTrack),
@@ -203,7 +204,7 @@ pub enum AppEvt {
 
     UnreadLoaded(UnreadSummary),
     ImSessionsLoaded(Vec<ImSession>),
-    ImMessagesLoaded { talker_id: i64, messages: Vec<ImMessage> },
+    ImMessagesLoaded { talker_id: i64, messages: Vec<ImMessage>, prepend: bool },
     MsgFeedLoaded { kind: String, items: Vec<MsgFeedItem> },
 
     UserSpaceLoaded(UserCard),
@@ -241,9 +242,11 @@ pub enum AppEvt {
         room: LiveRoomItem,
         play_info: LivePlayInfo,
     },
+    LiveHistoryLoaded(Vec<LiveDanmakuMessage>),
     LiveDanmakuReceived(LiveDanmakuMessage),
     CommentsLoaded { page: CommentPage, reset: bool },
     SubRepliesLoaded { root_rpid: i64, page: i32, replies: Vec<CommentItem> },
+    CommentActionResult { rpid: i64, ok: bool, err: Option<String>, deleted: bool },
     EmotesLoaded(Vec<EmotePackage>),
     SubtitleCuesLoaded { track: SubtitleTrack, cues: Vec<SubtitleCue> },
     DownloadUpdated(DownloadProgress),
@@ -289,8 +292,13 @@ pub struct PlayerViewState {
     pub comment_total: i64,
     pub comment_next_cursor: i64,
     pub comment_is_end: bool,
+    pub loading_more_comments: bool,
     pub comment_input: String,
     pub reply_target: Option<(i64, i64, String)>,
+    pub inline_reply_target: Option<(i64, i64, String)>,
+    pub inline_reply_input: String,
+    pub show_inline_emote: bool,
+    pub expanded_comment_texts: HashSet<i64>,
     pub expanded_replies: HashMap<i64, Vec<CommentItem>>,
     pub loading_replies: HashSet<i64>,
     pub reply_pages: HashMap<i64, i32>,
@@ -421,8 +429,13 @@ impl Default for PlayerViewState {
             comment_total: 0,
             comment_next_cursor: 0,
             comment_is_end: true,
+            loading_more_comments: false,
             comment_input: String::new(),
             reply_target: None,
+            inline_reply_target: None,
+            inline_reply_input: String::new(),
+            show_inline_emote: false,
+            expanded_comment_texts: HashSet::new(),
             expanded_replies: HashMap::new(),
             loading_replies: HashSet::new(),
             reply_pages: HashMap::new(),
@@ -498,6 +511,7 @@ impl Default for PlayerViewState {
 pub struct AppState {
     pub paths: AppPaths,
     pub settings: AppSettings,
+    shared_settings: Arc<parking_lot::RwLock<AppSettings>>,
     pub progress_store: PlaybackProgressStore,
     pub client: Arc<BiliClient>,
     pub mpv: Option<Arc<MpvPlayer>>,
@@ -539,6 +553,7 @@ pub struct AppState {
     pub live_following_rooms: Vec<LiveRoomItem>,
     pub live_rooms: Vec<LiveRoomItem>,
     pub live_page: i32,
+    pub loading_more_live: bool,
     pub cinema_movies: Vec<BangumiItem>,
     pub cinema_tv: Vec<BangumiItem>,
     pub cinema_doc: Vec<BangumiItem>,
@@ -563,6 +578,7 @@ pub struct AppState {
     pub dynamic_up_search_expanded: bool,
     pub dynamic_slide_dir: f32,
     pub dynamic_loading: bool,
+    pub loading_more_dynamic: bool,
 
     // Search
     pub search_input: String,
@@ -570,6 +586,7 @@ pub struct AppState {
     pub search_tab: SearchTab,
     pub search_video_order: SearchVideoOrder,
     pub search_page: i32,
+    pub loading_more_search: bool,
     pub search_trending: Vec<TrendingKeyword>,
     pub search_videos: Vec<VideoItem>,
     pub search_lives: Vec<LiveRoomItem>,
@@ -615,6 +632,8 @@ pub struct AppState {
     pub im_selected_talker: i64,
     pub im_messages: Vec<ImMessage>,
     pub im_loading: bool,
+    pub im_has_more: bool,
+    pub im_loading_more: bool,
     pub im_input: String,
     pub msg_feed_reply: Vec<MsgFeedItem>,
     pub msg_feed_at: Vec<MsgFeedItem>,
@@ -649,16 +668,22 @@ pub struct AppState {
     // Player
     pub player: PlayerViewState,
 
-    // Async image texture cache (FIFO-evicted, semaphore-throttled, paced GPU upload!)
+    // Async image texture cache (disk cache + CDN thumb + split download/decode gates + fast paced GPU upload!)
     pub textures: HashMap<String, egui::TextureHandle>,
     pub texture_order: VecDeque<String>,
     pub pending_images: HashSet<String>,
     pub failed_images: HashSet<String>,
     pub ready_images: VecDeque<(String, [usize; 2], Vec<u8>)>,
-    pub image_sem: Arc<tokio::sync::Semaphore>,
+    pub download_sem: Arc<tokio::sync::Semaphore>,
+    pub decode_sem: Arc<tokio::sync::Semaphore>,
+    pub img_cache_dir: PathBuf,
+    /// Card first-seen timestamps (egui seconds) for smooth 0.5s opacity fade-in on refresh / load-more.
+    pub card_first_seen: HashMap<String, f64>,
 
     // UI chrome state
     pub search_expanded: bool,
+    pub search_bar_rect: Option<egui::Rect>,
+    pub search_dropdown_rect: Option<egui::Rect>,
     pub monet_logo_tex: Option<egui::TextureHandle>,
     pub monet_logo_color: egui::Color32,
     pub prev_page: Option<PageKey>,
@@ -701,23 +726,22 @@ impl AppState {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AppCmd>();
         let (evt_tx, evt_rx) = mpsc::unbounded_channel::<AppEvt>();
 
+        let shared_settings = Arc::new(parking_lot::RwLock::new(settings.clone()));
+        let img_cache_dir = paths.image_cache_dir();
+
         // Spawn command worker loop
         let worker_client = client.clone();
         let worker_evt_tx = evt_tx.clone();
         let worker_ctx = egui_ctx.clone();
         let worker_paths = paths.clone();
-        let worker_settings = settings.clone();
+        let worker_settings = shared_settings.clone();
         rt.spawn(async move {
-            let mut cur_settings = worker_settings;
             while let Some(cmd) = cmd_rx.recv().await {
                 let c = worker_client.clone();
                 let tx = worker_evt_tx.clone();
                 let ctx = worker_ctx.clone();
                 let p = worker_paths.clone();
-                let st = cur_settings.clone();
-                if let AppCmd::InitSession = &cmd {
-                    cur_settings = AppSettings::load(&p);
-                }
+                let st = worker_settings.read().clone();
                 tokio::spawn(async move {
                     handle_cmd(cmd, c, p, st, tx, ctx).await;
                 });
@@ -727,6 +751,7 @@ impl AppState {
         let mut app = Self {
             paths,
             settings,
+            shared_settings,
             progress_store,
             client,
             mpv,
@@ -761,6 +786,7 @@ impl AppState {
             live_following_rooms: Vec::new(),
             live_rooms: Vec::new(),
             live_page: 1,
+            loading_more_live: false,
             cinema_movies: Vec::new(),
             cinema_tv: Vec::new(),
             cinema_doc: Vec::new(),
@@ -781,11 +807,13 @@ impl AppState {
             dynamic_up_search_expanded: false,
             dynamic_slide_dir: 1.0,
             dynamic_loading: false,
+            loading_more_dynamic: false,
             search_input: String::new(),
             search_submitted: String::new(),
             search_tab: SearchTab::Video,
             search_video_order: SearchVideoOrder::TotalRank,
             search_page: 1,
+            loading_more_search: false,
             search_trending: Vec::new(),
             search_videos: Vec::new(),
             search_lives: Vec::new(),
@@ -823,6 +851,8 @@ impl AppState {
             im_selected_talker: 0,
             im_messages: Vec::new(),
             im_loading: false,
+            im_has_more: true,
+            im_loading_more: false,
             im_input: String::new(),
             msg_feed_reply: Vec::new(),
             msg_feed_at: Vec::new(),
@@ -855,8 +885,13 @@ impl AppState {
             pending_images: HashSet::new(),
             failed_images: HashSet::new(),
             ready_images: VecDeque::new(),
-            image_sem: Arc::new(tokio::sync::Semaphore::new(8)),
+            download_sem: Arc::new(tokio::sync::Semaphore::new(16)),
+            decode_sem: Arc::new(tokio::sync::Semaphore::new(4)),
+            img_cache_dir,
+            card_first_seen: HashMap::new(),
             search_expanded: false,
+            search_bar_rect: None,
+            search_dropdown_rect: None,
             monet_logo_tex: None,
             monet_logo_color: egui::Color32::TRANSPARENT,
             prev_page: None,
@@ -870,7 +905,7 @@ impl AppState {
         };
 
         app.send(AppCmd::InitSession);
-        app.send(AppCmd::LoadRecommend { reset: true });
+        app.load_recommend(true);
         app.send(AppCmd::LoadTrending);
         app.send(AppCmd::LoadUnread);
         app
@@ -881,7 +916,290 @@ impl AppState {
     }
 
     pub fn save_settings(&self) {
+        *self.shared_settings.write() = self.settings.clone();
         let _ = self.settings.save(&self.paths);
+    }
+
+    pub fn load_recommend(&mut self, reset: bool) {
+        if reset {
+            self.loading_more_recommend = false;
+            self.card_first_seen.clear();
+        } else {
+            if self.loading_more_recommend {
+                return;
+            }
+            self.loading_more_recommend = true;
+        }
+        let fresh_idx = if reset {
+            self.recommend_fresh_idx.max(1)
+        } else {
+            self.recommend_fresh_idx.max(1) + 1
+        };
+        let last_aids: Vec<i64> = self
+            .recommend_items
+            .iter()
+            .rev()
+            .take(12)
+            .map(|v| v.aid)
+            .filter(|&a| a > 0)
+            .collect();
+        self.send(AppCmd::LoadRecommend {
+            reset,
+            fresh_idx,
+            app_idx: if reset { 0 } else { self.recommend_app_idx },
+            last_aids,
+        });
+    }
+
+    pub fn load_popular(&mut self, reset: bool) {
+        if reset {
+            self.loading_more_popular = false;
+            self.card_first_seen.clear();
+        } else {
+            if self.loading_more_popular {
+                return;
+            }
+            self.loading_more_popular = true;
+        }
+        let page = if reset { 1 } else { self.popular_page.max(2) };
+        self.send(AppCmd::LoadPopular { reset, page });
+    }
+
+    pub fn load_live_home(&mut self, parent_area: i32, area: i32, reset: bool) {
+        if reset {
+            self.loading_more_live = false;
+            self.card_first_seen.clear();
+        } else {
+            if self.loading_more_live {
+                return;
+            }
+            self.loading_more_live = true;
+        }
+        let page = if reset { 1 } else { self.live_page.max(2) };
+        self.send(AppCmd::LoadLiveHome {
+            parent_area,
+            area,
+            page,
+            reset,
+        });
+    }
+
+    pub fn load_dynamic(&mut self, host_mid: Option<i64>, reset: bool) {
+        if reset {
+            self.loading_more_dynamic = false;
+            self.dynamic_loading = true;
+            self.dynamic_offset.clear();
+        } else {
+            if self.loading_more_dynamic || !self.dynamic_has_more || self.dynamic_offset.is_empty() {
+                return;
+            }
+            self.loading_more_dynamic = true;
+        }
+        let offset = if reset {
+            None
+        } else {
+            Some(self.dynamic_offset.clone())
+        };
+        self.send(AppCmd::LoadDynamic {
+            host_mid,
+            offset,
+            reset,
+        });
+    }
+
+    pub fn load_search(&mut self, keyword: String, tab: SearchTab, order: SearchVideoOrder, reset: bool) {
+        if reset {
+            self.loading_more_search = false;
+        } else {
+            if self.loading_more_search {
+                return;
+            }
+            self.loading_more_search = true;
+        }
+        let page = if reset { 1 } else { self.search_page.max(2) };
+        self.send(AppCmd::Search {
+            keyword,
+            tab,
+            order,
+            page,
+            reset,
+        });
+    }
+
+    pub fn load_comments(&mut self, oid: i64, comment_type: i32, mode: i32, reset: bool) {
+        if oid <= 0 {
+            return;
+        }
+        if reset {
+            self.player.loading_more_comments = false;
+        } else {
+            if self.player.loading_more_comments || self.player.comment_is_end {
+                return;
+            }
+            self.player.loading_more_comments = true;
+        }
+        let next_cursor = if reset {
+            None
+        } else {
+            Some(self.player.comment_next_cursor)
+        };
+        self.send(AppCmd::LoadComments {
+            oid,
+            comment_type,
+            mode,
+            next_cursor,
+            reset,
+        });
+    }
+
+    /// Optimistic comment Like toggle (handles both top-level and sub-replies!).
+    pub fn toggle_comment_like(&mut self, oid: i64, comment_type: i32, rpid: i64) {
+        if !self.nav_user.is_login {
+            self.show_toast("请先登录后再点赞");
+            return;
+        }
+        let mut target_like = true;
+        let apply = |c: &mut CommentItem, target: &mut bool| -> bool {
+            if c.rpid == rpid {
+                let next = !c.is_liked;
+                *target = next;
+                c.is_liked = next;
+                if next {
+                    c.like_count += 1;
+                    c.is_disliked = false;
+                } else {
+                    c.like_count = (c.like_count - 1).max(0);
+                }
+                return true;
+            }
+            false
+        };
+        for c in &mut self.player.comments {
+            if !apply(c, &mut target_like) {
+                for s in &mut c.sub_replies {
+                    apply(s, &mut target_like);
+                }
+            }
+        }
+        for subs in self.player.expanded_replies.values_mut() {
+            for s in subs {
+                apply(s, &mut target_like);
+            }
+        }
+        self.send(AppCmd::LikeComment {
+            oid,
+            comment_type,
+            rpid,
+            like: target_like,
+        });
+    }
+
+    /// Optimistic comment Dislike toggle (mutually exclusive with Like).
+    pub fn toggle_comment_dislike(&mut self, oid: i64, comment_type: i32, rpid: i64) {
+        if !self.nav_user.is_login {
+            self.show_toast("请先登录后再操作");
+            return;
+        }
+        let mut target_dislike = true;
+        let apply = |c: &mut CommentItem, target: &mut bool| -> bool {
+            if c.rpid == rpid {
+                let next = !c.is_disliked;
+                *target = next;
+                c.is_disliked = next;
+                if next && c.is_liked {
+                    c.is_liked = false;
+                    c.like_count = (c.like_count - 1).max(0);
+                }
+                return true;
+            }
+            false
+        };
+        for c in &mut self.player.comments {
+            if !apply(c, &mut target_dislike) {
+                for s in &mut c.sub_replies {
+                    apply(s, &mut target_dislike);
+                }
+            }
+        }
+        for subs in self.player.expanded_replies.values_mut() {
+            for s in subs {
+                apply(s, &mut target_dislike);
+            }
+        }
+        self.send(AppCmd::DislikeComment {
+            oid,
+            comment_type,
+            rpid,
+            dislike: target_dislike,
+        });
+    }
+
+    /// Optimistic comment Delete (removes from local tree + calls `/x/v2/reply/del`).
+    pub fn delete_comment_item(&mut self, oid: i64, comment_type: i32, rpid: i64) {
+        if !self.nav_user.is_login {
+            self.show_toast("请先登录后再操作");
+            return;
+        }
+        let prev_len = self.player.comments.len();
+        self.player.comments.retain(|c| c.rpid != rpid);
+        if self.player.comments.len() < prev_len {
+            self.player.comment_total = (self.player.comment_total - 1).max(0);
+        }
+        for c in &mut self.player.comments {
+            let before = c.sub_replies.len();
+            c.sub_replies.retain(|s| s.rpid != rpid);
+            if c.sub_replies.len() < before {
+                c.rcount = (c.rcount - 1).max(0);
+            }
+        }
+        for subs in self.player.expanded_replies.values_mut() {
+            subs.retain(|s| s.rpid != rpid);
+        }
+        self.player.expanded_replies.remove(&rpid);
+        self.send(AppCmd::DeleteComment {
+            oid,
+            comment_type,
+            rpid,
+        });
+    }
+
+    /// Optimistic dynamic card like toggle.
+    pub fn toggle_dynamic_like(&mut self, id_str: &str) {
+        let mut next_like = true;
+        for d in &mut self.dynamic_items {
+            if d.id_str == id_str {
+                next_like = !d.is_liked;
+                d.is_liked = next_like;
+                if next_like {
+                    d.like_count += 1;
+                } else {
+                    d.like_count = (d.like_count - 1).max(0);
+                }
+                break;
+            }
+        }
+        self.send(AppCmd::ThumbDynamic {
+            id: id_str.to_string(),
+            like: next_like,
+        });
+    }
+
+    /// Smooth 0.5-second opacity fade-in for newly appeared cards on refresh / load-more.
+    pub fn card_fade_alpha(&mut self, key: &str, ctx: &egui::Context) -> f32 {
+        let now = ctx.input(|i| i.time);
+        if self.card_first_seen.len() > 800 {
+            self.card_first_seen.clear();
+        }
+        let t0 = *self.card_first_seen.entry(key.to_string()).or_insert(now);
+        let dt = (now - t0).max(0.0) as f32;
+        if dt < 0.5 {
+            ctx.request_repaint();
+            // Ease-out cubic opacity pull-up over 0.50s
+            let p = (dt / 0.5).clamp(0.0, 1.0);
+            1.0 - (1.0 - p).powi(2)
+        } else {
+            1.0
+        }
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -891,56 +1209,145 @@ impl AppState {
         });
     }
 
+    /// Rewrite Bilibili `hdslb.com` image URLs to request CDN-resized WebP thumbnails (15x~30x smaller,
+    /// instant network download & ultra-fast decode — matching/beating native C# CoverLoader!).
+    fn cdn_thumb_url(url: &str, max_w: u32) -> String {
+        if url.contains("hdslb.com")
+            && !url.contains('@')
+            && !url.contains('?')
+            && !url.to_ascii_lowercase().ends_with(".gif")
+        {
+            format!("{}@{}w.webp", url, max_w)
+        } else {
+            url.to_string()
+        }
+    }
+
     pub fn request_image(&mut self, url: &str, ctx: &egui::Context) -> Option<egui::TextureId> {
+        self.request_image_sized(url, 480, ctx)
+    }
+
+    /// High-resolution variant for large dynamic cover cards & expanded previews (`max_w = 800`).
+    pub fn request_image_hd(&mut self, url: &str, ctx: &egui::Context) -> Option<egui::TextureId> {
+        self.request_image_sized(url, 800, ctx)
+    }
+
+    pub fn request_image_sized(
+        &mut self,
+        url: &str,
+        max_w: u32,
+        ctx: &egui::Context,
+    ) -> Option<egui::TextureId> {
         if url.is_empty() {
             return None;
         }
-        if let Some(handle) = self.textures.get(url) {
+        let cache_key = if max_w > 480 {
+            format!("{}|w{}", url, max_w)
+        } else {
+            url.to_string()
+        };
+        if let Some(handle) = self.textures.get(&cache_key) {
             return Some(handle.id());
         }
-        if self.failed_images.contains(url) {
+        if self.failed_images.contains(&cache_key) {
             return None;
         }
-        if self.pending_images.insert(url.to_string()) {
-            let u = url.to_string();
+        if self.pending_images.insert(cache_key.clone()) {
+            let fetch_url = Self::cdn_thumb_url(url, max_w);
+            let fallback_url = url.to_string();
             let tx = self.evt_tx.clone();
             let c = self.client.clone();
             let egui_ctx = ctx.clone();
-            let sem = self.image_sem.clone();
+            let dl_sem = self.download_sem.clone();
+            let dec_sem = self.decode_sem.clone();
+            let cache_dir = self.img_cache_dir.clone();
+            let max_h = (max_w * 3 / 4).max(320);
+
             self.rt.spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
+                use md5::{Digest, Md5};
+                let mut hasher = Md5::new();
+                hasher.update(fetch_url.as_bytes());
+                let digest = hasher.finalize();
+                let mut hex = String::with_capacity(32);
+                for b in digest {
+                    use std::fmt::Write;
+                    let _ = write!(&mut hex, "{:02x}", b);
+                }
+                let disk_path = cache_dir.join(format!("{}.img", hex));
+
+                // 1. Check local disk cache first (0ms network RTT, just like BiliDesk CoverLoader!)
+                let bytes_opt: Option<Vec<u8>> = if let Ok(cached) = tokio::fs::read(&disk_path).await {
+                    if !cached.is_empty() {
+                        Some(cached)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let bytes = match bytes_opt {
+                    Some(b) => Some(b),
+                    None => {
+                        let Ok(_dl_permit) = dl_sem.acquire_owned().await else {
+                            return;
+                        };
+                        let fetched = match c.get_bytes(&fetch_url, "https://www.bilibili.com/", false).await {
+                            Ok(b) if !b.is_empty() => Some(b),
+                            _ if fetch_url != fallback_url => {
+                                c.get_bytes(&fallback_url, "https://www.bilibili.com/", false)
+                                    .await
+                                    .ok()
+                                    .filter(|b| !b.is_empty())
+                            }
+                            _ => None,
+                        };
+                        if let Some(ref raw) = fetched {
+                            // Fire-and-forget write to disk cache without blocking decode
+                            let dp = disk_path.clone();
+                            let raw_clone = raw.clone();
+                            tokio::spawn(async move {
+                                let _ = tokio::fs::write(&dp, &raw_clone).await;
+                            });
+                        }
+                        fetched
+                    }
+                };
+
+                let Some(bytes) = bytes else {
+                    let _ = tx.send(AppEvt::ImageFailed(cache_key));
                     return;
                 };
-                match c.get_bytes(&u, "https://www.bilibili.com/", false).await {
-                    Ok(bytes) => {
-                        // Offload CPU-heavy image decode + resize to blocking thread pool so Tokio
-                        // network workers NEVER stall! Use fast Triangle filter (5x faster than Lanczos).
-                        let decoded = tokio::task::spawn_blocking(move || {
-                            let img = image::load_from_memory(&bytes).ok()?;
-                            let (iw, ih) = (img.width(), img.height());
-                            let scaled = if iw > 480 || ih > 320 {
-                                img.resize(480, 320, image::imageops::FilterType::Triangle)
-                            } else {
-                                img
-                            };
-                            let rgba = scaled.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            Some((size, rgba.into_raw()))
-                        })
-                        .await
-                        .ok()
-                        .flatten();
 
-                        if let Some((size, rgba)) = decoded {
-                            let _ = tx.send(AppEvt::ImageFetched { url: u, size, rgba });
-                            egui_ctx.request_repaint();
-                        } else {
-                            let _ = tx.send(AppEvt::ImageFailed(u));
-                        }
-                    }
-                    Err(_) => {
-                        let _ = tx.send(AppEvt::ImageFailed(u));
-                    }
+                // 2. Decode on dedicated CPU-bounded semaphore + blocking thread pool
+                let Ok(_dec_permit) = dec_sem.acquire_owned().await else {
+                    return;
+                };
+                let decoded = tokio::task::spawn_blocking(move || {
+                    let img = image::load_from_memory(&bytes).ok()?;
+                    let (iw, ih) = (img.width(), img.height());
+                    let scaled = if iw > max_w || ih > max_h {
+                        img.resize(max_w, max_h, image::imageops::FilterType::Triangle)
+                    } else {
+                        img
+                    };
+                    let rgba = scaled.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    Some((size, rgba.into_raw()))
+                })
+                .await
+                .ok()
+                .flatten();
+
+                if let Some((size, rgba)) = decoded {
+                    let _ = tx.send(AppEvt::ImageFetched {
+                        url: cache_key,
+                        size,
+                        rgba,
+                    });
+                    egui_ctx.request_repaint();
+                } else {
+                    let _ = tx.send(AppEvt::ImageFailed(cache_key));
                 }
             });
         }
@@ -981,7 +1388,7 @@ impl AppState {
                         self.show_toast("登录成功！");
                         self.send(AppCmd::InitSession);
                         self.send(AppCmd::LoadUnread);
-                        self.send(AppCmd::LoadRecommend { reset: true });
+                        self.load_recommend(true);
                     }
                     QrPollStatus::Error(e) => {
                         self.qr_status_text = format!("登录失败: {}", e);
@@ -992,7 +1399,17 @@ impl AppState {
                     if reset {
                         self.recommend_items = items;
                     } else {
-                        self.recommend_items.extend(items);
+                        let existing: HashSet<i64> = self
+                            .recommend_items
+                            .iter()
+                            .map(|v| v.aid)
+                            .filter(|&a| a > 0)
+                            .collect();
+                        for it in items {
+                            if it.aid <= 0 || !existing.contains(&it.aid) {
+                                self.recommend_items.push(it);
+                            }
+                        }
                     }
                     self.recommend_fresh_idx += 1;
                     if app_idx > 0 {
@@ -1005,11 +1422,17 @@ impl AppState {
                         self.popular_items = items;
                         self.popular_page = 2;
                     } else {
-                        self.popular_items.extend(items);
+                        let existing: HashSet<i64> = self.popular_items.iter().map(|v| v.aid).collect();
+                        for it in items {
+                            if it.aid <= 0 || !existing.contains(&it.aid) {
+                                self.popular_items.push(it);
+                            }
+                        }
                         self.popular_page += 1;
                     }
                 }
                 AppEvt::LiveHomeLoaded { rooms, following, reset } => {
+                    self.loading_more_live = false;
                     if !following.is_empty() || reset {
                         self.live_following_rooms = following;
                     }
@@ -1017,7 +1440,12 @@ impl AppState {
                         self.live_rooms = rooms;
                         self.live_page = 2;
                     } else {
-                        self.live_rooms.extend(rooms);
+                        let existing: HashSet<i64> = self.live_rooms.iter().map(|r| r.room_id).collect();
+                        for r in rooms {
+                            if !existing.contains(&r.room_id) {
+                                self.live_rooms.push(r);
+                            }
+                        }
                         self.live_page += 1;
                     }
                 }
@@ -1043,6 +1471,7 @@ impl AppState {
                 }
                 AppEvt::DynamicLoaded { items, offset, has_more, reset } => {
                     self.dynamic_loading = false;
+                    self.loading_more_dynamic = false;
                     // Update persisted read timestamps and re-light dots ONLY when a creator truly posted newer content!
                     if reset {
                         if let Some(sel_mid) = self.dynamic_selected_mid {
@@ -1112,6 +1541,7 @@ impl AppState {
                 }
                 AppEvt::TrendingLoaded(list) => self.search_trending = list,
                 AppEvt::SearchVideoLoaded { items, total, reset } => {
+                    self.loading_more_search = false;
                     self.search_total = total;
                     if reset {
                         self.search_videos = items;
@@ -1122,6 +1552,7 @@ impl AppState {
                     }
                 }
                 AppEvt::SearchLiveLoaded { items, total, reset } => {
+                    self.loading_more_search = false;
                     self.search_total = total;
                     if reset {
                         self.search_lives = items;
@@ -1132,6 +1563,7 @@ impl AppState {
                     }
                 }
                 AppEvt::SearchBangumiLoaded { items, reset } => {
+                    self.loading_more_search = false;
                     if reset {
                         self.search_bangumis = items;
                         self.search_page = 2;
@@ -1141,6 +1573,7 @@ impl AppState {
                     }
                 }
                 AppEvt::SearchUserLoaded { items, total, reset } => {
+                    self.loading_more_search = false;
                     self.search_total = total;
                     if reset {
                         self.search_users = items;
@@ -1199,10 +1632,35 @@ impl AppState {
                 }
                 AppEvt::UnreadLoaded(u) => self.unread = u,
                 AppEvt::ImSessionsLoaded(s) => self.im_sessions = s,
-                AppEvt::ImMessagesLoaded { talker_id, messages } => {
+                AppEvt::ImMessagesLoaded {
+                    talker_id,
+                    messages,
+                    prepend,
+                } => {
                     if self.im_selected_talker == talker_id {
-                        self.im_messages = messages;
                         self.im_loading = false;
+                        self.im_loading_more = false;
+                        if prepend {
+                            if messages.is_empty() {
+                                self.im_has_more = false;
+                            } else {
+                                let existing: HashSet<i64> =
+                                    self.im_messages.iter().map(|m| m.msg_seqno).collect();
+                                let mut older: Vec<ImMessage> = messages
+                                    .into_iter()
+                                    .filter(|m| !existing.contains(&m.msg_seqno))
+                                    .collect();
+                                if older.is_empty() {
+                                    self.im_has_more = false;
+                                } else {
+                                    older.extend(self.im_messages.drain(..));
+                                    self.im_messages = older;
+                                }
+                            }
+                        } else {
+                            self.im_has_more = messages.len() >= 20;
+                            self.im_messages = messages;
+                        }
                     }
                 }
                 AppEvt::MsgFeedLoaded { kind, items } => {
@@ -1308,12 +1766,7 @@ impl AppState {
 
                     let aid = detail.aid;
                     self.player.detail = Some(detail);
-                    self.send(AppCmd::LoadComments {
-                        oid: aid,
-                        comment_type: 1,
-                        mode: self.player.comment_mode,
-                        reset: true,
-                    });
+                    self.load_comments(aid, 1, self.player.comment_mode, true);
                 }
                 AppEvt::VideoExtrasLoaded {
                     bvid,
@@ -1406,6 +1859,19 @@ impl AppState {
                     self.player.live_room = Some(room);
                     self.player.live_play_info = Some(play_info);
                 }
+                AppEvt::LiveHistoryLoaded(hist) => {
+                    if self.player.live_chat.is_empty() {
+                        self.player.live_chat = hist;
+                    } else {
+                        let mut merged = hist;
+                        merged.extend(self.player.live_chat.drain(..));
+                        if merged.len() > 300 {
+                            let drop_n = merged.len() - 300;
+                            merged.drain(0..drop_n);
+                        }
+                        self.player.live_chat = merged;
+                    }
+                }
                 AppEvt::LiveDanmakuReceived(msg) => {
                     self.player.danmaku_engine.push_live(msg.clone());
                     self.player.live_chat.push(msg);
@@ -1415,6 +1881,7 @@ impl AppState {
                     }
                 }
                 AppEvt::CommentsLoaded { page, reset } => {
+                    self.player.loading_more_comments = false;
                     self.player.comment_total = page.total_count;
                     self.player.comment_next_cursor = page.next_cursor;
                     self.player.comment_is_end = page.is_end;
@@ -1423,11 +1890,34 @@ impl AppState {
                         all.extend(page.replies);
                         self.player.comments = all;
                         self.player.expanded_replies.clear();
+                        self.player.expanded_comment_texts.clear();
                         self.player.loading_replies.clear();
                         self.player.reply_pages.clear();
                         self.player.reply_has_more.clear();
+                        self.player.inline_reply_target = None;
+                        self.player.inline_reply_input.clear();
                     } else {
-                        self.player.comments.extend(page.replies);
+                        let existing: HashSet<i64> =
+                            self.player.comments.iter().map(|c| c.rpid).collect();
+                        for r in page.replies {
+                            if !existing.contains(&r.rpid) {
+                                self.player.comments.push(r);
+                            }
+                        }
+                    }
+                }
+                AppEvt::CommentActionResult {
+                    rpid: _,
+                    ok,
+                    err,
+                    deleted,
+                } => {
+                    if !ok {
+                        if let Some(e) = err {
+                            self.show_toast(format!("评论操作失败: {}", e));
+                        }
+                    } else if deleted {
+                        self.show_toast("评论已删除");
                     }
                 }
                 AppEvt::SubRepliesLoaded {
@@ -1478,13 +1968,15 @@ impl AppState {
             }
         }
 
-        // Paced GPU texture uploads: upload at most 4 decoded images per frame to eliminate
-        // frame-time spikes when opening image-heavy pages, and evict oldest textures smoothly
-        // one-by-one (FIFO cap = 420) instead of wiping the entire cache!
-        const MAX_UPLOADS_PER_FRAME: usize = 4;
-        const MAX_CACHED_TEXTURES: usize = 420;
+        // Time-budgeted fast GPU texture uploads: upload up to 20 decoded images per frame
+        // within a 4.0ms budget so an entire 30-card grid pops in almost instantaneously!
+        const MAX_UPLOADS_PER_FRAME: usize = 20;
+        const MAX_CACHED_TEXTURES: usize = 640;
+        let upload_start = Instant::now();
         let mut uploaded = 0usize;
-        while uploaded < MAX_UPLOADS_PER_FRAME {
+        while uploaded < MAX_UPLOADS_PER_FRAME
+            && (uploaded == 0 || upload_start.elapsed() < Duration::from_millis(4))
+        {
             let Some((url, size, rgba)) = self.ready_images.pop_front() else {
                 break;
             };
@@ -1707,50 +2199,84 @@ async fn handle_cmd(
             send(AppEvt::NavLoaded(NavUserInfo::default()));
             send(AppEvt::Toast("已退出登录".into()));
         }
-        AppCmd::LoadRecommend { reset } => {
+        AppCmd::LoadRecommend {
+            reset,
+            fresh_idx,
+            app_idx,
+            last_aids,
+        } => {
             if settings.recommend_source == RecommendSource::App {
-                if let Ok((items, next_idx)) = client.get_recommend_app(reset, 0).await {
-                    send(AppEvt::RecommendLoaded {
+                match client.get_recommend_app(reset, app_idx).await {
+                    Ok((items, next_idx)) => send(AppEvt::RecommendLoaded {
                         items,
                         reset,
                         app_idx: next_idx,
-                    });
+                    }),
+                    Err(e) => {
+                        send(AppEvt::RecommendLoaded {
+                            items: Vec::new(),
+                            reset: false,
+                            app_idx,
+                        });
+                        send(AppEvt::Toast(format!("推荐加载失败: {}", e)));
+                    }
                 }
             } else {
-                match client.get_recommend_web(if reset { 1 } else { 2 }, &[]).await {
+                match client.get_recommend_web(fresh_idx.max(1), &last_aids).await {
                     Ok(items) => send(AppEvt::RecommendLoaded {
                         items,
                         reset,
                         app_idx: 0,
                     }),
-                    Err(e) => send(AppEvt::Toast(format!("推荐加载失败: {}", e))),
+                    Err(e) => {
+                        send(AppEvt::RecommendLoaded {
+                            items: Vec::new(),
+                            reset: false,
+                            app_idx: 0,
+                        });
+                        send(AppEvt::Toast(format!("推荐加载失败: {}", e)));
+                    }
                 }
             }
         }
-        AppCmd::LoadPopular { reset } => {
-            if let Ok(items) = client.get_popular(if reset { 1 } else { 2 }).await {
-                send(AppEvt::PopularLoaded { items, reset });
+        AppCmd::LoadPopular { reset, page } => {
+            match client.get_popular(page.max(1)).await {
+                Ok(items) => send(AppEvt::PopularLoaded { items, reset }),
+                Err(_) => send(AppEvt::PopularLoaded {
+                    items: Vec::new(),
+                    reset: false,
+                }),
             }
         }
         AppCmd::LoadLiveHome {
             parent_area,
             area,
+            page,
             reset,
         } => {
-            let following = if reset {
-                client.get_following_live_rooms().await.unwrap_or_default()
+            let (following, rooms_res) = if reset {
+                let (f, r) = tokio::join!(
+                    client.get_following_live_rooms(),
+                    client.get_live_room_list(parent_area, area, page.max(1)),
+                );
+                (f.unwrap_or_default(), r)
             } else {
-                Vec::new()
+                (
+                    Vec::new(),
+                    client.get_live_room_list(parent_area, area, page.max(1)).await,
+                )
             };
-            if let Ok(rooms) = client
-                .get_live_room_list(parent_area, area, if reset { 1 } else { 2 })
-                .await
-            {
-                send(AppEvt::LiveHomeLoaded {
+            match rooms_res {
+                Ok(rooms) => send(AppEvt::LiveHomeLoaded {
                     rooms,
                     following,
                     reset,
-                });
+                }),
+                Err(_) => send(AppEvt::LiveHomeLoaded {
+                    rooms: Vec::new(),
+                    following,
+                    reset: false,
+                }),
             }
         }
         AppCmd::LoadLiveAreas => {
@@ -1789,19 +2315,34 @@ async fn handle_cmd(
                 .unwrap_or_default();
             send(AppEvt::BangumiHomeLoaded { followed, index });
         }
-        AppCmd::LoadRegion { tid, reset, .. } => {
-            if let Ok(items) = client.get_region_feed(tid, if reset { 1 } else { 2 }).await {
+        AppCmd::LoadRegion {
+            tid,
+            display_id,
+            reset,
+            ..
+        } => {
+            if let Ok(items) = client.get_region_feed(tid, display_id.max(1)).await {
                 send(AppEvt::RegionLoaded { items, reset });
             }
         }
-        AppCmd::LoadDynamic { host_mid, reset } => {
-            if let Ok(page) = client.get_dynamic_feed(None, host_mid).await {
-                send(AppEvt::DynamicLoaded {
+        AppCmd::LoadDynamic {
+            host_mid,
+            offset,
+            reset,
+        } => {
+            match client.get_dynamic_feed(offset.as_deref(), host_mid).await {
+                Ok(page) => send(AppEvt::DynamicLoaded {
                     items: page.items,
                     offset: page.offset,
                     has_more: page.has_more,
                     reset,
-                });
+                }),
+                Err(_) => send(AppEvt::DynamicLoaded {
+                    items: Vec::new(),
+                    offset: String::new(),
+                    has_more: false,
+                    reset: false,
+                }),
             }
         }
         AppCmd::LoadDynamicPortal => {
@@ -1810,7 +2351,9 @@ async fn handle_cmd(
             }
         }
         AppCmd::ThumbDynamic { id, like } => {
-            let _ = client.thumb_dynamic(&id, like).await;
+            if let Err(e) = client.thumb_dynamic(&id, like).await {
+                send(AppEvt::Toast(format!("动态点赞失败: {}", e)));
+            }
         }
         AppCmd::LoadTrending => {
             if let Ok(list) = client.get_search_trending().await {
@@ -1821,29 +2364,45 @@ async fn handle_cmd(
             keyword,
             tab,
             order,
+            page,
             reset,
         } => {
-            let page = if reset { 1 } else { 2 };
+            let page = page.max(1);
             match tab {
                 SearchTab::Video => match client.search_videos(&keyword, page, order).await {
                     Ok((items, total)) => send(AppEvt::SearchVideoLoaded { items, total, reset }),
-                    Err(e) => send(AppEvt::Toast(format!("搜索失败: {}", e))),
+                    Err(e) => {
+                        send(AppEvt::SearchVideoLoaded {
+                            items: Vec::new(),
+                            total: 0,
+                            reset: false,
+                        });
+                        send(AppEvt::Toast(format!("搜索失败: {}", e)));
+                    }
                 },
-                SearchTab::Live => {
-                    if let Ok((items, total)) = client.search_live(&keyword, page).await {
-                        send(AppEvt::SearchLiveLoaded { items, total, reset });
-                    }
-                }
-                SearchTab::Bangumi => {
-                    if let Ok(items) = client.search_bangumi(&keyword, page).await {
-                        send(AppEvt::SearchBangumiLoaded { items, reset });
-                    }
-                }
-                SearchTab::User => {
-                    if let Ok((items, total)) = client.search_users(&keyword, page).await {
-                        send(AppEvt::SearchUserLoaded { items, total, reset });
-                    }
-                }
+                SearchTab::Live => match client.search_live(&keyword, page).await {
+                    Ok((items, total)) => send(AppEvt::SearchLiveLoaded { items, total, reset }),
+                    Err(_) => send(AppEvt::SearchLiveLoaded {
+                        items: Vec::new(),
+                        total: 0,
+                        reset: false,
+                    }),
+                },
+                SearchTab::Bangumi => match client.search_bangumi(&keyword, page).await {
+                    Ok(items) => send(AppEvt::SearchBangumiLoaded { items, reset }),
+                    Err(_) => send(AppEvt::SearchBangumiLoaded {
+                        items: Vec::new(),
+                        reset: false,
+                    }),
+                },
+                SearchTab::User => match client.search_users(&keyword, page).await {
+                    Ok((items, total)) => send(AppEvt::SearchUserLoaded { items, total, reset }),
+                    Err(_) => send(AppEvt::SearchUserLoaded {
+                        items: Vec::new(),
+                        total: 0,
+                        reset: false,
+                    }),
+                },
             }
         }
         AppCmd::OpenBangumi(sid) => {
@@ -1857,9 +2416,13 @@ async fn handle_cmd(
                 Err(e) => send(AppEvt::Toast(format!("操作失败: {}", e))),
             }
         }
-        AppCmd::LoadHistoryVideo { reset } => {
-            if let Ok(items) = client.get_video_history(if reset { 1 } else { 2 }).await {
-                send(AppEvt::HistoryVideoLoaded { items, reset });
+        AppCmd::LoadHistoryVideo { page, reset } => {
+            match client.get_video_history(page.max(1)).await {
+                Ok(items) => send(AppEvt::HistoryVideoLoaded { items, reset }),
+                Err(_) => send(AppEvt::HistoryVideoLoaded {
+                    items: Vec::new(),
+                    reset: false,
+                }),
             }
         }
         AppCmd::LoadHistoryLive { reset } => {
@@ -1995,14 +2558,27 @@ async fn handle_cmd(
                 send(AppEvt::ImSessionsLoaded(s));
             }
         }
-        AppCmd::LoadImMessages { talker_id } => {
-            if let Ok(messages) = client.fetch_im_messages(talker_id, None).await {
-                if let Some(last) = messages.last() {
-                    let _ = client.ack_im_session(talker_id, last.msg_seqno).await;
+        AppCmd::LoadImMessages {
+            talker_id,
+            end_seqno,
+        } => {
+            let prepend = end_seqno.is_some();
+            if let Ok(messages) = client.fetch_im_messages(talker_id, end_seqno).await {
+                if !prepend {
+                    if let Some(last) = messages.last() {
+                        let _ = client.ack_im_session(talker_id, last.msg_seqno).await;
+                    }
                 }
                 send(AppEvt::ImMessagesLoaded {
                     talker_id,
                     messages,
+                    prepend,
+                });
+            } else {
+                send(AppEvt::ImMessagesLoaded {
+                    talker_id,
+                    messages: Vec::new(),
+                    prepend,
                 });
             }
         }
@@ -2013,6 +2589,7 @@ async fn handle_cmd(
                         send(AppEvt::ImMessagesLoaded {
                             talker_id,
                             messages,
+                            prepend: false,
                         });
                     }
                 }
@@ -2145,15 +2722,23 @@ async fn handle_cmd(
             let _ = qn;
         }
         AppCmd::PlayLive { room_id, .. } => {
-            let (room, play_info) = tokio::join!(
+            let (room, play_info, hist) = tokio::join!(
                 client.get_live_room_info(room_id),
                 client.get_live_play_info(room_id, 10000),
+                client.get_live_danmaku_history(room_id),
             );
             match (room, play_info) {
-                (Ok(r), Ok(p)) => send(AppEvt::LivePrepared {
-                    room: r,
-                    play_info: p,
-                }),
+                (Ok(r), Ok(p)) => {
+                    send(AppEvt::LivePrepared {
+                        room: r,
+                        play_info: p,
+                    });
+                    if let Ok(h) = hist {
+                        if !h.is_empty() {
+                            send(AppEvt::LiveHistoryLoaded(h));
+                        }
+                    }
+                }
                 (Err(e), _) | (_, Err(e)) => send(AppEvt::Toast(format!("打开直播间失败: {}", e))),
             }
         }
@@ -2165,10 +2750,21 @@ async fn handle_cmd(
             oid,
             comment_type,
             mode,
+            next_cursor,
             reset,
         } => {
-            if let Ok(page) = client.get_comments(oid, comment_type, mode, None).await {
-                send(AppEvt::CommentsLoaded { page, reset });
+            match client
+                .get_comments(oid, comment_type, mode, next_cursor)
+                .await
+            {
+                Ok(page) => send(AppEvt::CommentsLoaded { page, reset }),
+                Err(_) => send(AppEvt::CommentsLoaded {
+                    page: CommentPage {
+                        is_end: true,
+                        ..Default::default()
+                    },
+                    reset: false,
+                }),
             }
         }
         AppCmd::LoadSubReplies {
@@ -2206,7 +2802,18 @@ async fn handle_cmd(
         {
             Ok(_) => {
                 send(AppEvt::Toast("评论已发送".into()));
-                if let Ok(page) = client.get_comments(oid, comment_type, 2, None).await {
+                if let Some(root_rpid) = root {
+                    if let Ok(replies) = client
+                        .get_comment_replies(oid, comment_type, root_rpid, 1)
+                        .await
+                    {
+                        send(AppEvt::SubRepliesLoaded {
+                            root_rpid,
+                            page: 1,
+                            replies,
+                        });
+                    }
+                } else if let Ok(page) = client.get_comments(oid, comment_type, 2, None).await {
                     send(AppEvt::CommentsLoaded { page, reset: true });
                 }
             }
@@ -2217,18 +2824,57 @@ async fn handle_cmd(
             comment_type,
             rpid,
             like,
-        } => {
-            let _ = client.like_comment(oid, comment_type, rpid, like).await;
-        }
+        } => match client.like_comment(oid, comment_type, rpid, like).await {
+            Ok(_) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: true,
+                err: None,
+                deleted: false,
+            }),
+            Err(e) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: false,
+                err: Some(e.to_string()),
+                deleted: false,
+            }),
+        },
+        AppCmd::DislikeComment {
+            oid,
+            comment_type,
+            rpid,
+            dislike,
+        } => match client.dislike_comment(oid, comment_type, rpid, dislike).await {
+            Ok(_) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: true,
+                err: None,
+                deleted: false,
+            }),
+            Err(e) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: false,
+                err: Some(e.to_string()),
+                deleted: false,
+            }),
+        },
         AppCmd::DeleteComment {
             oid,
             comment_type,
             rpid,
-        } => {
-            if client.delete_comment(oid, comment_type, rpid).await.is_ok() {
-                send(AppEvt::Toast("已删除评论".into()));
-            }
-        }
+        } => match client.delete_comment(oid, comment_type, rpid).await {
+            Ok(_) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: true,
+                err: None,
+                deleted: true,
+            }),
+            Err(e) => send(AppEvt::CommentActionResult {
+                rpid,
+                ok: false,
+                err: Some(e.to_string()),
+                deleted: false,
+            }),
+        },
         AppCmd::LoadEmotes => {
             if let Ok(pkgs) = client.get_emote_packages().await {
                 send(AppEvt::EmotesLoaded(pkgs));

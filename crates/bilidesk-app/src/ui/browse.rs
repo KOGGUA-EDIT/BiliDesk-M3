@@ -1,16 +1,17 @@
-use bili_api::SearchVideoOrder;
+use bili_api::{DynamicItem, SearchVideoOrder, VideoItem};
 use bili_core::format_count;
-use egui::{CornerRadius, Id, RichText, Sense, vec2};
+use egui::{Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::state::{AppCmd, AppState, SearchTab};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, draw_m3_icon, draw_m3_polygon_loader, lerp_color,
-    m3_button, m3_card, m3_expandable_search_bar_with_hint, m3_icon_text_button, m3_sliding_tabs,
-    spring, spring_reset, spring_with_velocity, STATE_HOVER,
+    M3BtnVariant, M3Icon, Md3Tokens, SpringSpec, build_highlighted_layout_job, draw_m3_icon,
+    draw_m3_polygon_loader, font_medium, lerp_color, m3_button, m3_card,
+    m3_expandable_search_bar_with_hint, m3_icon_button, m3_icon_text_button, m3_sliding_tabs,
+    render_extracted_highlights, spring, spring_reset, spring_with_velocity, STATE_HOVER,
 };
 use crate::ui::{
-    paint_circle_avatar, paint_top_scroll_fade, render_bangumi_grid, render_live_grid,
-    render_video_grid,
+    paint_circle_avatar, paint_top_scroll_fade, render_bangumi_grid_hl, render_live_grid_hl,
+    render_video_grid, render_video_grid_hl, search_highlight_color, submit_global_search,
 };
 
 pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
@@ -231,12 +232,8 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                     state.dynamic_slide_dir = if next_mid.is_none() { -1.0 } else { 1.0 };
                     state.dynamic_selected_mid = next_mid;
                     state.dynamic_items.clear();
-                    state.dynamic_loading = true;
                     spring_reset(ui.ctx(), Id::new("bili-dyn-slide"), 0.0, 0.0);
-                    state.send(AppCmd::LoadDynamic {
-                        host_mid: next_mid,
-                        reset: true,
-                    });
+                    state.load_dynamic(next_mid, true);
                 }
             });
     });
@@ -300,8 +297,8 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                     );
                     ui.ctx().request_repaint();
                 } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("dyn_feed_scroll")
+                let scroll_out = egui::ScrollArea::vertical()
+                    .id_salt(("dyn_feed_scroll", state.settings.follow_card_wall))
                     .show(ui, |ui| {
                         let kw = state.dynamic_filter_kw.to_lowercase();
                         let items: Vec<_> = state
@@ -316,6 +313,12 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                                     || d.video
                                         .as_ref()
                                         .is_some_and(|v| v.title.to_lowercase().contains(&kw))
+                                    || d.orig.as_ref().is_some_and(|o| {
+                                        o.text.to_lowercase().contains(&kw)
+                                            || o.video
+                                                .as_ref()
+                                                .is_some_and(|v| v.title.to_lowercase().contains(&kw))
+                                    })
                             })
                             .cloned()
                             .collect();
@@ -325,7 +328,7 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             let vids: Vec<_> = items
                                 .into_iter()
                                 .filter_map(|d| {
-                                    let mut v = d.video?;
+                                    let mut v = d.video.or_else(|| d.orig.and_then(|o| o.video))?;
                                     if v.author_face.is_empty() {
                                         v.author_face = d.author_face;
                                     }
@@ -340,227 +343,49 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                                 .collect();
                             render_video_grid(state, ui, tokens, &vids, false);
                         } else {
-                            for d in items {
-                                m3_card(ui, tokens, |ui| {
-                                    ui.allocate_ui_with_layout(
-                                        vec2(ui.available_width(), 36.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            let tex = state.request_image(&d.author_face, ui.ctx());
-                                            if paint_circle_avatar(ui, tokens, tex, 34.0, &d.author_name).clicked() {
-                                                state.open_user_space(d.author_mid);
-                                            }
-                                            ui.add_space(6.0);
-                                            if ui
-                                                .link(RichText::new(&d.author_name).size(14.0).color(tokens.on_surface))
-                                                .clicked()
-                                            {
-                                                state.open_user_space(d.author_mid);
-                                            }
-                                            ui.label(
-                                                RichText::new(&d.pub_time)
-                                                    .size(12.0)
-                                                    .color(tokens.on_surface_variant),
-                                            );
-                                        },
-                                    );
-                                    if !d.text.is_empty() {
-                                        ui.add_space(6.0);
-                                        ui.label(&d.text);
-                                    }
-                                    if let Some(ref v) = d.video {
-                                        ui.add_space(8.0);
-                                        let card_w = ui.available_width().min(540.0).max(240.0);
-                                        let card_h = 98.0_f32;
-                                        let (card_rect, card_resp) =
-                                            ui.allocate_exact_size(vec2(card_w, card_h), egui::Sense::click());
-                                        let bg = if card_resp.hovered() {
-                                            tokens.surface_container_high
-                                        } else {
-                                            tokens.surface_container
-                                        };
-                                        ui.painter().rect_filled(card_rect, CornerRadius::same(12), bg);
-
-                                        // Left 16:9 rounded video thumbnail with cover_aspect_uv & duration badge
-                                        let thumb_rect = egui::Rect::from_min_size(
-                                            card_rect.min + vec2(6.0, 6.0),
-                                            vec2(154.0, 86.0),
-                                        );
-                                        if let Some(tid) = state.request_image(&v.cover, ui.ctx()) {
-                                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, thumb_rect);
-                                            ui.painter().add(egui::Shape::Rect(
-                                                egui::epaint::RectShape::filled(
-                                                    thumb_rect,
-                                                    CornerRadius::same(8),
-                                                    egui::Color32::WHITE,
-                                                )
-                                                .with_texture(tid, uv),
-                                            ));
-                                        } else {
-                                            ui.painter().rect_filled(
-                                                thumb_rect,
-                                                CornerRadius::same(8),
-                                                tokens.surface_container_highest,
-                                            );
-                                            draw_m3_icon(
-                                                ui.painter(),
-                                                thumb_rect.center(),
-                                                M3Icon::Play,
-                                                tokens.on_surface_variant,
-                                                20.0,
-                                            );
-                                        }
-                                        if v.duration_sec > 0 {
-                                            let ds = bili_core::format_duration(v.duration_sec);
-                                            let dg = ui.painter().layout_no_wrap(
-                                                ds,
-                                                egui::FontId::proportional(10.5),
-                                                egui::Color32::WHITE,
-                                            );
-                                            let pill = egui::Rect::from_min_size(
-                                                egui::pos2(
-                                                    thumb_rect.right() - dg.size().x - 10.0,
-                                                    thumb_rect.bottom() - dg.size().y - 6.0,
-                                                ),
-                                                dg.size() + vec2(6.0, 2.0),
-                                            );
-                                            ui.painter().rect_filled(
-                                                pill,
-                                                CornerRadius::same(4),
-                                                egui::Color32::from_black_alpha(175),
-                                            );
-                                            ui.painter().galley(
-                                                pill.min + vec2(3.0, 1.0),
-                                                dg,
-                                                egui::Color32::WHITE,
-                                            );
-                                        }
-
-                                        // Right title + view/danmaku stats
-                                        let tx = thumb_rect.right() + 12.0;
-                                        let tw = (card_rect.right() - tx - 10.0).max(80.0);
-                                        let title_clip = egui::Rect::from_min_size(
-                                            egui::pos2(tx, card_rect.top() + 10.0),
-                                            vec2(tw, 44.0),
-                                        );
-                                        let tg = ui.painter().layout(
-                                            v.title.clone(),
-                                            egui::FontId::new(13.5, crate::theme::font_medium()),
-                                            tokens.on_surface,
-                                            tw,
-                                        );
-                                        ui.painter()
-                                            .with_clip_rect(title_clip)
-                                            .galley(title_clip.min, tg, tokens.on_surface);
-
-                                        let stat_y = card_rect.bottom() - 18.0;
-                                        let icon_y = stat_y + 1.0;
-                                        crate::theme::draw_mini_play_icon(
-                                            ui.painter(),
-                                            egui::pos2(tx + 6.0, icon_y),
-                                            tokens.on_surface_variant,
-                                        );
-                                        let vg = ui.painter().layout_no_wrap(
-                                            bili_core::format_count(v.view_count),
-                                            egui::FontId::proportional(11.5),
-                                            tokens.on_surface_variant,
-                                        );
-                                        let vw = vg.size().x;
-                                        ui.painter().galley(
-                                            egui::pos2(tx + 16.0, stat_y - vg.size().y * 0.5 - 0.3),
-                                            vg,
-                                            tokens.on_surface_variant,
-                                        );
-                                        let dm_x = tx + 16.0 + vw + 14.0;
-                                        crate::theme::draw_mini_danmaku_icon(
-                                            ui.painter(),
-                                            egui::pos2(dm_x, icon_y),
-                                            tokens.on_surface_variant,
-                                        );
-                                        let dmg = ui.painter().layout_no_wrap(
-                                            bili_core::format_count(v.danmaku_count),
-                                            egui::FontId::proportional(11.5),
-                                            tokens.on_surface_variant,
-                                        );
-                                        ui.painter().galley(
-                                            egui::pos2(dm_x + 10.0, stat_y - dmg.size().y * 0.5 - 0.3),
-                                            dmg,
-                                            tokens.on_surface_variant,
-                                        );
-
-                                        if card_resp.on_hover_text("点击播放视频").clicked() {
-                                            state.open_video(v.bvid.clone(), v.cid);
-                                        }
-                                    }
-                                    if let Some(rid) = d.live_room_id {
-                                        ui.add_space(6.0);
-                                        let t = d.live_title.as_deref().unwrap_or("正在直播");
-                                        if m3_icon_text_button(
-                                            ui,
-                                            tokens,
-                                            M3Icon::Play,
-                                            &format!("直播 · {}", t),
-                                            true,
-                                            "进入直播间",
-                                        )
-                                        .clicked()
-                                        {
-                                            state.open_live(rid);
-                                        }
-                                    }
-                                    if !d.images.is_empty() {
-                                        ui.add_space(6.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            for img_url in d.images.iter().take(4) {
-                                                if let Some(tid) = state.request_image(img_url, ui.ctx()) {
-                                                    ui.add(
-                                                        egui::Image::new((tid, vec2(128.0, 96.0)))
-                                                            .corner_radius(CornerRadius::same(8)),
-                                                    );
-                                                }
-                                            }
-                                        });
-                                    }
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        let like_txt = if d.is_liked {
-                                            format!("已赞 {}", d.like_count)
-                                        } else {
-                                            format!("{}", d.like_count)
-                                        };
-                                        if m3_icon_text_button(
-                                            ui,
-                                            tokens,
-                                            M3Icon::ThumbUp,
-                                            &like_txt,
-                                            d.is_liked,
-                                            "点赞动态",
-                                        )
-                                        .clicked()
-                                        {
-                                            state.send(AppCmd::ThumbDynamic {
-                                                id: d.id_str.clone(),
-                                                like: !d.is_liked,
-                                            });
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(format!("评论 {}", d.comment_count))
-                                                .size(12.0)
-                                                .color(tokens.on_surface_variant),
-                                        );
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(format!("转发 {}", d.forward_count))
-                                                .size(12.0)
-                                                .color(tokens.on_surface_variant),
-                                        );
-                                    });
-                                });
-                                ui.add_space(10.0);
+                            let max_card_w = ui.available_width().min(820.0).max(320.0);
+                            for d in &items {
+                                ui.allocate_ui_with_layout(
+                                    vec2(max_card_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(max_card_w);
+                                        render_dynamic_card(state, ui, tokens, d);
+                                    },
+                                );
+                                ui.add_space(12.0);
                             }
                         }
+
+                        if state.loading_more_dynamic {
+                            ui.vertical_centered(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), Sense::hover());
+                                draw_m3_polygon_loader(
+                                    ui.ctx(),
+                                    ui.painter(),
+                                    Id::new("dyn-more-poly"),
+                                    r.center(),
+                                    13.0,
+                                    ui.ctx().input(|i| i.time as f32),
+                                    tokens.primary,
+                                );
+                                ui.ctx().request_repaint();
+                            });
+                        }
+                        ui.add_space(28.0);
                     });
+
+                    // Auto-refresh next page when reaching bottom in BOTH dynamic feed AND card wall!
+                    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                    if max_scroll > 40.0
+                        && scroll_out.state.offset.y >= max_scroll - 260.0
+                        && state.dynamic_has_more
+                        && !state.loading_more_dynamic
+                        && !state.dynamic_items.is_empty()
+                    {
+                        let sel_mid = state.dynamic_selected_mid;
+                        state.load_dynamic(sel_mid, false);
+                    }
                 }
                 paint_top_scroll_fade(ui.painter(), feed_rect, tokens.surface);
             },
@@ -568,7 +393,557 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
     });
 }
 
+/// Large-format video embed used inside Dynamic cards, forwarded dynamics, and User Center dynamics
+/// (matching original BiliDesk's full-width 16:9 cover + centered play button + duration pill + title).
+pub fn render_dynamic_video_embed(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    v: &VideoItem,
+) {
+    let cover_w = ui.available_width().max(220.0);
+    let cover_h = (cover_w * 9.0 / 16.0).round().clamp(140.0, 440.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(cover_w, cover_h), Sense::click());
+    let cr = CornerRadius::same(12);
+
+    if let Some(tid) = state.request_image_hd(&v.cover, ui.ctx()) {
+        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, rect);
+        ui.painter().add(egui::Shape::Rect(
+            egui::epaint::RectShape::filled(rect, cr, Color32::WHITE).with_texture(tid, uv),
+        ));
+    } else {
+        ui.painter().rect_filled(rect, cr, tokens.surface_container_highest);
+    }
+
+    // Subtle dark scrim on hover
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, cr, Color32::from_black_alpha(38));
+    }
+
+    // Centered circular play button overlay (matching screenshot 1!)
+    let btn_r = if resp.hovered() { 28.0 } else { 25.0 };
+    ui.painter().circle_filled(
+        rect.center(),
+        btn_r,
+        Color32::from_black_alpha(if resp.hovered() { 185 } else { 150 }),
+    );
+    ui.painter().circle_stroke(
+        rect.center(),
+        btn_r,
+        Stroke::new(1.5, Color32::from_white_alpha(200)),
+    );
+    draw_m3_icon(
+        ui.painter(),
+        rect.center() + vec2(1.5, 0.0),
+        M3Icon::Play,
+        Color32::WHITE,
+        18.0,
+    );
+
+    // Bottom-right duration pill
+    if v.duration_sec > 0 {
+        let ds = bili_core::format_duration(v.duration_sec);
+        let dg = ui
+            .painter()
+            .layout_no_wrap(ds, FontId::proportional(11.5), Color32::WHITE);
+        let pill = Rect::from_min_size(
+            pos2(
+                rect.right() - dg.size().x - 16.0,
+                rect.bottom() - dg.size().y - 12.0,
+            ),
+            dg.size() + vec2(10.0, 4.0),
+        );
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(180));
+        ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
+    }
+
+    // Bottom-left view/danmaku pill if present
+    if v.view_count > 0 || v.danmaku_count > 0 {
+        let stat_txt = format!(
+            "播放 {}  弹幕 {}",
+            format_count(v.view_count),
+            format_count(v.danmaku_count)
+        );
+        let sg = ui
+            .painter()
+            .layout_no_wrap(stat_txt, FontId::proportional(11.0), Color32::WHITE);
+        let pill = Rect::from_min_size(
+            pos2(rect.left() + 10.0, rect.bottom() - sg.size().y - 12.0),
+            sg.size() + vec2(10.0, 4.0),
+        );
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(165));
+        ui.painter().galley(pill.min + vec2(5.0, 2.0), sg, Color32::WHITE);
+    }
+
+    let resolved_bvid = if !v.bvid.is_empty() {
+        v.bvid.clone()
+    } else if v.aid > 0 {
+        bili_api::av_to_bv(v.aid)
+    } else {
+        String::new()
+    };
+
+    if resp.on_hover_text("点击播放视频").clicked() && !resolved_bvid.is_empty() {
+        state.open_video(resolved_bvid.clone(), v.cid);
+    }
+
+    if !v.title.is_empty() {
+        ui.add_space(8.0);
+        let t_resp = ui.add(
+            egui::Label::new(
+                RichText::new(&v.title)
+                    .font(FontId::new(15.0, font_medium()))
+                    .color(tokens.on_surface),
+            )
+            .sense(Sense::click()),
+        );
+        if t_resp.clicked() && !resolved_bvid.is_empty() {
+            state.open_video(resolved_bvid, v.cid);
+        }
+    }
+}
+
+/// Shared large-format Dynamic Card (used by Dynamic Feed, UP Space Dynamics, and User Center Dynamics).
+pub fn render_dynamic_card(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    d: &DynamicItem,
+) {
+    let card_alpha = state.card_fade_alpha(&format!("dyn:{}", d.id_str), ui.ctx());
+    ui.scope(|ui| {
+        if card_alpha < 0.999 {
+            ui.set_opacity(card_alpha);
+        }
+        m3_card(ui, tokens, |ui| {
+            ui.set_min_width(ui.available_width());
+            // Header: Avatar + Author + pub_time · pub_action
+            ui.horizontal(|ui| {
+                let tex = state.request_image(&d.author_face, ui.ctx());
+                if paint_circle_avatar(ui, tokens, tex, 40.0, &d.author_name).clicked()
+                    && d.author_mid > 0
+                {
+                    state.open_user_space(d.author_mid);
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(&d.author_name)
+                                    .font(FontId::new(14.5, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .clicked()
+                        && d.author_mid > 0
+                    {
+                        state.open_user_space(d.author_mid);
+                    }
+                    let meta = if !d.pub_action.is_empty() && !d.pub_time.is_empty() {
+                        format!("{} · {}", d.pub_time, d.pub_action)
+                    } else if !d.pub_time.is_empty() {
+                        d.pub_time.clone()
+                    } else {
+                        d.pub_action.clone()
+                    };
+                    if !meta.is_empty() {
+                        ui.label(
+                            RichText::new(meta)
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                        );
+                    }
+                });
+            });
+
+            // Main body text + extracted link/phone/keypoint box
+            if !d.text.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new(&d.text).size(14.0).color(tokens.on_surface));
+                let mut open_bv = None;
+                let mut toast_msg = None;
+                render_extracted_highlights(ui, tokens, &d.text, &mut open_bv, &mut toast_msg);
+                if let Some(bv) = open_bv {
+                    state.open_video(bv, 0);
+                }
+                if let Some(t) = toast_msg {
+                    state.show_toast(t);
+                }
+            }
+
+            // Video embed (large 16:9 full-width card matching screenshot 1!)
+            if let Some(ref v) = d.video {
+                ui.add_space(10.0);
+                render_dynamic_video_embed(state, ui, tokens, v);
+            }
+
+            // Live embed
+            if let Some(rid) = d.live_room_id {
+                ui.add_space(10.0);
+                let t = d.live_title.as_deref().unwrap_or("正在直播");
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::Play,
+                    &format!("直播 · {}", t),
+                    true,
+                    "进入直播间",
+                )
+                .clicked()
+                {
+                    state.open_live(rid);
+                }
+            }
+
+            // Image gallery (single wide hero image or responsive 2/3-col grid)
+            if !d.images.is_empty() {
+                ui.add_space(10.0);
+                let avail = ui.available_width().max(220.0);
+                if d.images.len() == 1 {
+                    let img_url = &d.images[0];
+                    let img_w = avail.min(580.0);
+                    let img_h = (img_w * 0.62).clamp(180.0, 380.0);
+                    let (ir, iresp) = ui.allocate_exact_size(vec2(img_w, img_h), Sense::click());
+                    if let Some(tid) = state.request_image_hd(img_url, ui.ctx()) {
+                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
+                        ui.painter().add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE)
+                                .with_texture(tid, uv),
+                        ));
+                    } else {
+                        ui.painter().rect_filled(ir, CornerRadius::same(12), tokens.surface_container_high);
+                    }
+                    if iresp.on_hover_text("点击在浏览器查看原图").clicked() {
+                        let _ = open::that(img_url);
+                    }
+                } else {
+                    let cols = if d.images.len() == 2 || d.images.len() == 4 { 2 } else { 3 };
+                    let gap = 8.0;
+                    let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).clamp(100.0, 240.0);
+                    for row in d.images.iter().take(9).collect::<Vec<_>>().chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for img_url in row {
+                                let (ir, iresp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                                if let Some(tid) = state.request_image(img_url, ui.ctx()) {
+                                    let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
+                                    ui.painter().add(egui::Shape::Rect(
+                                        egui::epaint::RectShape::filled(
+                                            ir,
+                                            CornerRadius::same(10),
+                                            Color32::WHITE,
+                                        )
+                                        .with_texture(tid, uv),
+                                    ));
+                                } else {
+                                    ui.painter().rect_filled(
+                                        ir,
+                                        CornerRadius::same(10),
+                                        tokens.surface_container_high,
+                                    );
+                                }
+                                if iresp.on_hover_text("点击在浏览器查看原图").clicked() {
+                                    let _ = open::that(img_url);
+                                }
+                            }
+                        });
+                        ui.add_space(gap);
+                    }
+                }
+            }
+
+            // Extra card (article / vote / bangumi / common share)
+            if !d.extra_title.is_empty() && d.video.is_none() {
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(tokens.surface_container)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let t_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(&d.extra_title)
+                                    .font(FontId::new(13.5, font_medium()))
+                                    .color(tokens.on_surface),
+                            )
+                            .sense(Sense::click()),
+                        );
+                        if !d.extra_desc.is_empty() {
+                            ui.label(
+                                RichText::new(&d.extra_desc)
+                                    .size(12.0)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        }
+                        if t_resp.clicked() && !d.extra_url.is_empty() {
+                            let _ = open::that(&d.extra_url);
+                        }
+                    });
+            }
+
+            // Forwarded original dynamic (`d.orig`) — full nested card with video/images/text!
+            if let Some(ref orig) = d.orig {
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(tokens.surface_container)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if !orig.author_name.is_empty() {
+                            ui.horizontal(|ui| {
+                                let otex = state.request_image(&orig.author_face, ui.ctx());
+                                if paint_circle_avatar(ui, tokens, otex, 24.0, &orig.author_name).clicked()
+                                    && orig.author_mid > 0
+                                {
+                                    state.open_user_space(orig.author_mid);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(format!("@{}", orig.author_name))
+                                                .font(FontId::new(13.0, font_medium()))
+                                                .color(tokens.primary),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                    && orig.author_mid > 0
+                                {
+                                    state.open_user_space(orig.author_mid);
+                                }
+                                if !orig.pub_time.is_empty() {
+                                    ui.label(
+                                        RichText::new(&orig.pub_time)
+                                            .size(11.5)
+                                            .color(tokens.on_surface_variant),
+                                    );
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        if !orig.text.is_empty() {
+                            ui.label(RichText::new(&orig.text).size(13.0).color(tokens.on_surface));
+                            ui.add_space(6.0);
+                        }
+                        if let Some(ref ov) = orig.video {
+                            render_dynamic_video_embed(state, ui, tokens, ov);
+                        }
+                        if !orig.images.is_empty() {
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                for img_url in orig.images.iter().take(6) {
+                                    let (ir, iresp) =
+                                        ui.allocate_exact_size(vec2(140.0, 105.0), Sense::click());
+                                    if let Some(tid) = state.request_image(img_url, ui.ctx()) {
+                                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
+                                        ui.painter().add(egui::Shape::Rect(
+                                            egui::epaint::RectShape::filled(
+                                                ir,
+                                                CornerRadius::same(8),
+                                                Color32::WHITE,
+                                            )
+                                            .with_texture(tid, uv),
+                                        ));
+                                    } else {
+                                        ui.painter().rect_filled(
+                                            ir,
+                                            CornerRadius::same(8),
+                                            tokens.surface_container_high,
+                                        );
+                                    }
+                                    if iresp.clicked() {
+                                        let _ = open::that(img_url);
+                                    }
+                                }
+                            });
+                        }
+                        if let Some(rid) = orig.live_room_id {
+                            let t = orig.live_title.as_deref().unwrap_or("正在直播");
+                            if m3_icon_text_button(ui, tokens, M3Icon::Play, &format!("直播 · {}", t), true, "进入直播间")
+                                .clicked()
+                            {
+                                state.open_live(rid);
+                            }
+                        }
+                        if !orig.extra_title.is_empty() && orig.video.is_none() {
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(&orig.extra_title)
+                                            .font(FontId::new(13.0, font_medium()))
+                                            .color(tokens.on_surface),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .clicked()
+                                && !orig.extra_url.is_empty()
+                            {
+                                let _ = open::that(&orig.extra_url);
+                            }
+                        }
+                    });
+            }
+
+            // Bottom 3-column symmetric action bar (Forward / Comment / Like — matching screenshot 1!)
+            ui.add_space(12.0);
+            let bar_w = ui.available_width().max(240.0);
+            let col_w = (bar_w / 3.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // 1. Forward
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 30.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        let fwd_txt = if d.forward_count > 0 {
+                            format!("{}", d.forward_count)
+                        } else {
+                            "转发".to_string()
+                        };
+                        if m3_icon_text_button(ui, tokens, M3Icon::Share, &fwd_txt, false, "复制动态链接").clicked() {
+                            ui.ctx().copy_text(format!("https://t.bilibili.com/{}", d.id_str));
+                            state.show_toast("已复制动态链接");
+                        }
+                    },
+                );
+                // 2. Comments
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 30.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        let cmt_txt = if d.comment_count > 0 {
+                            format!("{}", d.comment_count)
+                        } else {
+                            "评论".to_string()
+                        };
+                        if m3_icon_text_button(ui, tokens, M3Icon::ChatBubble, &cmt_txt, false, "打开原动态查看评论")
+                            .clicked()
+                        {
+                            let _ = open::that(format!("https://t.bilibili.com/{}", d.id_str));
+                        }
+                    },
+                );
+                // 3. Like (optimistic toggle!)
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 30.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        let like_txt = if d.like_count > 0 {
+                            format!("{}", d.like_count)
+                        } else {
+                            "点赞".to_string()
+                        };
+                        if m3_icon_text_button(ui, tokens, M3Icon::ThumbUp, &like_txt, d.is_liked, "点赞动态")
+                            .clicked()
+                        {
+                            state.toggle_dynamic_like(&d.id_str);
+                        }
+                    },
+                );
+            });
+        });
+    });
+}
+
 pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
+    // Persistent search bar inside Search page (supports Enter to confirm!)
+    ui.horizontal(|ui| {
+        let input_w = (ui.available_width() - 108.0).clamp(180.0, 560.0);
+        let r = ui.add_sized(
+            [input_w, 36.0],
+            egui::TextEdit::singleline(&mut state.search_input)
+                .vertical_align(egui::Align::Center)
+                .hint_text("输入关键词、UP 主或 BV 号，按回车搜索..."),
+        );
+        let enter_pressed = (r.lost_focus() || r.has_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter_pressed || m3_button(ui, tokens, "搜索", M3BtnVariant::Filled).clicked() {
+            let kw = state.search_input.trim().to_string();
+            if !kw.is_empty() {
+                submit_global_search(state, kw);
+            }
+        }
+    });
+
+    // Always-accessible Search History pills right below the search bar
+    if !state.settings.search_history.is_empty() {
+        ui.add_space(8.0);
+        let mut pick_kw: Option<String> = None;
+        let mut del_idx: Option<usize> = None;
+        let mut clear_all = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(
+                RichText::new("搜索历史:")
+                    .size(12.5)
+                    .color(tokens.on_surface_variant),
+            );
+            let hist = state.settings.search_history.clone();
+            for (idx, kw) in hist.iter().take(12).enumerate() {
+                egui::Frame::NONE
+                    .fill(if state.search_submitted == *kw {
+                        tokens.primary_container
+                    } else {
+                        tokens.surface_container
+                    })
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(kw).size(12.0).color(
+                                            if state.search_submitted == *kw {
+                                                tokens.on_primary_container
+                                            } else {
+                                                tokens.on_surface
+                                            },
+                                        ),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                pick_kw = Some(kw.clone());
+                            }
+                            if m3_icon_button(ui, tokens, M3Icon::Close, false, 16.0, "删除该条记录")
+                                .clicked()
+                            {
+                                del_idx = Some(idx);
+                            }
+                        });
+                    });
+            }
+            if m3_button(ui, tokens, "清空", M3BtnVariant::Text).clicked() {
+                clear_all = true;
+            }
+        });
+        if clear_all {
+            state.settings.search_history.clear();
+            state.save_settings();
+        } else if let Some(idx) = del_idx {
+            if idx < state.settings.search_history.len() {
+                state.settings.search_history.remove(idx);
+                state.save_settings();
+            }
+        }
+        if let Some(kw) = pick_kw {
+            submit_global_search(state, kw);
+        }
+    }
+
+    ui.add_space(10.0);
+
     if state.search_submitted.is_empty() {
         ui.label(RichText::new("热搜榜单").size(16.0).color(tokens.on_surface));
         ui.add_space(8.0);
@@ -581,44 +956,10 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
                     format!("{}. {} [{}]", i + 1, t.show_name, t.badge)
                 };
                 if ui.button(label).clicked() {
-                    state.search_input = t.keyword.clone();
-                    state.search_submitted = t.keyword.clone();
-                    state.settings.push_search_history(&t.keyword);
-                    state.save_settings();
-                    state.send(AppCmd::Search {
-                        keyword: t.keyword.clone(),
-                        tab: state.search_tab,
-                        order: state.search_video_order,
-                        reset: true,
-                    });
+                    submit_global_search(state, t.keyword.clone());
                 }
             }
         });
-        ui.add_space(16.0);
-        if !state.settings.search_history.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("搜索历史").size(16.0).color(tokens.on_surface));
-                if m3_button(ui, tokens, "清空", M3BtnVariant::Text).clicked() {
-                    state.settings.search_history.clear();
-                    state.save_settings();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let hist = state.settings.search_history.clone();
-                for kw in hist {
-                    if ui.button(&kw).clicked() {
-                        state.search_input = kw.clone();
-                        state.search_submitted = kw.clone();
-                        state.send(AppCmd::Search {
-                            keyword: kw,
-                            tab: state.search_tab,
-                            order: state.search_video_order,
-                            reset: true,
-                        });
-                    }
-                }
-            });
-        }
         return;
     }
 
@@ -631,12 +972,10 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
             (SearchTab::User, "用户"),
         ];
         if m3_sliding_tabs(ui, tokens, Id::new("search-kind-tabs"), &tabs, &mut state.search_tab) {
-            state.send(AppCmd::Search {
-                keyword: state.search_submitted.clone(),
-                tab: state.search_tab,
-                order: state.search_video_order,
-                reset: true,
-            });
+            let kw = state.search_submitted.clone();
+            let tab = state.search_tab;
+            let ord = state.search_video_order;
+            state.load_search(kw, tab, ord, true);
         }
 
         if state.search_tab == SearchTab::Video {
@@ -647,12 +986,9 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
                 (SearchVideoOrder::Click, "最多播放"),
             ];
             if m3_sliding_tabs(ui, tokens, Id::new("search-order-tabs"), &orders, &mut state.search_video_order) {
-                state.send(AppCmd::Search {
-                    keyword: state.search_submitted.clone(),
-                    tab: SearchTab::Video,
-                    order: state.search_video_order,
-                    reset: true,
-                });
+                let kw = state.search_submitted.clone();
+                let ord = state.search_video_order;
+                state.load_search(kw, SearchTab::Video, ord, true);
             }
         }
 
@@ -668,47 +1004,146 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
     });
     ui.add_space(12.0);
 
-    egui::ScrollArea::vertical().show(ui, |ui| match state.search_tab {
-        SearchTab::Video => {
-            let items = state.search_videos.clone();
-            render_video_grid(state, ui, tokens, &items, false);
-            ui.vertical_centered(|ui| {
-                if m3_button(ui, tokens, "加载更多视频", M3BtnVariant::Tonal).clicked() {
-                    state.send(AppCmd::Search {
-                        keyword: state.search_submitted.clone(),
-                        tab: SearchTab::Video,
-                        order: state.search_video_order,
-                        reset: false,
-                    });
+    let kw_hl = state.search_submitted.clone();
+    let hl_col = search_highlight_color(tokens);
+
+    let scroll_out = egui::ScrollArea::vertical()
+        .id_salt(("search_scroll", state.search_tab as usize))
+        .show(ui, |ui| {
+            match state.search_tab {
+                SearchTab::Video => {
+                    let items = state.search_videos.clone();
+                    render_video_grid_hl(state, ui, tokens, &items, false, Some(&kw_hl));
                 }
-            });
-        }
-        SearchTab::Live => {
-            let items = state.search_lives.clone();
-            render_live_grid(state, ui, tokens, &items);
-        }
-        SearchTab::Bangumi => {
-            let items = state.search_bangumis.clone();
-            render_bangumi_grid(state, ui, tokens, &items);
-        }
-        SearchTab::User => {
-            let users = state.search_users.clone();
-            for u in users {
-                m3_card(ui, tokens, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.link(RichText::new(&u.uname).size(16.0).color(tokens.on_surface)).clicked() {
-                            state.open_user_space(u.mid);
-                        }
-                        ui.label(format!("Lv.{} · 粉丝 {} · 投稿 {}", u.level, format_count(u.fans), u.videos));
-                    });
-                    if !u.sign.is_empty() {
-                        ui.label(RichText::new(&u.sign).color(tokens.on_surface_variant));
+                SearchTab::Live => {
+                    let items = state.search_lives.clone();
+                    render_live_grid_hl(state, ui, tokens, &items, Some(&kw_hl));
+                }
+                SearchTab::Bangumi => {
+                    let items = state.search_bangumis.clone();
+                    render_bangumi_grid_hl(state, ui, tokens, &items, Some(&kw_hl));
+                }
+                SearchTab::User => {
+                    let users = state.search_users.clone();
+                    for u in users {
+                        let card_alpha = state.card_fade_alpha(&format!("su:{}", u.mid), ui.ctx());
+                        let tex = state.request_image(&u.face, ui.ctx());
+                        ui.scope(|ui| {
+                            if card_alpha < 0.999 {
+                                ui.set_opacity(card_alpha);
+                            }
+                            m3_card(ui, tokens, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if paint_circle_avatar(ui, tokens, tex, 52.0, &u.uname).clicked() {
+                                        state.open_user_space(u.mid);
+                                    }
+                                    ui.add_space(12.0);
+                                    ui.vertical(|ui| {
+                                        let info_w = (ui.available_width() - 96.0).max(160.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            let name_job = build_highlighted_layout_job(
+                                                &u.uname,
+                                                &kw_hl,
+                                                FontId::new(16.0, font_medium()),
+                                                tokens.on_surface,
+                                                hl_col,
+                                                info_w,
+                                            );
+                                            if ui.add(egui::Label::new(name_job).sense(Sense::click())).clicked() {
+                                                state.open_user_space(u.mid);
+                                            }
+                                            egui::Frame::NONE
+                                                .fill(tokens.primary_container)
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::symmetric(6, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("Lv.{}", u.level))
+                                                            .size(11.0)
+                                                            .color(tokens.primary),
+                                                    );
+                                                });
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "粉丝 {} · 投稿 {}",
+                                                    format_count(u.fans),
+                                                    u.videos
+                                                ))
+                                                .size(12.5)
+                                                .color(tokens.on_surface_variant),
+                                            );
+                                        });
+                                        if !u.official_desc.is_empty() {
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                RichText::new(format!("认证: {}", u.official_desc))
+                                                    .size(12.0)
+                                                    .color(tokens.primary),
+                                            );
+                                        }
+                                        if !u.sign.is_empty() {
+                                            ui.add_space(3.0);
+                                            let sign_job = build_highlighted_layout_job(
+                                                &u.sign,
+                                                &kw_hl,
+                                                FontId::proportional(12.5),
+                                                tokens.on_surface_variant,
+                                                hl_col,
+                                                info_w,
+                                            );
+                                            ui.label(sign_job);
+                                        }
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if m3_button(ui, tokens, "进主页", M3BtnVariant::Tonal).clicked() {
+                                            state.open_user_space(u.mid);
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                        ui.add_space(8.0);
                     }
-                });
-                ui.add_space(8.0);
+                }
             }
-        }
-    });
+
+            if state.loading_more_search {
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("search-more-poly"),
+                        r.center(),
+                        13.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                });
+            }
+            ui.add_space(24.0);
+        });
+
+    // Auto-load next search page on scroll bottom
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    let has_items = match state.search_tab {
+        SearchTab::Video => !state.search_videos.is_empty(),
+        SearchTab::Live => !state.search_lives.is_empty(),
+        SearchTab::Bangumi => !state.search_bangumis.is_empty(),
+        SearchTab::User => !state.search_users.is_empty(),
+    };
+    if max_scroll > 40.0
+        && scroll_out.state.offset.y >= max_scroll - 240.0
+        && has_items
+        && !state.loading_more_search
+    {
+        let kw = state.search_submitted.clone();
+        let tab = state.search_tab;
+        let ord = state.search_video_order;
+        state.load_search(kw, tab, ord, false);
+    }
 }
 
 pub fn render_bangumi_detail(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {

@@ -36,6 +36,8 @@ impl BiliClient {
             .default_headers(headers)
             .timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(16)
+            .tcp_nodelay(true)
             .build()?;
 
         Ok(Self {

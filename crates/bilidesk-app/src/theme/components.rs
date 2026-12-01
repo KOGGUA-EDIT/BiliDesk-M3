@@ -458,6 +458,7 @@ pub enum M3Icon {
     Chapters,
     Speed,
     ThumbUp,
+    ThumbDown,
     Triple,
     Coin,
     Star,
@@ -472,6 +473,13 @@ pub enum M3Icon {
     Folder,
     Subscribe,
     Reply,
+    ChatBubble,
+    Trash,
+    Link,
+    Phone,
+    Highlight,
+    Copy,
+    Close,
 }
 
 pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, size: f32) {
@@ -733,6 +741,19 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
             ];
             painter.add(Shape::closed_line(pts, s));
         }
+        M3Icon::ThumbDown => {
+            let pts = vec![
+                pos2(c.x - 5.2 * u, c.y + 0.5 * u),
+                pos2(c.x - 2.2 * u, c.y + 0.5 * u),
+                pos2(c.x - 0.2 * u, c.y + 5.8 * u),
+                pos2(c.x + 1.8 * u, c.y + 5.4 * u),
+                pos2(c.x + 1.4 * u, c.y + 1.0 * u),
+                pos2(c.x + 5.6 * u, c.y + 1.0 * u),
+                pos2(c.x + 4.4 * u, c.y - 5.4 * u),
+                pos2(c.x - 5.2 * u, c.y - 5.4 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+        }
         M3Icon::Triple => {
             // Crisp bolt / triple energy icon
             let pts = vec![
@@ -889,6 +910,88 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
                 ],
                 s,
             ));
+        }
+        M3Icon::ChatBubble => {
+            // Rounded speech bubble with bottom-left tail
+            let pts = vec![
+                pos2(c.x - 5.6 * u, c.y - 4.6 * u),
+                pos2(c.x + 5.6 * u, c.y - 4.6 * u),
+                pos2(c.x + 6.4 * u, c.y - 3.6 * u),
+                pos2(c.x + 6.4 * u, c.y + 2.4 * u),
+                pos2(c.x + 5.6 * u, c.y + 3.4 * u),
+                pos2(c.x - 1.2 * u, c.y + 3.4 * u),
+                pos2(c.x - 4.6 * u, c.y + 6.0 * u),
+                pos2(c.x - 4.2 * u, c.y + 3.4 * u),
+                pos2(c.x - 5.6 * u, c.y + 3.4 * u),
+                pos2(c.x - 6.4 * u, c.y + 2.4 * u),
+                pos2(c.x - 6.4 * u, c.y - 3.6 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+            painter.circle_filled(pos2(c.x - 2.6 * u, c.y - 0.6 * u), 0.9 * u, color);
+            painter.circle_filled(pos2(c.x, c.y - 0.6 * u), 0.9 * u, color);
+            painter.circle_filled(pos2(c.x + 2.6 * u, c.y - 0.6 * u), 0.9 * u, color);
+        }
+        M3Icon::Trash => {
+            // Lid + handle
+            painter.line_segment([pos2(c.x - 5.6 * u, c.y - 3.8 * u), pos2(c.x + 5.6 * u, c.y - 3.8 * u)], s);
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x - 2.2 * u, c.y - 3.8 * u),
+                    pos2(c.x - 1.6 * u, c.y - 5.8 * u),
+                    pos2(c.x + 1.6 * u, c.y - 5.8 * u),
+                    pos2(c.x + 2.2 * u, c.y - 3.8 * u),
+                ],
+                s,
+            ));
+            // Bin body
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x - 4.4 * u, c.y - 3.6 * u),
+                    pos2(c.x - 3.6 * u, c.y + 5.8 * u),
+                    pos2(c.x + 3.6 * u, c.y + 5.8 * u),
+                    pos2(c.x + 4.4 * u, c.y - 3.6 * u),
+                ],
+                s,
+            ));
+            // Vertical slats
+            painter.line_segment([pos2(c.x - 1.4 * u, c.y - 1.2 * u), pos2(c.x - 1.2 * u, c.y + 3.6 * u)], s);
+            painter.line_segment([pos2(c.x + 1.4 * u, c.y - 1.2 * u), pos2(c.x + 1.2 * u, c.y + 3.6 * u)], s);
+        }
+        M3Icon::Link => {
+            let r1 = Rect::from_center_size(pos2(c.x - 2.6 * u, c.y), vec2(6.6 * u, 4.4 * u));
+            let r2 = Rect::from_center_size(pos2(c.x + 2.6 * u, c.y), vec2(6.6 * u, 4.4 * u));
+            painter.rect_stroke(r1, CornerRadius::same((2.2 * u) as u8), s, StrokeKind::Middle);
+            painter.rect_stroke(r2, CornerRadius::same((2.2 * u) as u8), s, StrokeKind::Middle);
+            painter.line_segment([pos2(c.x - 2.2 * u, c.y), pos2(c.x + 2.2 * u, c.y)], s);
+        }
+        M3Icon::Phone => {
+            let r = Rect::from_center_size(c, vec2(8.0 * u, 12.0 * u));
+            painter.rect_stroke(r, CornerRadius::same((2.0 * u) as u8), s, StrokeKind::Middle);
+            painter.circle_filled(pos2(c.x, c.y + 3.8 * u), 0.9 * u, color);
+        }
+        M3Icon::Highlight => {
+            // Sparkle star for key highlight
+            let pts = vec![
+                pos2(c.x, c.y - 6.0 * u),
+                pos2(c.x + 1.8 * u, c.y - 1.8 * u),
+                pos2(c.x + 6.0 * u, c.y),
+                pos2(c.x + 1.8 * u, c.y + 1.8 * u),
+                pos2(c.x, c.y + 6.0 * u),
+                pos2(c.x - 1.8 * u, c.y + 1.8 * u),
+                pos2(c.x - 6.0 * u, c.y),
+                pos2(c.x - 1.8 * u, c.y - 1.8 * u),
+            ];
+            painter.add(Shape::closed_line(pts, s));
+        }
+        M3Icon::Copy => {
+            let back = Rect::from_center_size(pos2(c.x - 1.6 * u, c.y - 1.6 * u), vec2(7.6 * u, 9.0 * u));
+            let front = Rect::from_center_size(pos2(c.x + 1.8 * u, c.y + 1.6 * u), vec2(7.6 * u, 9.0 * u));
+            painter.rect_stroke(back, CornerRadius::same((1.5 * u) as u8), s, StrokeKind::Middle);
+            painter.rect_stroke(front, CornerRadius::same((1.5 * u) as u8), s, StrokeKind::Middle);
+        }
+        M3Icon::Close => {
+            painter.line_segment([pos2(c.x - 4.2 * u, c.y - 4.2 * u), pos2(c.x + 4.2 * u, c.y + 4.2 * u)], s);
+            painter.line_segment([pos2(c.x + 4.2 * u, c.y - 4.2 * u), pos2(c.x - 4.2 * u, c.y + 4.2 * u)], s);
         }
     }
 }
@@ -1390,7 +1493,7 @@ pub fn m3_expandable_search_bar(
     query: &mut String,
     expanded: &mut bool,
 ) -> Option<String> {
-    m3_expandable_search_bar_with_hint(
+    m3_expandable_search_bar_anchored(
         ui,
         tokens,
         id,
@@ -1398,7 +1501,9 @@ pub fn m3_expandable_search_bar(
         expanded,
         "搜索视频、直播、番剧、UP 主或 BV 号...",
         340.0,
+        None,
     )
+    .0
 }
 
 pub fn m3_expandable_search_bar_with_hint(
@@ -1410,6 +1515,19 @@ pub fn m3_expandable_search_bar_with_hint(
     hint: &str,
     expanded_w: f32,
 ) -> Option<String> {
+    m3_expandable_search_bar_anchored(ui, tokens, id, query, expanded, hint, expanded_w, None).0
+}
+
+pub fn m3_expandable_search_bar_anchored(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    query: &mut String,
+    expanded: &mut bool,
+    hint: &str,
+    expanded_w: f32,
+    keep_open_rect: Option<Rect>,
+) -> (Option<String>, Rect) {
     let ctx = ui.ctx().clone();
     let exp_t = spring(
         &ctx,
@@ -1489,7 +1607,8 @@ pub fn m3_expandable_search_bar_with_hint(
         if *expanded && exp_t > 0.4 && exp_t < 0.85 && !resp.has_focus() {
             resp.request_focus();
         }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // NOTE: egui singleline TextEdit surrenders focus on Enter, so check BOTH `lost_focus()` and `has_focus()`!
+        if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let trimmed = query.trim().to_string();
             if !trimmed.is_empty() {
                 submitted = Some(trimmed);
@@ -1500,12 +1619,13 @@ pub fn m3_expandable_search_bar_with_hint(
         }
     }
 
-    // Collapse when clicking anywhere outside the search pill!
+    // Collapse when clicking anywhere outside the search pill (and optional history dropdown)!
     if *expanded
         && !icon_resp.clicked()
         && ctx.input(|i| i.pointer.any_pressed())
         && let Some(ptr) = ctx.pointer_latest_pos()
         && !pill_rect.contains(ptr)
+        && !keep_open_rect.is_some_and(|kr| kr.contains(ptr))
     {
         *expanded = false;
     }
@@ -1524,7 +1644,7 @@ pub fn m3_expandable_search_bar_with_hint(
         }
     }
 
-    submitted
+    (submitted, pill_rect)
 }
 
 /// Material Design 3 Expressive Slider (thick rounded track + gap + vertical pill handle + stop dot).
@@ -2323,4 +2443,315 @@ pub fn draw_mini_danmaku_icon(painter: &Painter, c: Pos2, color: Color32) {
     painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
     painter.line_segment([pos2(c.x - 3.2, c.y - 1.3), pos2(c.x + 1.0, c.y - 1.3)], s);
     painter.line_segment([pos2(c.x - 1.2, c.y + 1.5), pos2(c.x + 3.2, c.y + 1.5)], s);
+}
+
+/// Build an egui `LayoutJob` that highlights every occurrence of search terms (case-insensitive,
+/// whitespace-separated) in `highlight_color` instead of plain text color.
+pub fn build_highlighted_layout_job(
+    text: &str,
+    keyword: &str,
+    font: FontId,
+    base_color: Color32,
+    highlight_color: Color32,
+    wrap_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let terms: Vec<String> = keyword
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() || text.is_empty() {
+        job.append(text, 0.0, egui::TextFormat::simple(font, base_color));
+        return job;
+    }
+
+    // Match by character index so UTF-8 / CJK boundaries are always exact.
+    let chars: Vec<char> = text.chars().collect();
+    let lower_chars: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    // Map simple 1-to-1 lowercase when lengths match; fall back safely if Unicode expansion occurs.
+    if lower_chars.len() != chars.len() {
+        job.append(text, 0.0, egui::TextFormat::simple(font, base_color));
+        return job;
+    }
+    let mut marks = vec![false; chars.len()];
+    for term in &terms {
+        let tchars: Vec<char> = term.chars().collect();
+        let tlen = tchars.len();
+        if tlen == 0 || tlen > lower_chars.len() {
+            continue;
+        }
+        for i in 0..=(lower_chars.len() - tlen) {
+            if lower_chars[i..i + tlen] == tchars[..] {
+                for m in &mut marks[i..i + tlen] {
+                    *m = true;
+                }
+            }
+        }
+    }
+
+    let mut run_start = 0usize;
+    while run_start < chars.len() {
+        let flag = marks[run_start];
+        let mut run_end = run_start + 1;
+        while run_end < chars.len() && marks[run_end] == flag {
+            run_end += 1;
+        }
+        let seg: String = chars[run_start..run_end].iter().collect();
+        let col = if flag { highlight_color } else { base_color };
+        job.append(&seg, 0.0, egui::TextFormat::simple(font.clone(), col));
+        run_start = run_end;
+    }
+    job
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HighlightKind {
+    Link,
+    Bvid,
+    Phone,
+    Contact,
+    KeyPoint,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedHighlight {
+    pub kind: HighlightKind,
+    pub label: &'static str,
+    pub display: String,
+    pub payload: String,
+}
+
+/// Extract URLs, BV video IDs, phone numbers, emails/WeChat/QQ contacts, and `【重点】` callouts
+/// from video descriptions or comments so they can be shown in dedicated callout boxes.
+pub fn extract_text_highlights(text: &str) -> Vec<ExtractedHighlight> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_BV: OnceLock<Regex> = OnceLock::new();
+    static RE_PHONE: OnceLock<Regex> = OnceLock::new();
+    static RE_EMAIL: OnceLock<Regex> = OnceLock::new();
+    static RE_CONTACT: OnceLock<Regex> = OnceLock::new();
+    static RE_BRACKET: OnceLock<Regex> = OnceLock::new();
+
+    let re_url = RE_URL.get_or_init(|| {
+        Regex::new(r#"(?i)(?:https?://|b23\.tv/)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"#).unwrap()
+    });
+    let re_bv = RE_BV.get_or_init(|| Regex::new(r"\b(BV1[0-9A-Za-z]{9})\b").unwrap());
+    let re_phone = RE_PHONE.get_or_init(|| {
+        Regex::new(r"(?:^|[^\d])((?:1[3-9]\d{9})|(?:400|800)[-\s]?\d{3}[-\s]?\d{4}|(?:0\d{2,3}-\d{7,8}))(?:[^\d]|$)").unwrap()
+    });
+    let re_email = RE_EMAIL
+        .get_or_init(|| Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}").unwrap());
+    let re_contact = RE_CONTACT.get_or_init(|| {
+        Regex::new(r"(?i)(?:微信|vx|wx|qq群?|企鹅群?|商务合作|联系)[:：\s+]*([A-Za-z0-9_\-]{5,24})").unwrap()
+    });
+    let re_bracket = RE_BRACKET.get_or_init(|| Regex::new(r"【([^】\n]{3,36})】").unwrap());
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for m in re_url.find_iter(text) {
+        let raw = m.as_str().trim_end_matches(|c: char| matches!(c, ')' | ']' | '，' | '。' | ',' | '.' | '!' | '！' | ';'));
+        if raw.len() < 8 {
+            continue;
+        }
+        let full = if raw.starts_with("http://") || raw.starts_with("https://") {
+            raw.to_string()
+        } else {
+            format!("https://{}", raw)
+        };
+        if seen.insert(full.clone()) {
+            out.push(ExtractedHighlight {
+                kind: HighlightKind::Link,
+                label: "链接",
+                display: raw.to_string(),
+                payload: full,
+            });
+        }
+    }
+
+    for cap in re_bv.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let bv = m.as_str().to_string();
+            if seen.insert(bv.clone()) {
+                out.push(ExtractedHighlight {
+                    kind: HighlightKind::Bvid,
+                    label: "关联视频",
+                    display: bv.clone(),
+                    payload: bv,
+                });
+            }
+        }
+    }
+
+    for cap in re_phone.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let num = m.as_str().trim().to_string();
+            if seen.insert(num.clone()) {
+                out.push(ExtractedHighlight {
+                    kind: HighlightKind::Phone,
+                    label: "电话",
+                    display: num.clone(),
+                    payload: num,
+                });
+            }
+        }
+    }
+
+    for m in re_email.find_iter(text) {
+        let mail = m.as_str().to_string();
+        if seen.insert(mail.clone()) {
+            out.push(ExtractedHighlight {
+                kind: HighlightKind::Contact,
+                label: "邮箱",
+                display: mail.clone(),
+                payload: mail,
+            });
+        }
+    }
+
+    for cap in re_contact.captures_iter(text) {
+        let whole = cap.get(0).map(|m| m.as_str().trim()).unwrap_or("");
+        let id = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if !id.is_empty() && seen.insert(id.to_string()) {
+            out.push(ExtractedHighlight {
+                kind: HighlightKind::Contact,
+                label: "联系方式",
+                display: whole.to_string(),
+                payload: id.to_string(),
+            });
+        }
+    }
+
+    for cap in re_bracket.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let kp = m.as_str().trim().to_string();
+            if !kp.is_empty() && seen.insert(kp.clone()) {
+                out.push(ExtractedHighlight {
+                    kind: HighlightKind::KeyPoint,
+                    label: "重点",
+                    display: kp.clone(),
+                    payload: kp,
+                });
+            }
+        }
+    }
+
+    out.truncate(6);
+    out
+}
+
+/// Render extracted links, phone numbers, contacts, BV references, and key points inside
+/// dedicated M3 tonal callout boxes with one-click open / play / copy actions.
+pub fn render_extracted_highlights(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    text: &str,
+    on_open_bvid: &mut Option<String>,
+    on_toast: &mut Option<String>,
+) {
+    let items = extract_text_highlights(text);
+    if items.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    let accent = tokens.primary;
+    let box_bg = Md3Tokens::state_layer(tokens.surface_container, accent, 0.08);
+    let border_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 72);
+
+    egui::Frame::NONE
+        .fill(box_bg)
+        .stroke(Stroke::new(1.0, border_col))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            for item in &items {
+                let icon = match item.kind {
+                    HighlightKind::Link => M3Icon::Link,
+                    HighlightKind::Bvid => M3Icon::Play,
+                    HighlightKind::Phone => M3Icon::Phone,
+                    HighlightKind::Contact => M3Icon::Mail,
+                    HighlightKind::KeyPoint => M3Icon::Highlight,
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (ir, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                    draw_m3_icon(ui.painter(), ir.center(), icon, accent, 12.5);
+
+                    egui::Frame::NONE
+                        .fill(tokens.primary_container)
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(egui::Margin::symmetric(5, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(item.label)
+                                    .size(10.5)
+                                    .color(tokens.on_primary_container),
+                            );
+                        });
+
+                    let max_chars = 36usize;
+                    let disp = if item.display.chars().count() > max_chars {
+                        format!("{}…", item.display.chars().take(max_chars - 1).collect::<String>())
+                    } else {
+                        item.display.clone()
+                    };
+                    let lbl_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(disp)
+                                .size(12.0)
+                                .color(if matches!(item.kind, HighlightKind::Link | HighlightKind::Bvid) {
+                                    accent
+                                } else {
+                                    tokens.on_surface
+                                }),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    );
+                    if lbl_resp.clicked() {
+                        match item.kind {
+                            HighlightKind::Link => {
+                                let _ = open::that(&item.payload);
+                            }
+                            HighlightKind::Bvid => {
+                                *on_open_bvid = Some(item.payload.clone());
+                            }
+                            _ => {
+                                ui.ctx().copy_text(item.payload.clone());
+                                *on_toast = Some(format!("已复制{}: {}", item.label, item.payload));
+                            }
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let action_tip = match item.kind {
+                            HighlightKind::Link => "复制链接",
+                            HighlightKind::Bvid => "播放视频",
+                            _ => "复制内容",
+                        };
+                        let act_icon = match item.kind {
+                            HighlightKind::Bvid => M3Icon::Play,
+                            _ => M3Icon::Copy,
+                        };
+                        if m3_icon_button(ui, tokens, act_icon, false, 22.0, action_tip).clicked() {
+                            match item.kind {
+                                HighlightKind::Bvid => {
+                                    *on_open_bvid = Some(item.payload.clone());
+                                }
+                                _ => {
+                                    ui.ctx().copy_text(item.payload.clone());
+                                    *on_toast = Some(format!("已复制: {}", item.payload));
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
 }

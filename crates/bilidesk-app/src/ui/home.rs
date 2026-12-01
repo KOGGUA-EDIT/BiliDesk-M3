@@ -39,18 +39,14 @@ pub fn render_home_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
         }
         match state.home_tab {
             HomeTab::Recommend if state.recommend_items.is_empty() => {
-                state.send(AppCmd::LoadRecommend { reset: true });
+                state.load_recommend(true);
             }
             HomeTab::Popular if state.popular_items.is_empty() => {
-                state.send(AppCmd::LoadPopular { reset: true });
+                state.load_popular(true);
             }
             HomeTab::Live if state.live_rooms.is_empty() => {
                 state.send(AppCmd::LoadLiveAreas);
-                state.send(AppCmd::LoadLiveHome {
-                    parent_area: state.live_parent_area,
-                    area: state.live_sub_area,
-                    reset: true,
-                });
+                state.load_live_home(state.live_parent_area, state.live_sub_area, true);
             }
             HomeTab::Cinema if state.cinema_movies.is_empty() => {
                 state.send(AppCmd::LoadCinema);
@@ -130,7 +126,7 @@ pub fn render_home_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
 }
 
 fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens, tab: HomeTab) {
-    egui::ScrollArea::vertical()
+    let scroll_out = egui::ScrollArea::vertical()
         .id_salt(("home_scroll", tab as usize))
         .show(ui, |ui| {
             // Breathing margin so the first row sits completely below the 32px top scroll fade when at rest
@@ -138,26 +134,43 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
             match tab {
             HomeTab::Recommend => {
                 let items = state.recommend_items.clone();
-                render_video_grid(state, ui, tokens, &items, true);
-                ui.vertical_centered(|ui| {
-                    if state.loading_more_recommend {
-                        let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), egui::Sense::hover());
-                        draw_m3_polygon_loader(
-                            ui.ctx(),
-                            ui.painter(),
-                            Id::new("home-rec-more-poly"),
-                            r.center(),
-                            13.0,
-                            ui.ctx().input(|i| i.time as f32),
-                            tokens.primary,
-                        );
-                        ui.ctx().request_repaint();
-                    } else if m3_button(ui, tokens, "加载更多推荐", M3BtnVariant::Tonal).clicked() {
-                        state.loading_more_recommend = true;
-                        state.send(AppCmd::LoadRecommend { reset: false });
-                    }
-                });
-                ui.add_space(24.0);
+                if items.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), egui::Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("home-rec-init-poly"),
+                        r.center(),
+                        16.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                } else {
+                    render_video_grid(state, ui, tokens, &items, true);
+                    ui.vertical_centered(|ui| {
+                        if state.loading_more_recommend {
+                            let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), egui::Sense::hover());
+                            draw_m3_polygon_loader(
+                                ui.ctx(),
+                                ui.painter(),
+                                Id::new("home-rec-more-poly"),
+                                r.center(),
+                                13.0,
+                                ui.ctx().input(|i| i.time as f32),
+                                tokens.primary,
+                            );
+                            ui.ctx().request_repaint();
+                        } else {
+                            ui.label(
+                                RichText::new("继续下滑自动加载更多推荐")
+                                    .size(12.0)
+                                    .color(tokens.on_surface_variant),
+                            );
+                        }
+                    });
+                }
+                ui.add_space(28.0);
             }
             HomeTab::Popular => {
                 let items = state.popular_items.clone();
@@ -175,12 +188,15 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                             tokens.primary,
                         );
                         ui.ctx().request_repaint();
-                    } else if m3_button(ui, tokens, "加载更多热门", M3BtnVariant::Tonal).clicked() {
-                        state.loading_more_popular = true;
-                        state.send(AppCmd::LoadPopular { reset: false });
+                    } else if !items.is_empty() {
+                        ui.label(
+                            RichText::new("继续下滑自动加载更多热门")
+                                .size(12.0)
+                                .color(tokens.on_surface_variant),
+                        );
                     }
                 });
-                ui.add_space(24.0);
+                ui.add_space(28.0);
             }
             HomeTab::Live => {
                 if !state.live_areas.is_empty() {
@@ -189,11 +205,7 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                         {
                             state.live_parent_area = 0;
                             state.live_sub_area = 0;
-                            state.send(AppCmd::LoadLiveHome {
-                                parent_area: 0,
-                                area: 0,
-                                reset: true,
-                            });
+                            state.load_live_home(0, 0, true);
                         }
                         let areas = state.live_areas.clone();
                         for area in areas {
@@ -207,11 +219,7 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                             {
                                 state.live_parent_area = area.id;
                                 state.live_sub_area = 0;
-                                state.send(AppCmd::LoadLiveHome {
-                                    parent_area: area.id,
-                                    area: 0,
-                                    reset: true,
-                                });
+                                state.load_live_home(area.id, 0, true);
                             }
                         }
                     });
@@ -231,15 +239,21 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
                 let rooms = state.live_rooms.clone();
                 render_live_grid(state, ui, tokens, &rooms);
                 ui.vertical_centered(|ui| {
-                    if m3_button(ui, tokens, "加载更多直播间", M3BtnVariant::Tonal).clicked() {
-                        state.send(AppCmd::LoadLiveHome {
-                            parent_area: state.live_parent_area,
-                            area: state.live_sub_area,
-                            reset: false,
-                        });
+                    if state.loading_more_live {
+                        let (r, _) = ui.allocate_exact_size(vec2(140.0, 38.0), egui::Sense::hover());
+                        draw_m3_polygon_loader(
+                            ui.ctx(),
+                            ui.painter(),
+                            Id::new("home-live-more-poly"),
+                            r.center(),
+                            13.0,
+                            ui.ctx().input(|i| i.time as f32),
+                            tokens.primary,
+                        );
+                        ui.ctx().request_repaint();
                     }
                 });
-                ui.add_space(24.0);
+                ui.add_space(28.0);
             }
             HomeTab::Cinema => {
                 ui.label(RichText::new("热播电影").size(16.0).color(tokens.on_surface));
@@ -277,11 +291,29 @@ fn render_home_tab_body(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tok
             }
         }
         });
+
+    // Auto-refresh / infinite scroll when reaching near the bottom (no button click needed!)
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    let near_bottom = max_scroll > 40.0 && scroll_out.state.offset.y >= max_scroll - 260.0;
+    if near_bottom {
+        match tab {
+            HomeTab::Recommend if !state.recommend_items.is_empty() && !state.loading_more_recommend => {
+                state.load_recommend(false);
+            }
+            HomeTab::Popular if !state.popular_items.is_empty() && !state.loading_more_popular => {
+                state.load_popular(false);
+            }
+            HomeTab::Live if !state.live_rooms.is_empty() && !state.loading_more_live => {
+                state.load_live_home(state.live_parent_area, state.live_sub_area, false);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn render_region_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     ui.add_space(4.0);
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let scroll_out = egui::ScrollArea::vertical().id_salt("region_scroll").show(ui, |ui| {
         let items = state.region_items.clone();
         render_video_grid(state, ui, tokens, &items, true);
         ui.vertical_centered(|ui| {
@@ -289,10 +321,29 @@ pub fn render_region_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
                 state.send(AppCmd::LoadRegion {
                     tid: state.region_tid,
                     name: state.region_name.clone(),
+                    display_id: state.region_display_id.max(2),
                     reset: false,
                 });
             }
         });
         ui.add_space(24.0);
     });
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    if max_scroll > 40.0
+        && scroll_out.state.offset.y >= max_scroll - 240.0
+        && !state.region_items.is_empty()
+    {
+        let cooldown_id = Id::new("region_autoload_t");
+        let now = ui.ctx().input(|i| i.time);
+        let last = ui.ctx().data_mut(|d| d.get_temp::<f64>(cooldown_id).unwrap_or(-10.0));
+        if now - last > 1.2 {
+            ui.ctx().data_mut(|d| d.insert_temp(cooldown_id, now));
+            state.send(AppCmd::LoadRegion {
+                tid: state.region_tid,
+                name: state.region_name.clone(),
+                display_id: state.region_display_id.max(2),
+                reset: false,
+            });
+        }
+    }
 }

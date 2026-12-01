@@ -23,15 +23,34 @@ fn parse_dynamic_item(v: &Value) -> DynamicItem {
     let mut video = None;
     let mut live_room_id = None;
     let mut live_title = None;
+    let mut extra_title = String::new();
+    let mut extra_desc = String::new();
+    let mut extra_url = String::new();
 
     if let Some(major) = dyn_mod.get("major") {
         if let Some(opus) = major.get("opus") {
+            let title = val_str(opus, "title");
             let summary = opus
                 .get("summary")
                 .map(|s| val_str(s, "text"))
                 .unwrap_or_default();
+            if !title.is_empty() && extra_title.is_empty() {
+                extra_title = title.clone();
+            }
             if text.is_empty() {
-                text = summary;
+                text = if !title.is_empty() && !summary.is_empty() && !summary.starts_with(&title) {
+                    format!("{}\n{}", title, summary)
+                } else if !summary.is_empty() {
+                    summary
+                } else {
+                    title
+                };
+            }
+            if extra_url.is_empty() {
+                let jump = norm_url(&val_str(opus, "jump_url"));
+                if !jump.is_empty() {
+                    extra_url = jump;
+                }
             }
             if let Some(pics) = opus.get("pics").and_then(|x| x.as_array()) {
                 for p in pics {
@@ -52,17 +71,103 @@ fn parse_dynamic_item(v: &Value) -> DynamicItem {
                 }
             }
         }
-        if let Some(arc) = major.get("archive") {
+        if let Some(arc) = major.get("archive").or_else(|| major.get("ugc_season")) {
+            let bvid = val_str(arc, "bvid");
+            let aid = val_i64(arc, "aid");
+            let resolved_bvid = if !bvid.is_empty() {
+                bvid
+            } else if aid > 0 {
+                crate::feed::av_to_bv(aid)
+            } else {
+                String::new()
+            };
+            let stat_obj = arc.get("stat").cloned().unwrap_or(Value::Null);
+            let parse_stat_num = |s: &str| -> i64 {
+                let t = s.trim();
+                if let Some(w) = t.strip_suffix('万') {
+                    (w.parse::<f64>().unwrap_or(0.0) * 10000.0) as i64
+                } else if let Some(y) = t.strip_suffix('亿') {
+                    (y.parse::<f64>().unwrap_or(0.0) * 100_000_000.0) as i64
+                } else {
+                    t.parse::<i64>().unwrap_or(0)
+                }
+            };
+            let view_count = val_i64(&stat_obj, "play")
+                .max(parse_stat_num(&val_str(&stat_obj, "play")));
+            let danmaku_count = val_i64(&stat_obj, "danmaku")
+                .max(parse_stat_num(&val_str(&stat_obj, "danmaku")));
             video = Some(VideoItem {
-                bvid: val_str(arc, "bvid"),
-                aid: val_i64(arc, "aid"),
+                bvid: resolved_bvid,
+                aid,
                 title: val_str(arc, "title"),
                 cover: norm_url(&val_str(arc, "cover")),
                 author_name: val_str(&author, "name"),
                 author_mid: val_i64(&author, "mid"),
+                author_face: norm_url(&val_str(&author, "face")),
                 duration_sec: crate::client::parse_duration_str(&val_str(arc, "duration_text")),
+                view_count,
+                danmaku_count,
                 ..Default::default()
             });
+            if extra_desc.is_empty() {
+                extra_desc = val_str(arc, "desc");
+            }
+        }
+        if let Some(pgc) = major.get("pgc") {
+            let t = val_str(pgc, "title");
+            let cov = norm_url(&val_str(pgc, "cover"));
+            if !cov.is_empty() && images.is_empty() {
+                images.push(cov);
+            }
+            if !t.is_empty() && extra_title.is_empty() {
+                extra_title = t;
+            }
+            let u = norm_url(&val_str(pgc, "jump_url"));
+            if !u.is_empty() && extra_url.is_empty() {
+                extra_url = u;
+            }
+        }
+        if let Some(art) = major.get("article") {
+            let t = val_str(art, "title");
+            let d = val_str(art, "desc");
+            let u = norm_url(&val_str(art, "jump_url"));
+            if !t.is_empty() && extra_title.is_empty() {
+                extra_title = format!("专栏 · {}", t);
+            }
+            if !d.is_empty() && extra_desc.is_empty() {
+                extra_desc = d;
+            }
+            if !u.is_empty() && extra_url.is_empty() {
+                extra_url = u;
+            }
+            if let Some(covs) = art.get("covers").and_then(|x| x.as_array()) {
+                for c in covs {
+                    if let Some(s) = c.as_str() {
+                        let nu = norm_url(s);
+                        if !nu.is_empty() {
+                            images.push(nu);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(common) = major.get("common").or_else(|| major.get("medialist")) {
+            let t = val_str(common, "title");
+            let d = val_str(common, "desc");
+            let u = norm_url(&val_str(common, "jump_url"));
+            let cov = norm_url(&val_str(common, "cover"));
+            if !t.is_empty() && extra_title.is_empty() {
+                extra_title = t;
+            }
+            if !d.is_empty() && extra_desc.is_empty() {
+                extra_desc = d;
+            }
+            if !u.is_empty() && extra_url.is_empty() {
+                extra_url = u;
+            }
+            if !cov.is_empty() && images.is_empty() {
+                images.push(cov);
+            }
         }
         if let Some(live) = major.get("live_rcmd") {
             let content = val_str(live, "content");
@@ -70,7 +175,43 @@ fn parse_dynamic_item(v: &Value) -> DynamicItem {
                 if let Some(info) = lv.get("live_play_info") {
                     live_room_id = Some(val_i64(info, "room_id"));
                     live_title = Some(val_str(info, "title"));
+                    let cov = norm_url(&val_str(info, "cover"));
+                    if !cov.is_empty() && images.is_empty() {
+                        images.push(cov);
+                    }
                 }
+            }
+        } else if let Some(live) = major.get("live") {
+            let rid = val_i64(live, "id");
+            if rid > 0 {
+                live_room_id = Some(rid);
+                live_title = Some(val_str(live, "title"));
+            }
+            let cov = norm_url(&val_str(live, "cover"));
+            if !cov.is_empty() && images.is_empty() {
+                images.push(cov);
+            }
+        }
+    }
+
+    if let Some(additional) = dyn_mod.get("additional") {
+        if let Some(vote) = additional.get("vote") {
+            let desc = val_str(vote, "desc");
+            if !desc.is_empty() && extra_title.is_empty() {
+                extra_title = format!("投票 · {}", desc);
+            }
+        } else if let Some(common) = additional.get("common") {
+            let t = val_str(common, "title");
+            let d = val_str(common, "desc1");
+            let u = norm_url(&val_str(common, "jump_url"));
+            if !t.is_empty() && extra_title.is_empty() {
+                extra_title = t;
+            }
+            if !d.is_empty() && extra_desc.is_empty() {
+                extra_desc = d;
+            }
+            if !u.is_empty() && extra_url.is_empty() {
+                extra_url = u;
             }
         }
     }
@@ -89,12 +230,16 @@ fn parse_dynamic_item(v: &Value) -> DynamicItem {
         author_name: val_str(&author, "name"),
         author_face: norm_url(&val_str(&author, "face")),
         pub_time: val_str(&author, "pub_time"),
+        pub_action: val_str(&author, "pub_action"),
         pub_ts: val_i64(&author, "pub_ts"),
         text,
         images,
         video,
         live_room_id,
         live_title,
+        extra_title,
+        extra_desc,
+        extra_url,
         like_count: stat.get("like").map(|x| val_i64(x, "count")).unwrap_or(0),
         comment_count: stat.get("comment").map(|x| val_i64(x, "count")).unwrap_or(0),
         forward_count: stat.get("forward").map(|x| val_i64(x, "count")).unwrap_or(0),
@@ -707,7 +852,14 @@ impl BiliClient {
                     if !b.is_empty() {
                         Some(b)
                     } else {
-                        None
+                        let aid = val_i64(&parsed, "id");
+                        let src = val_i64(&parsed, "source");
+                        // msg_type == 7 is video/archive share where `id` is aid
+                        if (msg_type == 7 || src == 5) && aid > 0 {
+                            Some(crate::feed::av_to_bv(aid))
+                        } else {
+                            None
+                        }
                     }
                 };
                 let share_url = ["url", "jump_uri", "uri"]

@@ -194,6 +194,38 @@ fn render_settings_tab_body(
                 if m3_slider_u32(
                     ui,
                     tokens,
+                    "滚轮强度 (页面与评论区滚轮滑动速度)",
+                    &mut state.settings.wheel_speed_percent,
+                    50..=500,
+                    "%",
+                ) {
+                    changed = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label, pct) in [
+                        ("轻柔 80%", 80u32),
+                        ("标准 100%", 100),
+                        ("流畅 150%", 150),
+                        ("快速 250%", 250),
+                        ("极速 400%", 400),
+                    ] {
+                        if m3_filter_chip(
+                            ui,
+                            tokens,
+                            label,
+                            state.settings.wheel_speed_percent == pct,
+                        )
+                        .clicked()
+                        {
+                            state.settings.wheel_speed_percent = pct;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                if m3_slider_u32(
+                    ui,
+                    tokens,
                     "视频卡片列数 (0 为自动适配)",
                     &mut state.settings.card_columns,
                     0..=8,
@@ -226,6 +258,8 @@ fn render_settings_tab_body(
                     &mut state.settings.recommend_source,
                 ) {
                     changed = true;
+                    state.save_settings();
+                    state.load_recommend(true);
                 }
             });
 
@@ -450,18 +484,23 @@ fn render_settings_tab_body(
                     }
                 });
                 ui.add_space(10.0);
-                if m3_button(ui, tokens, "清理内存图片缓存", M3BtnVariant::Tonal).clicked() {
+                if m3_button(ui, tokens, "清理图片缓存 (内存 + 磁盘)", M3BtnVariant::Tonal).clicked() {
                     state.textures.clear();
+                    state.texture_order.clear();
                     state.pending_images.clear();
-                    state.show_toast("已清理图片缓存");
+                    state.failed_images.clear();
+                    state.card_first_seen.clear();
+                    let _ = std::fs::remove_dir_all(&state.img_cache_dir);
+                    let _ = std::fs::create_dir_all(&state.img_cache_dir);
+                    state.show_toast("已清理全部内存与磁盘图片缓存");
                 }
             });
         }
         _ => {
             m3_card(ui, tokens, |ui| {
-                ui.label(RichText::new("BiliDesk-Q (Rust + egui + libmpv)").size(16.0).color(tokens.on_surface));
+                ui.label(RichText::new("BiliDesk-M3 (Rust + egui + libmpv)").size(16.0).color(tokens.on_surface));
                 ui.add_space(6.0);
-                ui.label("基于 ABING1111/BiliDesk 重写的 Material Design 3 风格纯 Rust 桌面客户端。");
+                ui.label("基于 ABING1111/BiliDesk 重写的 Material Design 3 Expressive 风格纯 Rust 桌面客户端。");
                 ui.label("四层解耦架构：bili-api / bili-core / bili-mpv / bilidesk-app。");
                 ui.add_space(6.0);
                 if let Some(ref err) = state.mpv_init_error {

@@ -732,18 +732,17 @@ impl BiliClient {
     }
 
     pub async fn delete_comment(&self, oid: i64, comment_type: i32, rpid: i64) -> Result<()> {
-        let _ = self
-            .post_form(
-                "https://api.bilibili.com/x/v2/reply/del",
-                &[
-                    ("oid".into(), oid.to_string()),
-                    ("type".into(), comment_type.to_string()),
-                    ("rpid".into(), rpid.to_string()),
-                    ("csrf".into(), self.csrf()),
-                ],
-                "https://www.bilibili.com/",
-            )
-            .await;
+        self.post_form(
+            "https://api.bilibili.com/x/v2/reply/del",
+            &[
+                ("oid".into(), oid.to_string()),
+                ("type".into(), comment_type.to_string()),
+                ("rpid".into(), rpid.to_string()),
+                ("csrf".into(), self.csrf()),
+            ],
+            "https://www.bilibili.com/",
+        )
+        .await?;
         Ok(())
     }
 

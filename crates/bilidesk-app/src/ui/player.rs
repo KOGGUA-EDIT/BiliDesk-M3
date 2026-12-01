@@ -19,7 +19,8 @@ use crate::theme::{
     draw_mini_danmaku_icon, draw_mini_play_icon, draw_window_controls, font_medium,
     handle_frameless_resize, lerp_color, m3_button, m3_expressive_toggle_group, m3_icon_button,
     m3_icon_text_button, m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row,
-    paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple, STATE_HOVER,
+    paint_m3_ripple_rounded, render_extracted_highlights, spring, spring_reset, trigger_m3_ripple,
+    STATE_HOVER,
 };
 use crate::ui::paint_circle_avatar;
 use crate::video::VideoTextureRenderer;
@@ -77,6 +78,15 @@ pub fn render_player_viewport(
 
     ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
         tokens.apply(vp_ctx);
+
+        // Apply user-configured mouse wheel scroll strength inside the player viewport too
+        let wheel_scale = (state.settings.wheel_speed_percent as f32 / 100.0).clamp(0.5, 5.0);
+        if (wheel_scale - 1.0).abs() > 0.01 {
+            vp_ctx.input_mut(|i| {
+                i.smooth_scroll_delta *= wheel_scale;
+                i.raw_scroll_delta *= wheel_scale;
+            });
+        }
 
         // Sync DWM dark chrome & disable Win32 default stretch/fade transitions on first frames
         if state.player.viewport_warmup_frames < 2 {
@@ -2094,6 +2104,15 @@ fn render_vod_info_tab_body(
                         state.player.desc_expanded = false;
                     }
                 }
+                let mut open_bv = None;
+                let mut toast_msg = None;
+                render_extracted_highlights(ui, tokens, &detail.desc, &mut open_bv, &mut toast_msg);
+                if let Some(bv) = open_bv {
+                    state.open_video(bv, 0);
+                }
+                if let Some(t) = toast_msg {
+                    state.show_toast(t);
+                }
             }
 
             if !detail.tags.is_empty() {
@@ -2103,13 +2122,15 @@ fn render_vod_info_tab_body(
                         if ui.small_button(format!("#{}", tag)).clicked() {
                             state.search_input = tag.clone();
                             state.search_submitted = tag.clone();
+                            state.settings.push_search_history(tag);
+                            state.save_settings();
                             state.page = crate::state::PageKey::Search;
-                            state.send(AppCmd::Search {
-                                keyword: tag.clone(),
-                                tab: crate::state::SearchTab::Video,
-                                order: bili_api::SearchVideoOrder::TotalRank,
-                                reset: true,
-                            });
+                            state.load_search(
+                                tag.clone(),
+                                crate::state::SearchTab::Video,
+                                bili_api::SearchVideoOrder::TotalRank,
+                                true,
+                            );
                         }
                     }
                 });
@@ -2564,6 +2585,7 @@ fn render_vod_info_tab_body(
     } else {
         // Comments Tab — M3 Expressive Connected Toggle Group (Highlight + Shape Morphing, NO slider!)
         let oid = state.player.detail.as_ref().map(|d| d.aid).unwrap_or(0);
+        let up_mid = state.player.detail.as_ref().map(|d| d.author_mid).unwrap_or(0);
         if m3_expressive_toggle_group(
             ui,
             tokens,
@@ -2571,53 +2593,65 @@ fn render_vod_info_tab_body(
             &[(3i32, "按热度"), (2, "按时间")],
             &mut state.player.comment_mode,
         ) {
-            state.send(AppCmd::LoadComments {
-                oid,
-                comment_type: 1,
-                mode: state.player.comment_mode,
-                reset: true,
-            });
+            state.load_comments(oid, 1, state.player.comment_mode, true);
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [(ui.available_width() - 78.0).max(120.0), 32.0],
-                egui::TextEdit::singleline(&mut state.player.comment_input).hint_text("发一条友善的评论..."),
-            );
-            if m3_icon_button(
-                ui,
-                tokens,
-                M3Icon::Emote,
-                state.player.show_emote_panel,
-                32.0,
-                "选择表情",
-            )
-            .clicked()
-            {
-                state.player.show_emote_panel = !state.player.show_emote_panel;
-                if state.player.show_emote_panel && state.player.emotes.is_empty() {
-                    state.send(AppCmd::LoadEmotes);
-                }
-            }
-            if m3_icon_button(ui, tokens, M3Icon::Send, false, 32.0, "发送评论").clicked()
-                && !state.player.comment_input.trim().is_empty()
-                && oid > 0
-            {
-                let msg = state.player.comment_input.trim().to_string();
-                state.player.comment_input.clear();
-                let (root, parent) = match state.player.reply_target.take() {
-                    Some((r, p, _)) => (Some(r), Some(p)),
-                    None => (None, None),
-                };
-                state.send(AppCmd::PostComment {
-                    oid,
-                    comment_type: 1,
-                    message: msg,
-                    root,
-                    parent,
+
+        // Top-level pseudo-comment composer card (shows your own avatar + input right above the feed!)
+        egui::Frame::NONE
+            .fill(tokens.surface_container_low)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let my_face = state.nav_user.face.clone();
+                    let my_name = if state.nav_user.uname.is_empty() {
+                        "我".to_string()
+                    } else {
+                        state.nav_user.uname.clone()
+                    };
+                    let my_tex = state.request_image(&my_face, ui.ctx());
+                    let _ = paint_circle_avatar(ui, tokens, my_tex, 28.0, &my_name);
+                    ui.add_space(4.0);
+                    let edit_resp = ui.add_sized(
+                        [(ui.available_width() - 74.0).max(100.0), 30.0],
+                        egui::TextEdit::singleline(&mut state.player.comment_input)
+                            .hint_text("发一条友善的评论..."),
+                    );
+                    if m3_icon_button(
+                        ui,
+                        tokens,
+                        M3Icon::Emote,
+                        state.player.show_emote_panel,
+                        30.0,
+                        "选择表情",
+                    )
+                    .clicked()
+                    {
+                        state.player.show_emote_panel = !state.player.show_emote_panel;
+                        if state.player.show_emote_panel && state.player.emotes.is_empty() {
+                            state.send(AppCmd::LoadEmotes);
+                        }
+                    }
+                    let enter_send = (edit_resp.lost_focus() || edit_resp.has_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (enter_send
+                        || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论").clicked())
+                        && !state.player.comment_input.trim().is_empty()
+                        && oid > 0
+                    {
+                        let msg = state.player.comment_input.trim().to_string();
+                        state.player.comment_input.clear();
+                        state.send(AppCmd::PostComment {
+                            oid,
+                            comment_type: 1,
+                            message: msg,
+                            root: None,
+                            parent: None,
+                        });
+                    }
                 });
-            }
-        });
+            });
 
         if state.player.show_emote_panel {
             ui.add_space(6.0);
@@ -2677,7 +2711,6 @@ fn render_vod_info_tab_body(
                                         }
                                     }
                                 } else {
-                                    // Fallback while emotes are loading
                                     const FALLBACK_EMOTES: &[&str] = &[
                                         "[doge]", "[笑哭]", "[点赞]", "[妙啊]", "[吃瓜]", "[打call]",
                                         "[支持]", "[星星眼]", "[脱单doge]", "[滑稽]", "[喜极而泣]",
@@ -2701,10 +2734,18 @@ fn render_vod_info_tab_body(
         ui.add_space(6.0);
         // Place top scroll fade strictly aligned to the exact inner ScrollArea clip_rect & fade_alpha!
         let mut comment_clip = Rect::NOTHING;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let mut load_more_comments_trigger = false;
+        let scroll_out = egui::ScrollArea::vertical().id_salt("player_comments_scroll").show(ui, |ui| {
             comment_clip = ui.clip_rect();
             ui.add_space(26.0);
             let comments = state.player.comments.clone();
+            let my_mid = state.nav_user.mid;
+            let my_face = state.nav_user.face.clone();
+            let my_uname = if state.nav_user.uname.is_empty() {
+                "我".to_string()
+            } else {
+                state.nav_user.uname.clone()
+            };
             // Pre-blended OPAQUE thread color on `surface_container_low` -> ZERO overlap brightening!
             let thread_col = Md3Tokens::state_layer(
                 tokens.surface_container_low,
@@ -2713,18 +2754,39 @@ fn render_vod_info_tab_body(
             );
             let thread_stroke = Stroke::new(1.35_f32, thread_col);
 
+            let mut toggle_like_rpid: Option<i64> = None;
+            let mut toggle_dislike_rpid: Option<i64> = None;
+            let mut delete_rpid: Option<i64> = None;
+            let mut open_bv: Option<String> = None;
+            let mut toast_msg: Option<String> = None;
+
             for c in comments {
                 let avatar_tex = state.request_image(&c.avatar, ui.ctx());
                 let is_expanded = state.player.expanded_replies.contains_key(&c.rpid);
                 let is_loading_rep = state.player.loading_replies.contains(&c.rpid);
-                // Collapsed by default: only render threaded sub-replies AFTER user clicks "展开回复"!
-                let sub_list: Vec<bili_api::CommentItem> = if let Some(exp) = state.player.expanded_replies.get(&c.rpid) {
-                    exp.clone()
-                } else {
-                    Vec::new()
-                };
                 let reply_count = c.rcount.max(c.sub_replies.len() as i64);
-                let has_thread = is_expanded || reply_count > 0 || is_loading_rep;
+
+                // Default: automatically show the 1 most-liked sub-reply! Clicking "展开更多" loads all.
+                let sub_list: Vec<bili_api::CommentItem> =
+                    if let Some(exp) = state.player.expanded_replies.get(&c.rpid) {
+                        exp.clone()
+                    } else if let Some(top_sub) = c
+                        .sub_replies
+                        .iter()
+                        .max_by_key(|s| s.like_count)
+                        .cloned()
+                    {
+                        vec![top_sub]
+                    } else {
+                        Vec::new()
+                    };
+                let inline_replying_here = state
+                    .player
+                    .inline_reply_target
+                    .as_ref()
+                    .is_some_and(|(root, _, _)| *root == c.rpid);
+                let has_thread = is_expanded || !sub_list.is_empty() || reply_count > 0 || is_loading_rep || inline_replying_here;
+                let can_delete_root = my_mid > 0 && (c.mid == my_mid || (up_mid > 0 && my_mid == up_mid));
 
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
@@ -2740,7 +2802,7 @@ fn render_vod_info_tab_body(
                                 state.open_user_space(c.mid);
                             }
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .add(
                                             egui::Label::new(
@@ -2755,12 +2817,31 @@ fn render_vod_info_tab_body(
                                         state.open_user_space(c.mid);
                                     }
                                     if c.is_up {
-                                        ui.label(
-                                            RichText::new("UP")
-                                                .color(tokens.primary)
-                                                .strong()
-                                                .size(11.0),
-                                        );
+                                        egui::Frame::NONE
+                                            .fill(tokens.primary_container)
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("UP")
+                                                        .color(tokens.primary)
+                                                        .strong()
+                                                        .size(10.0),
+                                                );
+                                            });
+                                    }
+                                    if c.is_top {
+                                        egui::Frame::NONE
+                                            .fill(tokens.secondary_container)
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("置顶")
+                                                        .color(tokens.on_secondary_container)
+                                                        .size(10.0),
+                                                );
+                                            });
                                     }
                                     if !c.location.is_empty() {
                                         ui.label(
@@ -2771,37 +2852,138 @@ fn render_vod_info_tab_body(
                                     }
                                 });
                                 ui.add_space(2.0);
-                                ui.label(RichText::new(&c.message).size(13.0).color(tokens.on_surface));
+
+                                // Collapse comments longer than 40 characters until expanded
+                                let char_len = c.message.chars().count();
+                                let text_expanded = state.player.expanded_comment_texts.contains(&c.rpid);
+                                if char_len > 40 && !text_expanded {
+                                    let preview: String =
+                                        format!("{}…", c.message.chars().take(40).collect::<String>());
+                                    ui.label(RichText::new(preview).size(13.0).color(tokens.on_surface));
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new("展开")
+                                                    .size(12.0)
+                                                    .color(tokens.primary),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.player.expanded_comment_texts.insert(c.rpid);
+                                    }
+                                } else {
+                                    ui.label(RichText::new(&c.message).size(13.0).color(tokens.on_surface));
+                                    if char_len > 40
+                                        && ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new("收起")
+                                                        .size(12.0)
+                                                        .color(tokens.primary),
+                                                )
+                                                .sense(Sense::click()),
+                                            )
+                                            .clicked()
+                                    {
+                                        state.player.expanded_comment_texts.remove(&c.rpid);
+                                    }
+                                }
+
+                                // Highlighted callout box for links / phones / key points in comment
+                                render_extracted_highlights(
+                                    ui,
+                                    tokens,
+                                    &c.message,
+                                    &mut open_bv,
+                                    &mut toast_msg,
+                                );
+
+                                // "UP主觉得很赞" badge!
+                                if c.up_liked {
+                                    ui.add_space(4.0);
+                                    egui::Frame::NONE
+                                        .fill(tokens.primary_container)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(7, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("UP主觉得很赞")
+                                                    .size(10.5)
+                                                    .color(tokens.on_primary_container),
+                                            );
+                                        });
+                                }
+
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    // Like button
                                     if m3_icon_text_button(
                                         ui,
                                         tokens,
                                         M3Icon::ThumbUp,
                                         &format!("{}", c.like_count),
                                         c.is_liked,
-                                        "点赞评论",
+                                        if c.is_liked { "取消点赞" } else { "点赞评论" },
                                     )
                                     .clicked()
                                     {
-                                        state.send(AppCmd::LikeComment {
-                                            oid,
-                                            comment_type: 1,
-                                            rpid: c.rpid,
-                                            like: !c.is_liked,
-                                        });
+                                        toggle_like_rpid = Some(c.rpid);
                                     }
-                                    if ui.small_button("回复").clicked() {
-                                        state.player.reply_target =
-                                            Some((c.rpid, c.rpid, c.uname.clone()));
-                                        state.player.comment_input = format!("回复 @{} : ", c.uname);
+                                    // Dislike button
+                                    if m3_icon_button(
+                                        ui,
+                                        tokens,
+                                        M3Icon::ThumbDown,
+                                        c.is_disliked,
+                                        26.0,
+                                        if c.is_disliked { "取消点踩" } else { "点踩" },
+                                    )
+                                    .clicked()
+                                    {
+                                        toggle_dislike_rpid = Some(c.rpid);
                                     }
-                                    if c.mid == state.nav_user.mid && ui.small_button("删除").clicked() {
-                                        state.send(AppCmd::DeleteComment {
-                                            oid,
-                                            comment_type: 1,
-                                            rpid: c.rpid,
-                                        });
+                                    // Speech-bubble reply icon button -> opens inline pseudo-comment box!
+                                    let rep_active = state
+                                        .player
+                                        .inline_reply_target
+                                        .as_ref()
+                                        .is_some_and(|(r, p, _)| *r == c.rpid && *p == c.rpid);
+                                    if m3_icon_button(
+                                        ui,
+                                        tokens,
+                                        M3Icon::ChatBubble,
+                                        rep_active,
+                                        26.0,
+                                        "回复这条评论",
+                                    )
+                                    .clicked()
+                                    {
+                                        if rep_active {
+                                            state.player.inline_reply_target = None;
+                                            state.player.inline_reply_input.clear();
+                                        } else {
+                                            state.player.inline_reply_target =
+                                                Some((c.rpid, c.rpid, c.uname.clone()));
+                                            state.player.inline_reply_input.clear();
+                                            state.player.show_inline_emote = false;
+                                        }
+                                    }
+                                    // Trash delete button when permitted (author or video UP)
+                                    if can_delete_root
+                                        && m3_icon_button(
+                                            ui,
+                                            tokens,
+                                            M3Icon::Trash,
+                                            false,
+                                            26.0,
+                                            "删除评论",
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_rpid = Some(c.rpid);
                                     }
                                 });
                             });
@@ -2811,13 +2993,10 @@ fn render_vod_info_tab_body(
                         if has_thread {
                             let trunk_x = root_av_rect.center().x.round() + 0.5;
                             let trunk_top_y = root_av_rect.bottom() + 4.0;
-                            let mut l1_branches: Vec<(f32, f32)> = Vec::new(); // (cy, target_x)
+                            let mut l1_branches: Vec<(f32, f32)> = Vec::new();
                             let mut prev_l1_av: Option<(i64, Rect)> = None;
-                            let mut l2_group: Option<(f32, f32, Vec<(f32, f32)>)> = None; // (x, top_y, [(cy, target_x)])
+                            let mut l2_group: Option<(f32, f32, Vec<(f32, f32)>)> = None;
 
-                            // Paint a trunk + its curved branches with ZERO 1px left poke:
-                            // - The vertical trunk + final branch are drawn as ONE continuous polyline!
-                            // - Intermediate branches start cleanly from the trunk center along the quarter-arc.
                             let flush_trunk_and_branches =
                                 |painter: &egui::Painter, x: f32, top_y: f32, branches: &[(f32, f32)]| {
                                     if branches.is_empty() {
@@ -2833,7 +3012,6 @@ fn render_vod_info_tab_body(
                                             }
                                             pts.push(pos2(x, cy - r));
                                         } else {
-                                            // Start slightly along the curve so the cap never pokes left of `x`
                                             pts.push(pos2(x, cy - r));
                                         }
                                         for k in 1..=8 {
@@ -2846,9 +3024,10 @@ fn render_vod_info_tab_body(
                                     }
                                 };
 
-                            ui.add_space(6.0);
+                            if !sub_list.is_empty() {
+                                ui.add_space(6.0);
+                            }
                             for sub in &sub_list {
-                                // Detect nested reply-to-reply: parent points to another reply in this thread
                                 let is_nested = sub.parent != 0
                                     && sub.parent != c.rpid
                                     && (sub.message.starts_with("回复 @")
@@ -2856,6 +3035,8 @@ fn render_vod_info_tab_body(
                                 let indent_px = if is_nested { 50.0 } else { 30.0 };
                                 let sub_tex = state.request_image(&sub.avatar, ui.ctx());
                                 let mut sub_av_rect = Rect::NOTHING;
+                                let can_delete_sub =
+                                    my_mid > 0 && (sub.mid == my_mid || (up_mid > 0 && my_mid == up_mid));
 
                                 ui.horizontal_top(|ui| {
                                     ui.add_space(indent_px);
@@ -2866,7 +3047,7 @@ fn render_vod_info_tab_body(
                                         state.open_user_space(sub.mid);
                                     }
                                     ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             if ui
                                                 .add(
                                                     egui::Label::new(
@@ -2881,39 +3062,152 @@ fn render_vod_info_tab_body(
                                                 state.open_user_space(sub.mid);
                                             }
                                             if sub.is_up {
-                                                ui.label(
-                                                    RichText::new("UP")
-                                                        .color(tokens.primary)
-                                                        .strong()
-                                                        .size(10.5),
-                                                );
+                                                egui::Frame::NONE
+                                                    .fill(tokens.primary_container)
+                                                    .corner_radius(CornerRadius::same(4))
+                                                    .inner_margin(egui::Margin::symmetric(4, 1))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new("UP")
+                                                                .color(tokens.primary)
+                                                                .strong()
+                                                                .size(9.5),
+                                                        );
+                                                    });
+                                            }
+                                            if sub.up_liked {
+                                                egui::Frame::NONE
+                                                    .fill(tokens.primary_container)
+                                                    .corner_radius(CornerRadius::same(4))
+                                                    .inner_margin(egui::Margin::symmetric(5, 1))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new("UP主觉得很赞")
+                                                                .size(9.5)
+                                                                .color(tokens.on_primary_container),
+                                                        );
+                                                    });
                                             }
                                         });
-                                        ui.label(
-                                            RichText::new(&sub.message)
-                                                .size(12.5)
-                                                .color(tokens.on_surface),
-                                        );
-                                        ui.horizontal(|ui| {
+                                        // Collapse long sub-replies (>40 chars)
+                                        let sub_chars = sub.message.chars().count();
+                                        let sub_exp = state.player.expanded_comment_texts.contains(&sub.rpid);
+                                        if sub_chars > 40 && !sub_exp {
+                                            let prev: String = format!(
+                                                "{}…",
+                                                sub.message.chars().take(40).collect::<String>()
+                                            );
+                                            ui.label(
+                                                RichText::new(prev)
+                                                    .size(12.5)
+                                                    .color(tokens.on_surface),
+                                            );
                                             if ui
-                                                .small_button(format!(
-                                                    "{}{}",
-                                                    if sub.is_liked { "已赞 " } else { "赞 " },
-                                                    sub.like_count
-                                                ))
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new("展开")
+                                                            .size(11.5)
+                                                            .color(tokens.primary),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                )
                                                 .clicked()
                                             {
-                                                state.send(AppCmd::LikeComment {
-                                                    oid,
-                                                    comment_type: 1,
-                                                    rpid: sub.rpid,
-                                                    like: !sub.is_liked,
-                                                });
+                                                state.player.expanded_comment_texts.insert(sub.rpid);
                                             }
-                                            if ui.small_button("回复").clicked() {
-                                                state.player.reply_target =
-                                                    Some((c.rpid, sub.rpid, sub.uname.clone()));
-                                                state.player.comment_input = format!("回复 @{} : ", sub.uname);
+                                        } else {
+                                            ui.label(
+                                                RichText::new(&sub.message)
+                                                    .size(12.5)
+                                                    .color(tokens.on_surface),
+                                            );
+                                            if sub_chars > 40
+                                                && ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            RichText::new("收起")
+                                                                .size(11.5)
+                                                                .color(tokens.primary),
+                                                        )
+                                                        .sense(Sense::click()),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                state.player.expanded_comment_texts.remove(&sub.rpid);
+                                            }
+                                        }
+                                        render_extracted_highlights(
+                                            ui,
+                                            tokens,
+                                            &sub.message,
+                                            &mut open_bv,
+                                            &mut toast_msg,
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            if m3_icon_text_button(
+                                                ui,
+                                                tokens,
+                                                M3Icon::ThumbUp,
+                                                &format!("{}", sub.like_count),
+                                                sub.is_liked,
+                                                "点赞回复",
+                                            )
+                                            .clicked()
+                                            {
+                                                toggle_like_rpid = Some(sub.rpid);
+                                            }
+                                            if m3_icon_button(
+                                                ui,
+                                                tokens,
+                                                M3Icon::ThumbDown,
+                                                sub.is_disliked,
+                                                24.0,
+                                                "点踩",
+                                            )
+                                            .clicked()
+                                            {
+                                                toggle_dislike_rpid = Some(sub.rpid);
+                                            }
+                                            let sub_rep_active = state
+                                                .player
+                                                .inline_reply_target
+                                                .as_ref()
+                                                .is_some_and(|(r, p, _)| *r == c.rpid && *p == sub.rpid);
+                                            if m3_icon_button(
+                                                ui,
+                                                tokens,
+                                                M3Icon::ChatBubble,
+                                                sub_rep_active,
+                                                24.0,
+                                                "回复这条评论",
+                                            )
+                                            .clicked()
+                                            {
+                                                if sub_rep_active {
+                                                    state.player.inline_reply_target = None;
+                                                    state.player.inline_reply_input.clear();
+                                                } else {
+                                                    state.player.inline_reply_target =
+                                                        Some((c.rpid, sub.rpid, sub.uname.clone()));
+                                                    state.player.inline_reply_input =
+                                                        format!("回复 @{} : ", sub.uname);
+                                                    state.player.show_inline_emote = false;
+                                                }
+                                            }
+                                            if can_delete_sub
+                                                && m3_icon_button(
+                                                    ui,
+                                                    tokens,
+                                                    M3Icon::Trash,
+                                                    false,
+                                                    24.0,
+                                                    "删除评论",
+                                                )
+                                                .clicked()
+                                            {
+                                                delete_rpid = Some(sub.rpid);
                                             }
                                         });
                                     });
@@ -2953,64 +3247,227 @@ fn render_vod_info_tab_body(
                                 flush_trunk_and_branches(ui.painter(), ox, ot, &list);
                             }
 
-                            // Expand / Load more / Collapse sub-replies controls
-                            ui.horizontal(|ui| {
-                                ui.add_space(30.0);
-                                if is_loading_rep {
-                                    let (lr, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                                    draw_m3_polygon_loader(
-                                        ui.ctx(),
-                                        ui.painter(),
-                                        Id::new(("sub-rep-poly", c.rpid)),
-                                        lr.center(),
-                                        7.5,
-                                        ui.ctx().input(|i| i.time as f32),
-                                        tokens.primary,
-                                    );
-                                    ui.label(RichText::new("正在加载回复...").size(12.0).color(tokens.on_surface_variant));
-                                    ui.ctx().request_repaint();
-                                } else if !is_expanded && reply_count > 0 {
-                                    if m3_button(
-                                        ui,
-                                        tokens,
-                                        &format!("展开 {} 条回复", reply_count),
-                                        M3BtnVariant::Text,
-                                    )
-                                    .clicked()
-                                    {
-                                        state.player.loading_replies.insert(c.rpid);
-                                        state.send(AppCmd::LoadSubReplies {
-                                            oid,
-                                            comment_type: 1,
-                                            root_rpid: c.rpid,
-                                            page: 1,
-                                        });
-                                    }
-                                } else if is_expanded {
-                                    let has_more = state
-                                        .player
-                                        .reply_has_more
-                                        .get(&c.rpid)
-                                        .copied()
-                                        .unwrap_or(false);
-                                    if has_more
-                                        && m3_button(ui, tokens, "加载更多回复", M3BtnVariant::Text).clicked()
-                                    {
-                                        let next_pg =
-                                            state.player.reply_pages.get(&c.rpid).copied().unwrap_or(1) + 1;
-                                        state.player.loading_replies.insert(c.rpid);
-                                        state.send(AppCmd::LoadSubReplies {
-                                            oid,
-                                            comment_type: 1,
-                                            root_rpid: c.rpid,
-                                            page: next_pg,
-                                        });
-                                    }
-                                    if m3_button(ui, tokens, "收起回复", M3BtnVariant::Text).clicked() {
-                                        state.player.expanded_replies.remove(&c.rpid);
+                            // Inline pseudo-comment composer card right inside this comment thread!
+                            if let Some((root_id, parent_id, target_name)) =
+                                state.player.inline_reply_target.clone()
+                            {
+                                if root_id == c.rpid {
+                                    let mut composer_av_rect = Rect::NOTHING;
+                                    ui.add_space(4.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.add_space(30.0);
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let my_tex = state.request_image(&my_face, ui.ctx());
+                                        let av_r = paint_circle_avatar(ui, tokens, my_tex, 22.0, &my_uname);
+                                        composer_av_rect = av_r.rect;
+                                        egui::Frame::NONE
+                                            .fill(tokens.surface_container)
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(
+                                                    tokens.primary.r(),
+                                                    tokens.primary.g(),
+                                                    tokens.primary.b(),
+                                                    95,
+                                                ),
+                                            ))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new(format!("回复 @{}", target_name))
+                                                        .size(11.0)
+                                                        .color(tokens.primary),
+                                                );
+                                                ui.add_space(3.0);
+                                                let ed = ui.add(
+                                                    egui::TextEdit::multiline(
+                                                        &mut state.player.inline_reply_input,
+                                                    )
+                                                    .desired_rows(2)
+                                                    .desired_width(ui.available_width())
+                                                    .hint_text("写下你的回复..."),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    if m3_icon_button(
+                                                        ui,
+                                                        tokens,
+                                                        M3Icon::Emote,
+                                                        state.player.show_inline_emote,
+                                                        24.0,
+                                                        "插入表情",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        state.player.show_inline_emote =
+                                                            !state.player.show_inline_emote;
+                                                        if state.player.show_inline_emote
+                                                            && state.player.emotes.is_empty()
+                                                        {
+                                                            state.send(AppCmd::LoadEmotes);
+                                                        }
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            let ctrl_enter = ed.has_focus()
+                                                                && ui.input(|i| {
+                                                                    i.modifiers.ctrl
+                                                                        && i.key_pressed(
+                                                                            egui::Key::Enter,
+                                                                        )
+                                                                });
+                                                            if (ctrl_enter
+                                                                || m3_button(
+                                                                    ui,
+                                                                    tokens,
+                                                                    "发送",
+                                                                    M3BtnVariant::Filled,
+                                                                )
+                                                                .clicked())
+                                                                && !state
+                                                                    .player
+                                                                    .inline_reply_input
+                                                                    .trim()
+                                                                    .is_empty()
+                                                                && oid > 0
+                                                            {
+                                                                let msg = state
+                                                                    .player
+                                                                    .inline_reply_input
+                                                                    .trim()
+                                                                    .to_string();
+                                                                state.player.inline_reply_input.clear();
+                                                                state.player.inline_reply_target = None;
+                                                                state.player.show_inline_emote = false;
+                                                                state.send(AppCmd::PostComment {
+                                                                    oid,
+                                                                    comment_type: 1,
+                                                                    message: msg,
+                                                                    root: Some(root_id),
+                                                                    parent: Some(parent_id),
+                                                                });
+                                                            }
+                                                            if m3_button(
+                                                                ui,
+                                                                tokens,
+                                                                "取消",
+                                                                M3BtnVariant::Text,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                state.player.inline_reply_target = None;
+                                                                state.player.inline_reply_input.clear();
+                                                                state.player.show_inline_emote = false;
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                if state.player.show_inline_emote {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for em in [
+                                                            "[doge]", "[笑哭]", "[点赞]", "[妙啊]",
+                                                            "[吃瓜]", "[打call]", "[支持]", "[滑稽]",
+                                                        ] {
+                                                            if ui.small_button(em).clicked() {
+                                                                state
+                                                                    .player
+                                                                    .inline_reply_input
+                                                                    .push_str(em);
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                    });
+                                    if composer_av_rect.is_positive() {
+                                        l1_branches.push((
+                                            composer_av_rect.center().y,
+                                            composer_av_rect.left() - 3.0,
+                                        ));
                                     }
                                 }
-                            });
+                            }
+
+                            // Expand more / Load more / Collapse sub-replies controls
+                            let remaining_when_collapsed =
+                                reply_count.saturating_sub(sub_list.len() as i64);
+                            if is_loading_rep || (!is_expanded && remaining_when_collapsed > 0) || is_expanded {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(30.0);
+                                    if is_loading_rep {
+                                        let (lr, _) =
+                                            ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                                        draw_m3_polygon_loader(
+                                            ui.ctx(),
+                                            ui.painter(),
+                                            Id::new(("sub-rep-poly", c.rpid)),
+                                            lr.center(),
+                                            7.5,
+                                            ui.ctx().input(|i| i.time as f32),
+                                            tokens.primary,
+                                        );
+                                        ui.label(
+                                            RichText::new("正在加载回复...")
+                                                .size(12.0)
+                                                .color(tokens.on_surface_variant),
+                                        );
+                                        ui.ctx().request_repaint();
+                                    } else if !is_expanded && remaining_when_collapsed > 0 {
+                                        if m3_button(
+                                            ui,
+                                            tokens,
+                                            &format!("展开更多 {} 条回复", remaining_when_collapsed),
+                                            M3BtnVariant::Text,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.player.loading_replies.insert(c.rpid);
+                                            state.send(AppCmd::LoadSubReplies {
+                                                oid,
+                                                comment_type: 1,
+                                                root_rpid: c.rpid,
+                                                page: 1,
+                                            });
+                                        }
+                                    } else if is_expanded {
+                                        let has_more = state
+                                            .player
+                                            .reply_has_more
+                                            .get(&c.rpid)
+                                            .copied()
+                                            .unwrap_or(false);
+                                        if has_more
+                                            && m3_button(ui, tokens, "加载更多回复", M3BtnVariant::Text)
+                                                .clicked()
+                                        {
+                                            let next_pg = state
+                                                .player
+                                                .reply_pages
+                                                .get(&c.rpid)
+                                                .copied()
+                                                .unwrap_or(1)
+                                                + 1;
+                                            state.player.loading_replies.insert(c.rpid);
+                                            state.send(AppCmd::LoadSubReplies {
+                                                oid,
+                                                comment_type: 1,
+                                                root_rpid: c.rpid,
+                                                page: next_pg,
+                                            });
+                                        }
+                                        if m3_button(ui, tokens, "收起回复", M3BtnVariant::Text).clicked()
+                                        {
+                                            state.player.expanded_replies.remove(&c.rpid);
+                                        }
+                                    }
+                                });
+                            }
 
                             flush_trunk_and_branches(
                                 ui.painter(),
@@ -3022,7 +3479,56 @@ fn render_vod_info_tab_body(
                     });
                 ui.add_space(6.0);
             }
+
+            if state.player.loading_more_comments {
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(120.0, 34.0), Sense::hover());
+                    draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new("comments-more-poly"),
+                        r.center(),
+                        11.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.ctx().request_repaint();
+                });
+            } else if !state.player.comment_is_end && !state.player.comments.is_empty() {
+                ui.add_space(16.0);
+            }
+
+            if let Some(rpid) = toggle_like_rpid {
+                state.toggle_comment_like(oid, 1, rpid);
+            }
+            if let Some(rpid) = toggle_dislike_rpid {
+                state.toggle_comment_dislike(oid, 1, rpid);
+            }
+            if let Some(rpid) = delete_rpid {
+                state.delete_comment_item(oid, 1, rpid);
+            }
+            if let Some(bv) = open_bv {
+                state.open_video(bv, 0);
+            }
+            if let Some(t) = toast_msg {
+                state.show_toast(t);
+            }
         });
+
+        // Auto-load next page of comments when scrolled near bottom
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if max_scroll > 40.0
+            && scroll_out.state.offset.y >= max_scroll - 160.0
+            && !state.player.comment_is_end
+            && !state.player.loading_more_comments
+            && !state.player.comments.is_empty()
+        {
+            load_more_comments_trigger = true;
+        }
+        if load_more_comments_trigger {
+            state.load_comments(oid, 1, state.player.comment_mode, false);
+        }
+
         if comment_clip.is_positive() {
             crate::ui::paint_top_scroll_fade_alpha(
                 ui.painter(),
@@ -3073,27 +3579,60 @@ fn render_live_side_panel(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
     }
     ui.separator();
 
-    // Real-time live chat list
+    // Real-time live chat list (with circular user avatars!)
     egui::ScrollArea::vertical()
+        .id_salt("live_chat_scroll")
         .stick_to_bottom(true)
         .max_height((ui.available_height() - 44.0).max(120.0))
         .show(ui, |ui| {
             let chat = state.player.live_chat.clone();
             for m in chat {
-                ui.horizontal_wrapped(|ui| {
-                    if m.is_admin {
-                        ui.label(RichText::new("[房管]").color(Color32::from_rgb(0xF5, 0x9E, 0x0B)).strong());
+                let face_tex = if !m.face.is_empty() {
+                    state.request_image(&m.face, ui.ctx())
+                } else {
+                    None
+                };
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if paint_circle_avatar(ui, tokens, face_tex, 22.0, &m.uname).clicked() && m.uid > 0 {
+                        state.open_user_space(m.uid);
                     }
-                    if !m.medal_name.is_empty() {
-                        ui.label(
-                            RichText::new(format!("[{} {}]", m.medal_name, m.medal_level))
-                                .color(color_from_u32(m.medal_color, 255))
-                                .size(11.5),
-                        );
-                    }
-                    ui.label(RichText::new(format!("{}: ", m.uname)).strong().color(tokens.primary));
-                    ui.label(&m.text);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if m.is_admin {
+                            ui.label(
+                                RichText::new("[房管]")
+                                    .color(Color32::from_rgb(0xF5, 0x9E, 0x0B))
+                                    .strong()
+                                    .size(11.5),
+                            );
+                        }
+                        if !m.medal_name.is_empty() {
+                            ui.label(
+                                RichText::new(format!("[{} {}]", m.medal_name, m.medal_level))
+                                    .color(color_from_u32(m.medal_color, 255))
+                                    .size(11.0),
+                            );
+                        }
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}:", m.uname))
+                                        .strong()
+                                        .size(12.5)
+                                        .color(tokens.primary),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                            && m.uid > 0
+                        {
+                            state.open_user_space(m.uid);
+                        }
+                        ui.label(RichText::new(&m.text).size(12.5).color(tokens.on_surface));
+                    });
                 });
+                ui.add_space(4.0);
             }
         });
 

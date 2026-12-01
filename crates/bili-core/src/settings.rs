@@ -154,7 +154,7 @@ impl Default for AppSettings {
             ui_font_family: String::new(),
             ui_font_size_percent: 100,
             ui_scale_percent: 100,
-            wheel_speed_percent: 250,
+            wheel_speed_percent: 150,
             card_columns: 0,
             open_links_in_external_browser: true,
             remember_main_window_placement: true,
@@ -230,7 +230,7 @@ impl AppSettings {
 
     pub fn sanitize(&mut self) {
         self.ui_scale_percent = self.ui_scale_percent.clamp(80, 150);
-        self.wheel_speed_percent = self.wheel_speed_percent.clamp(100, 500);
+        self.wheel_speed_percent = self.wheel_speed_percent.clamp(50, 500);
         if self.card_columns != 0 {
             self.card_columns = self.card_columns.clamp(2, 8);
         }

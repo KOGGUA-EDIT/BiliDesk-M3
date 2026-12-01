@@ -139,10 +139,20 @@ fn parse_live_danmu_json(v: &Value) -> Option<LiveDanmakuMessage> {
         .and_then(|x| x.as_i64())
         .unwrap_or(0) as i32;
 
+    // Bilibili live WS proto v3 embeds sender avatar in info[0][15].user.base.face
+    let face = meta
+        .and_then(|m| m.get(15))
+        .and_then(|obj| obj.get("user"))
+        .and_then(|u| u.get("base"))
+        .map(|b| norm_url(&val_str(b, "face")))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+
     Some(LiveDanmakuMessage {
         text: text.chars().take(100).collect(),
         uname,
         uid,
+        face,
         mode,
         color,
         is_admin,
@@ -394,6 +404,71 @@ impl BiliClient {
             token,
             hosts,
         })
+    }
+
+    /// Fetch recent live room chat history (includes user avatars when available).
+    pub async fn get_live_danmaku_history(&self, room_id: i64) -> Result<Vec<LiveDanmakuMessage>> {
+        let referer = format!("https://live.bilibili.com/{}", room_id);
+        let data = self
+            .get_json(
+                "https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory",
+                &[("roomid".into(), room_id.to_string())],
+                false,
+                true,
+                &referer,
+                "data",
+            )
+            .await?;
+        let arr = data
+            .get("room")
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr
+            .iter()
+            .filter_map(|m| {
+                let text = val_str(m, "text");
+                if text.trim().is_empty() {
+                    return None;
+                }
+                let uid = val_i64(m, "uid");
+                let uname = val_str(m, "nickname");
+                let face = m
+                    .get("user")
+                    .and_then(|u| u.get("base"))
+                    .map(|b| norm_url(&val_str(b, "face")))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_default();
+                let is_admin = val_i64(m, "isadmin") == 1;
+                let medal_arr = m.get("medal").and_then(|x| x.as_array());
+                let medal_level = medal_arr
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.as_i64())
+                    .unwrap_or(0) as i32;
+                let medal_name = medal_arr
+                    .and_then(|a| a.get(1))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let medal_color = medal_arr
+                    .and_then(|a| a.get(4))
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0x66CCFF) as u32;
+                Some(LiveDanmakuMessage {
+                    text,
+                    uname,
+                    uid,
+                    face,
+                    mode: 1,
+                    color: 0xFFFFFF,
+                    is_admin,
+                    user_level: 0,
+                    medal_name,
+                    medal_level,
+                    medal_color,
+                })
+            })
+            .collect())
     }
 
     pub async fn send_live_danmaku(&self, real_room_id: i64, msg: &str) -> Result<()> {

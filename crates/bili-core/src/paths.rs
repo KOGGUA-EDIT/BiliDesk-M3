@@ -53,6 +53,12 @@ impl AppPaths {
         let _ = fs::create_dir_all(&dir);
         dir
     }
+
+    pub fn image_cache_dir(&self) -> PathBuf {
+        let dir = self.cache_dir.join("imgcache");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
 }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
