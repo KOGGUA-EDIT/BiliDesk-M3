@@ -176,16 +176,14 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             vec2(26.0, 26.0),
                         );
                         if let Some(tid) = state.request_image(&up.face, ui.ctx()) {
+                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, av_rect);
                             ui.painter().add(egui::Shape::Rect(
                                 egui::epaint::RectShape::filled(
                                     av_rect,
                                     CornerRadius::same(13),
                                     egui::Color32::WHITE,
                                 )
-                                .with_texture(
-                                    tid,
-                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                ),
+                                .with_texture(tid, uv),
                             ));
                         } else {
                             ui.painter().circle_filled(av_rect.center(), 13.0, tokens.surface_container_high);
@@ -219,6 +217,14 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                 }
 
                 if let Some(next_mid) = pick_mid {
+                    if let Some(m) = next_mid {
+                        // Mark this UP's dynamic update dot as read immediately when opened!
+                        for u in &mut state.dynamic_ups {
+                            if u.mid == m {
+                                u.has_update = false;
+                            }
+                        }
+                    }
                     state.dynamic_slide_dir = if next_mid.is_none() { -1.0 } else { 1.0 };
                     state.dynamic_selected_mid = next_mid;
                     state.dynamic_items.clear();

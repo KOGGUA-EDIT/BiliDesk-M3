@@ -2653,29 +2653,44 @@ fn render_vod_info_tab_body(
                             });
                         });
 
-                        // YouTube-style threaded sub-replies (with curved L-connectors & nested reply-to-reply!)
+                        // YouTube-style threaded sub-replies (continuous single-stroke trunks + pixel-aligned arcs!)
                         if has_thread {
-                            let trunk_x = root_av_rect.center().x;
+                            let trunk_x = root_av_rect.center().x.round() + 0.5;
                             let trunk_top_y = root_av_rect.bottom() + 4.0;
-                            let mut last_branch_y = trunk_top_y;
+                            let mut l1_branches: Vec<(f32, f32)> = Vec::new(); // (cy, target_x)
                             let mut prev_l1_av: Option<(i64, Rect)> = None;
-                            let mut prev_l2_last_y: Option<(f32, f32, f32)> = None; // (x, top_y, bottom_y)
+                            let mut l2_group: Option<(f32, f32, Vec<(f32, f32)>)> = None; // (x, top_y, [(cy, target_x)])
 
-                            // Helper to paint a smooth rounded L-branch from pure-vertical tangent at (x, y - r)
-                            // to (target_x, y). Vertical lead-in prevents PathShape start-cap from poking 1px left!
-                            let paint_curved_branch = |painter: &egui::Painter, x: f32, target_x: f32, y: f32| -> f32 {
-                                let r = 8.0_f32.min((target_x - x).max(2.0) * 0.6);
-                                let mut pts = Vec::with_capacity(11);
-                                pts.push(pos2(x, y - r - 0.5));
-                                pts.push(pos2(x, y - r));
-                                for k in 1..=8 {
-                                    let a = std::f32::consts::PI - (k as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
-                                    pts.push(pos2(x + r + a.cos() * r, (y - r) + a.sin() * r));
-                                }
-                                pts.push(pos2(target_x, y));
-                                painter.add(egui::Shape::line(pts, thread_stroke));
-                                y - r
-                            };
+                            // Paint a trunk + its curved branches with ZERO 1px left poke:
+                            // - The vertical trunk + final branch are drawn as ONE continuous polyline!
+                            // - Intermediate branches start cleanly from the trunk center along the quarter-arc.
+                            let flush_trunk_and_branches =
+                                |painter: &egui::Painter, x: f32, top_y: f32, branches: &[(f32, f32)]| {
+                                    if branches.is_empty() {
+                                        return;
+                                    }
+                                    let last_idx = branches.len() - 1;
+                                    for (i, &(cy, target_x)) in branches.iter().enumerate() {
+                                        let r = 8.0_f32.min((target_x - x).max(2.0) * 0.6);
+                                        let mut pts = Vec::with_capacity(12);
+                                        if i == last_idx {
+                                            if top_y < cy - r {
+                                                pts.push(pos2(x, top_y));
+                                            }
+                                            pts.push(pos2(x, cy - r));
+                                        } else {
+                                            // Start slightly along the curve so the cap never pokes left of `x`
+                                            pts.push(pos2(x, cy - r));
+                                        }
+                                        for k in 1..=8 {
+                                            let a = std::f32::consts::PI
+                                                - (k as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
+                                            pts.push(pos2(x + r + a.cos() * r, (cy - r) + a.sin() * r));
+                                        }
+                                        pts.push(pos2(target_x, cy));
+                                        painter.add(egui::Shape::line(pts, thread_stroke));
+                                    }
+                                };
 
                             ui.add_space(6.0);
                             for sub in &sub_list {
@@ -2751,46 +2766,37 @@ fn render_vod_info_tab_body(
                                 });
 
                                 let cy = sub_av_rect.center().y;
+                                let target_x = sub_av_rect.left() - 3.0;
                                 if is_nested {
                                     if let Some((_, p_rect)) = prev_l1_av {
-                                        let sub_x = p_rect.center().x;
+                                        let sub_x = p_rect.center().x.round() + 0.5;
                                         let sub_top = p_rect.bottom() + 2.0;
-                                        let join_y = paint_curved_branch(ui.painter(), sub_x, sub_av_rect.left() - 3.0, cy);
-                                        match prev_l2_last_y {
-                                            Some((x, t, b)) if (x - sub_x).abs() < 1.0 => {
-                                                prev_l2_last_y = Some((x, t, b.max(join_y)));
+                                        match &mut l2_group {
+                                            Some((x, _, list)) if (*x - sub_x).abs() < 1.0 => {
+                                                list.push((cy, target_x));
                                             }
                                             _ => {
-                                                if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
-                                                    if ob > ot {
-                                                        ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
-                                                    }
+                                                if let Some((ox, ot, list)) = l2_group.take() {
+                                                    flush_trunk_and_branches(ui.painter(), ox, ot, &list);
                                                 }
-                                                prev_l2_last_y = Some((sub_x, sub_top, join_y));
+                                                l2_group = Some((sub_x, sub_top, vec![(cy, target_x)]));
                                             }
                                         }
                                     } else {
-                                        let join_y = paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
-                                        last_branch_y = last_branch_y.max(join_y);
+                                        l1_branches.push((cy, target_x));
                                     }
                                 } else {
-                                    // Flush previous L2 vertical trunk before starting a new L1 node
-                                    if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
-                                        if ob > ot {
-                                            ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
-                                        }
+                                    if let Some((ox, ot, list)) = l2_group.take() {
+                                        flush_trunk_and_branches(ui.painter(), ox, ot, &list);
                                     }
-                                    let join_y = paint_curved_branch(ui.painter(), trunk_x, sub_av_rect.left() - 3.0, cy);
-                                    last_branch_y = last_branch_y.max(join_y);
+                                    l1_branches.push((cy, target_x));
                                     prev_l1_av = Some((sub.rpid, sub_av_rect));
                                 }
                                 ui.add_space(4.0);
                             }
 
-                            if let Some((ox, ot, ob)) = prev_l2_last_y.take() {
-                                if ob > ot {
-                                    ui.painter().line_segment([pos2(ox, ot), pos2(ox, ob)], thread_stroke);
-                                }
+                            if let Some((ox, ot, list)) = l2_group.take() {
+                                flush_trunk_and_branches(ui.painter(), ox, ot, &list);
                             }
 
                             // Expand / Load more / Collapse sub-replies controls
@@ -2852,12 +2858,12 @@ fn render_vod_info_tab_body(
                                 }
                             });
 
-                            if last_branch_y > trunk_top_y {
-                                ui.painter().line_segment(
-                                    [pos2(trunk_x, trunk_top_y), pos2(trunk_x, last_branch_y)],
-                                    thread_stroke,
-                                );
-                            }
+                            flush_trunk_and_branches(
+                                ui.painter(),
+                                trunk_x,
+                                trunk_top_y,
+                                &l1_branches,
+                            );
                         }
                     });
                 ui.add_space(6.0);

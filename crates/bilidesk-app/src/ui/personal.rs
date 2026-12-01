@@ -763,11 +763,12 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                     );
                     ui.ctx().request_repaint();
                 } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("im_chat_msgs")
+                let scroll_out = egui::ScrollArea::vertical()
+                    .id_salt(("im_chat_msgs", state.im_selected_talker))
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        ui.add_space(6.0);
                         let msgs = state.im_messages.clone();
                         for m in msgs {
                             let is_me = m.sender_uid == my_uid;
@@ -829,21 +830,33 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                             let _ = open::that(img_url);
                                                         }
                                                     } else {
-                                                        ui.label("图片加载中...");
+                                                        // Fixed-size placeholder prevents scroll jump/flicker when image arrives!
+                                                        let (pr, _) = ui.allocate_exact_size(vec2(220.0, 150.0), Sense::hover());
+                                                        ui.painter().rect_filled(pr, CornerRadius::same(10), tokens.surface_container_high);
+                                                        ui.painter().text(
+                                                            pr.center(),
+                                                            egui::Align2::CENTER_CENTER,
+                                                            "图片加载中...",
+                                                            FontId::proportional(12.0),
+                                                            tokens.on_surface_variant,
+                                                        );
                                                     }
                                                 } else if !m.share_title.is_empty()
                                                     || m.share_bvid.is_some()
                                                     || m.share_thumb.is_some()
                                                 {
-                                                    // Shared video / dynamic card
+                                                    // Shared video / dynamic card (fixed thumb height prevents jump!)
                                                     if let Some(ref thumb) = m.share_thumb {
                                                         if let Some(tid) = state.request_image(thumb, ui.ctx()) {
                                                             ui.add(
                                                                 egui::Image::new((tid, vec2(210.0, 118.0)))
                                                                     .corner_radius(CornerRadius::same(8)),
                                                             );
-                                                            ui.add_space(4.0);
+                                                        } else {
+                                                            let (pr, _) = ui.allocate_exact_size(vec2(210.0, 118.0), Sense::hover());
+                                                            ui.painter().rect_filled(pr, CornerRadius::same(8), tokens.surface_container_high);
                                                         }
+                                                        ui.add_space(4.0);
                                                     }
                                                     if !m.share_title.is_empty() {
                                                         ui.label(
@@ -896,8 +909,15 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                             ui.add_space(6.0);
                         }
                     });
+                    // Only show top fade when actually scrolled down -> short chats NEVER get obscured!
+                    let fade_alpha = (scroll_out.state.offset.y / 24.0).clamp(0.0, 1.0);
+                    crate::ui::paint_top_scroll_fade_alpha(
+                        ui.painter(),
+                        chat_rect,
+                        tokens.surface,
+                        fade_alpha,
+                    );
                 }
-                paint_top_scroll_fade(ui.painter(), chat_rect, tokens.surface);
             });
 
             // Always pinned to the bottom of the right pane!
@@ -1232,9 +1252,31 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     });
     ui.add_space(10.0);
 
+    let owner_face = state
+        .space_user
+        .as_ref()
+        .map(|u| u.face.clone())
+        .unwrap_or_default();
+    let owner_name = state
+        .space_user
+        .as_ref()
+        .map(|u| u.name.clone())
+        .unwrap_or_default();
+
     egui::ScrollArea::vertical().show(ui, |ui| match state.space_tab {
         0 => {
-            let vids = state.space_videos.clone();
+            let mut vids = state.space_videos.clone();
+            for v in &mut vids {
+                if v.author_face.is_empty() && !owner_face.is_empty() {
+                    v.author_face = owner_face.clone();
+                }
+                if v.author_name.is_empty() && !owner_name.is_empty() {
+                    v.author_name = owner_name.clone();
+                }
+                if v.author_mid == 0 {
+                    v.author_mid = mid;
+                }
+            }
             render_video_grid(state, ui, tokens, &vids, false);
             ui.horizontal(|ui| {
                 if state.space_video_page > 1 && ui.button("上一页").clicked() {
@@ -1266,26 +1308,56 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
             for d in items {
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(10.0)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(12.0)
                     .show(ui, |ui| {
                         ui.label(RichText::new(&d.pub_time).size(11.5).color(tokens.on_surface_variant));
                         if !d.text.is_empty() {
+                            ui.add_space(4.0);
                             ui.label(&d.text);
                         }
+                        if !d.images.is_empty() {
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                for img_url in d.images.iter().take(9) {
+                                    if let Some(tid) = state.request_image(img_url, ui.ctx()) {
+                                        let (ir, iresp) = ui.allocate_exact_size(vec2(132.0, 132.0), Sense::click());
+                                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
+                                        ui.painter().add(egui::Shape::Rect(
+                                            egui::epaint::RectShape::filled(ir, CornerRadius::same(10), Color32::WHITE)
+                                                .with_texture(tid, uv),
+                                        ));
+                                        if iresp.on_hover_text("点击在浏览器查看原图").clicked() {
+                                            let _ = open::that(img_url);
+                                        }
+                                    } else {
+                                        let (ir, _) = ui.allocate_exact_size(vec2(132.0, 132.0), Sense::hover());
+                                        ui.painter().rect_filled(ir, CornerRadius::same(10), tokens.surface_container_high);
+                                    }
+                                }
+                            });
+                        }
                         if let Some(ref v) = d.video {
-                            if ui.button(format!("▶ {}", v.title)).clicked() {
-                                state.open_video(v.bvid.clone(), v.cid);
+                            if !v.bvid.is_empty() || !v.title.is_empty() {
+                                ui.add_space(6.0);
+                                let lbl = if v.title.is_empty() { "播放关联视频" } else { v.title.as_str() };
+                                if m3_icon_text_button(ui, tokens, M3Icon::Play, lbl, false, "播放视频").clicked()
+                                    && !v.bvid.is_empty()
+                                {
+                                    state.open_video(v.bvid.clone(), v.cid);
+                                }
                             }
                         }
                     });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         }
         _ => {
             let cols = state.space_collections.clone();
             for c in cols {
-                if ui.button(format!("📚 {} ({} 个视频)", c.title, c.total)).clicked() {
+                let lbl = format!("{} ({} 个视频)", c.title, c.total);
+                if m3_icon_text_button(ui, tokens, M3Icon::Folder, &lbl, false, "打开合集").clicked() {
                     state.embedded_stack.push(EmbeddedPage::SpaceCollection {
                         mid,
                         id: c.id,
@@ -1299,6 +1371,7 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                         title: c.title,
                     });
                 }
+                ui.add_space(6.0);
             }
         }
     });
@@ -1310,10 +1383,37 @@ pub fn render_space_collection(
     tokens: &Md3Tokens,
     title: &str,
 ) {
-    ui.heading(format!("合集 · {}", title));
+    let heading_txt = if title.starts_with("合集") {
+        title.to_string()
+    } else {
+        format!("合集 · {}", title)
+    };
+    ui.heading(heading_txt);
     ui.separator();
+    let owner_face = state
+        .space_user
+        .as_ref()
+        .map(|u| u.face.clone())
+        .unwrap_or_default();
+    let owner_name = state
+        .space_user
+        .as_ref()
+        .map(|u| u.name.clone())
+        .unwrap_or_default();
+    let owner_mid = state.space_user.as_ref().map(|u| u.mid).unwrap_or(0);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        let items = state.collection_archives.clone();
+        let mut items = state.collection_archives.clone();
+        for v in &mut items {
+            if v.author_face.is_empty() && !owner_face.is_empty() {
+                v.author_face = owner_face.clone();
+            }
+            if v.author_name.is_empty() && !owner_name.is_empty() {
+                v.author_name = owner_name.clone();
+            }
+            if v.author_mid == 0 && owner_mid > 0 {
+                v.author_mid = owner_mid;
+            }
+        }
         render_video_grid(state, ui, tokens, &items, false);
     });
 }
