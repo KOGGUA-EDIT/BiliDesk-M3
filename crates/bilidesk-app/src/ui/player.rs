@@ -2359,11 +2359,12 @@ fn render_vod_info_tab_body(
                         tokens.on_surface_variant,
                     );
 
-                    // Row 3: Mini play icon + view count + mini danmaku/comment icon + count
+                    // Row 3: Mini play icon + view count + mini danmaku/comment icon + count (optically aligned!)
                     let stat_y = row_rect.bottom() - 12.0;
+                    let icon_y = stat_y + 1.0;
                     draw_mini_play_icon(
                         ui.painter(),
-                        pos2(text_left + 6.0, stat_y),
+                        pos2(text_left + 6.0, icon_y),
                         tokens.on_surface_variant,
                     );
                     let v_txt = format_count(v.view_count);
@@ -2374,21 +2375,24 @@ fn render_vod_info_tab_body(
                     );
                     let vw = vg.size().x;
                     ui.painter().galley(
-                        pos2(text_left + 15.0, stat_y - vg.size().y * 0.5),
+                        pos2(text_left + 15.0, stat_y - vg.size().y * 0.5 - 0.3),
                         vg,
                         tokens.on_surface_variant,
                     );
                     let dm_x = text_left + 15.0 + vw + 12.0;
                     draw_mini_danmaku_icon(
                         ui.painter(),
-                        pos2(dm_x, stat_y),
+                        pos2(dm_x, icon_y),
                         tokens.on_surface_variant,
                     );
-                    ui.painter().text(
-                        pos2(dm_x + 9.0, stat_y),
-                        Align2::LEFT_CENTER,
+                    let dmg = ui.painter().layout_no_wrap(
                         format_count(v.danmaku_count),
                         FontId::proportional(11.0),
+                        tokens.on_surface_variant,
+                    );
+                    ui.painter().galley(
+                        pos2(dm_x + 9.0, stat_y - dmg.size().y * 0.5 - 0.3),
+                        dmg,
                         tokens.on_surface_variant,
                     );
 

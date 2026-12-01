@@ -1165,9 +1165,9 @@ pub fn paint_rounded_hover_cover(
         ui.ctx(),
         id,
         if hovered { 1.0 } else { 0.0 },
-        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+        SpringSpec::EMPHASIZED_DECELERATE,
     );
-    let t = hov_t.clamp(0.0, 1.2);
+    let t = hov_t.clamp(0.0, 1.0);
     let r = CornerRadius::same(radius);
 
     // 1. Brighter tonal shadow plate shifting toward bottom-right
@@ -1284,24 +1284,25 @@ pub fn render_video_grid(
                                 vec2(pill_w, pill_h),
                             );
                             ui.painter().rect_filled(pill, CornerRadius::same(6), Color32::from_black_alpha(155));
+                            let icon_y = pill.center().y + 1.0;
                             draw_mini_play_icon(
                                 ui.painter(),
-                                pos2(pill.left() + 11.0, pill.center().y),
+                                pos2(pill.left() + 11.0, icon_y),
                                 Color32::WHITE,
                             );
                             ui.painter().galley(
-                                pos2(pill.left() + 20.0, pill.center().y - vg.size().y * 0.5),
+                                pos2(pill.left() + 20.0, pill.center().y - vg.size().y * 0.5 - 0.3),
                                 vg.clone(),
                                 Color32::WHITE,
                             );
                             let dm_icon_x = pill.left() + 20.0 + vg.size().x + 12.0;
                             draw_mini_danmaku_icon(
                                 ui.painter(),
-                                pos2(dm_icon_x, pill.center().y),
+                                pos2(dm_icon_x, icon_y),
                                 Color32::WHITE,
                             );
                             ui.painter().galley(
-                                pos2(dm_icon_x + 9.0, pill.center().y - dmg.size().y * 0.5),
+                                pos2(dm_icon_x + 9.0, pill.center().y - dmg.size().y * 0.5 - 0.3),
                                 dmg,
                                 Color32::WHITE,
                             );

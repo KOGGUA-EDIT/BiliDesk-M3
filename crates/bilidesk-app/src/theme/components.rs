@@ -966,16 +966,14 @@ pub fn m3_icon_text_button(
     paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, fg);
     draw_m3_icon(
         ui.painter(),
-        pos2(rect.left() + 15.0, rect.center().y),
+        pos2(rect.left() + 15.0, rect.center().y + 0.5),
         icon,
         fg,
         14.0,
     );
-    ui.painter().text(
-        pos2(rect.left() + 27.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
+    ui.painter().galley(
+        pos2(rect.left() + 27.0, rect.center().y - galley.size().y * 0.5 - 0.3),
+        galley,
         fg,
     );
     resp.on_hover_text(tip)
