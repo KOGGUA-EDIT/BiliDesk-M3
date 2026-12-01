@@ -1127,7 +1127,7 @@ pub fn paint_circle_avatar(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let r = CornerRadius::same((size * 0.5).ceil() as u8);
     if let Some(tid) = tex {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let uv = cover_aspect_uv(ui.ctx(), tid, rect);
         ui.painter().add(egui::Shape::Rect(
             egui::epaint::RectShape::filled(rect, r, Color32::WHITE).with_texture(tid, uv),
         ));
@@ -1147,6 +1147,36 @@ pub fn paint_circle_avatar(
         );
     }
     resp
+}
+
+/// Compute CSS `object-fit: cover` UV rect so non-16:9 covers (e.g. Bilibili's common 16:10 or 4:3
+/// thumbnails) NEVER get stretched horizontally or squashed vertically!
+pub fn cover_aspect_uv(ctx: &egui::Context, tid: egui::TextureId, target: Rect) -> Rect {
+    let box_w = target.width().max(1.0);
+    let box_h = target.height().max(1.0);
+    let box_aspect = box_w / box_h;
+    let tex_size = ctx.tex_manager().read().meta(tid).map(|m| m.size);
+    let Some([tw, th]) = tex_size else {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    };
+    if tw == 0 || th == 0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let img_aspect = tw as f32 / th as f32;
+    if (img_aspect - box_aspect).abs() < 0.01 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    if img_aspect > box_aspect {
+        // Image is wider than container -> crop left/right symmetrically
+        let keep_u = (box_aspect / img_aspect).clamp(0.05, 1.0);
+        let pad_u = (1.0 - keep_u) * 0.5;
+        Rect::from_min_max(pos2(pad_u, 0.0), pos2(1.0 - pad_u, 1.0))
+    } else {
+        // Image is taller than container (e.g. 16:10 or 4:3 in 16:9 box) -> crop top/bottom symmetrically
+        let keep_v = (img_aspect / box_aspect).clamp(0.05, 1.0);
+        let pad_v = (1.0 - keep_v) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad_v), pos2(1.0, 1.0 - pad_v))
+    }
 }
 
 /// Paint a true rounded-corner cover image with M3 hover animation:
@@ -1190,7 +1220,7 @@ pub fn paint_rounded_hover_cover(
     let draw_rect = Rect::from_center_size(draw_center, draw_size);
 
     if let Some(tid) = tex {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let uv = cover_aspect_uv(ui.ctx(), tid, draw_rect);
         ui.painter().add(egui::Shape::Rect(
             egui::epaint::RectShape::filled(draw_rect, r, Color32::WHITE).with_texture(tid, uv),
         ));

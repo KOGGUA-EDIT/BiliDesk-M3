@@ -2269,7 +2269,7 @@ fn render_vod_info_tab_body(
                     );
                     let r = CornerRadius::same(8);
                     if let Some(tid) = tex {
-                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, thumb_rect);
                         ui.painter().add(egui::Shape::Rect(
                             egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
                                 .with_texture(tid, uv),
