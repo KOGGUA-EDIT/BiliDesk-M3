@@ -1260,7 +1260,7 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
     let owner_name = state
         .space_user
         .as_ref()
-        .map(|u| u.name.clone())
+        .map(|u| u.uname.clone())
         .unwrap_or_default();
 
     egui::ScrollArea::vertical().show(ui, |ui| match state.space_tab {
@@ -1398,7 +1398,7 @@ pub fn render_space_collection(
     let owner_name = state
         .space_user
         .as_ref()
-        .map(|u| u.name.clone())
+        .map(|u| u.uname.clone())
         .unwrap_or_default();
     let owner_mid = state.space_user.as_ref().map(|u| u.mid).unwrap_or(0);
     egui::ScrollArea::vertical().show(ui, |ui| {

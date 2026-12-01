@@ -219,7 +219,7 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                 if let Some(next_mid) = pick_mid {
                     if let Some(m) = next_mid {
                         // Mark this UP's dynamic update dot as read immediately when opened!
-                        for u in &mut state.dynamic_ups {
+                        for u in &mut state.dynamic_portal {
                             if u.mid == m {
                                 u.has_update = false;
                             }
