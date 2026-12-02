@@ -8,7 +8,7 @@ use crate::models::{
     VideoItem,
 };
 
-fn parse_comment_item(v: &Value, up_mid: i64, is_top: bool) -> CommentItem {
+pub(crate) fn parse_comment_item(v: &Value, up_mid: i64, is_top: bool) -> CommentItem {
     let member = v.get("member").cloned().unwrap_or(Value::Null);
     let content = v.get("content").cloned().unwrap_or(Value::Null);
     let mid = val_i64(&member, "mid").max(val_i64(v, "mid"));
@@ -36,6 +36,40 @@ fn parse_comment_item(v: &Value, up_mid: i64, is_top: bool) -> CommentItem {
                 .collect()
         })
         .unwrap_or_default();
+
+    let mut emotes = std::collections::HashMap::new();
+    if let Some(em_obj) = content.get("emote").and_then(|x| x.as_object()) {
+        for (k, ev) in em_obj {
+            let url = norm_url(&val_str(ev, "url"));
+            if url.is_empty() {
+                continue;
+            }
+            let text = {
+                let t = val_str(ev, "text");
+                if t.is_empty() { k.clone() } else { t }
+            };
+            let size = ev
+                .get("meta")
+                .map(|m| val_i64(m, "size") as i32)
+                .filter(|&s| s > 0)
+                .or_else(|| {
+                    let s = val_i64(ev, "size") as i32;
+                    if s > 0 { Some(s) } else { None }
+                })
+                .unwrap_or(1);
+            emotes.insert(
+                k.clone(),
+                EmoteItem {
+                    text: text.clone(),
+                    url: url.clone(),
+                    size,
+                },
+            );
+            if text != *k {
+                emotes.entry(text.clone()).or_insert(EmoteItem { text, url, size });
+            }
+        }
+    }
 
     let sub_replies = v
         .get("replies")
@@ -69,6 +103,7 @@ fn parse_comment_item(v: &Value, up_mid: i64, is_top: bool) -> CommentItem {
         ctime: val_i64(v, "ctime"),
         rcount: val_i64(v, "rcount"),
         pictures,
+        emotes,
         sub_replies,
     }
 }
@@ -789,5 +824,77 @@ impl BiliClient {
                 })
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_comment_item_extracts_emotes_stickers_pictures_and_flags() {
+        let fixture = json!({
+            "rpid": 99001,
+            "root": 0,
+            "parent": 0,
+            "mid": 12345,
+            "like": 369,
+            "action": 1,
+            "ctime": 1730000000,
+            "rcount": 3,
+            "up_action": { "like": true },
+            "reply_control": { "location": "IP属地：山东" },
+            "member": {
+                "mid": "12345",
+                "uname": "牢波萝",
+                "avatar": "//i0.hdslb.com/bfs/face/test.jpg",
+                "level_info": { "current_level": 6 }
+            },
+            "content": {
+                "message": "[打call]太强了[热词系列_高能]",
+                "emote": {
+                    "[打call]": {
+                        "text": "[打call]",
+                        "url": "//i0.hdslb.com/bfs/emote/dacall.png",
+                        "meta": { "size": 1 }
+                    },
+                    "[热词系列_高能]": {
+                        "text": "[热词系列_高能]",
+                        "url": "https://i0.hdslb.com/bfs/emote/big.png",
+                        "meta": { "size": 2 }
+                    }
+                },
+                "pictures": [
+                    { "img_src": "//i0.hdslb.com/bfs/new_dyn/pic.jpg", "img_width": 800, "img_height": 600 }
+                ]
+            },
+            "replies": [
+                {
+                    "rpid": 99002,
+                    "root": 99001,
+                    "parent": 99001,
+                    "mid": 67890,
+                    "like": 15,
+                    "action": 2,
+                    "member": { "mid": "67890", "uname": "老大哥都说甜", "avatar": "" },
+                    "content": { "message": "测试子回复" }
+                }
+            ]
+        });
+
+        let item = parse_comment_item(&fixture, 12345, true);
+        assert_eq!(item.rpid, 99001);
+        assert!(item.is_liked);
+        assert!(item.up_liked);
+        assert!(item.is_up);
+        assert!(item.is_top);
+        assert_eq!(item.location, "IP属地：山东");
+        assert_eq!(item.pictures.len(), 1);
+        assert!(item.pictures[0].url.starts_with("https://"));
+        assert_eq!(item.emotes.get("[打call]").unwrap().size, 1);
+        assert_eq!(item.emotes.get("[热词系列_高能]").unwrap().size, 2);
+        assert_eq!(item.sub_replies.len(), 1);
+        assert!(item.sub_replies[0].is_disliked);
     }
 }

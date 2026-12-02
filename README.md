@@ -35,11 +35,24 @@
 
 ## 📥 下载与安装
 
-前往右侧 **[Releases](../../releases)** 页面下载对应平台的最新版本：
+前往右侧 **[Releases](../../releases)** 页面下载对应平台的最新版本（或按下方说明从源码自行构建）：
 
-- **Windows (x64)**：推荐下载 `BiliDesk-M3-Setup-Windows-x64.exe`（MD3 极简图形安装器），或选择绿色便携版 `.zip`
-- **macOS (Apple Silicon)**：下载 `BiliDesk-M3-macOS-arm64.tar.gz`（需通过 Homebrew 安装 `mpv`：`brew install mpv`）
-- **Linux (x86_64)**：下载 `BiliDesk-M3-Linux-x86_64.tar.gz`（需系统安装 `libmpv`：`sudo apt install libmpv2` 或对应发行版包）
+- **Windows (x64)**：推荐下载 `BiliDesk-M3-Setup-Windows-x64.exe`（MD3 极简图形安装器，已内置 `libmpv-2.dll`），或选择绿色便携版 `.zip`。
+- **macOS (Apple Silicon)**：下载 `BiliDesk-M3-macOS-arm64.tar.gz` 并拖入 `/Applications`。
+  - **前置依赖**：必须先通过 Homebrew 安装 `mpv`（`brew install mpv`），否则只有界面无法播放画面；也可通过环境变量 `BILIDESK_LIBMPV_PATH` 指定自定义 `libmpv.dylib` 路径。
+- **Linux (x86_64)**：下载 `BiliDesk-M3-Linux-x86_64.tar.gz`。
+  - **前置依赖**：需安装系统 `libmpv`（如 Debian/Ubuntu：`sudo apt install libmpv2`），或通过 `BILIDESK_LIBMPV_PATH` 指定 `libmpv.so.2` 路径。
+
+### ⚠️ 关于未签名开源构建
+
+本项目的预编译安装包由 GitHub Actions 自动构建，目前**未购买商业代码签名证书**，请结合源码自行决定是否使用：
+
+- **macOS**：首次打开如被 Gatekeeper 拦截，可在终端移除隔离属性后打开：
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/BiliDesk-M3.app
+  ```
+- **Windows**：若触发 SmartScreen 提示，可点击「更多信息 → 仍要运行」，或自行从源码编译。
+- **登录凭据说明**：扫码登录后的 B 站凭据（`session.json`）会保存在本机用户数据目录（`BiliDesk-M3`）中以维持登录态与互动功能（Unix/macOS 下默认 `0600` 仅当前用户可读）。
 
 ---
 

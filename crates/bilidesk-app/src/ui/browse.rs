@@ -1588,12 +1588,7 @@ pub fn render_dynamic_comments_drawer(
                                                 let t_exp = state.dyn_comments.expanded_comment_texts.contains(&c.rpid);
                                                 if clen > 40 && !t_exp {
                                                     let prev = format!("{}…", c.message.chars().take(40).collect::<String>());
-                                                    ui.label(
-                                                        RichText::new(prev)
-                                                            .size(tokens.fs(13.0))
-                                                            .line_height(Some(tokens.line_h(13.0)))
-                                                            .color(tokens.on_surface),
-                                                    );
+                                                    crate::ui::render_comment_rich_body(state, ui, tokens, &prev, &c.emotes, 13.0);
                                                     if ui
                                                         .add(
                                                             egui::Label::new(
@@ -1608,12 +1603,7 @@ pub fn render_dynamic_comments_drawer(
                                                         state.dyn_comments.expanded_comment_texts.insert(c.rpid);
                                                     }
                                                 } else {
-                                                    ui.label(
-                                                        RichText::new(&c.message)
-                                                            .size(tokens.fs(13.0))
-                                                            .line_height(Some(tokens.line_h(13.0)))
-                                                            .color(tokens.on_surface),
-                                                    );
+                                                    crate::ui::render_comment_rich_body(state, ui, tokens, &c.message, &c.emotes, 13.0);
                                                     if clen > 40
                                                         && ui
                                                             .add(
@@ -1797,12 +1787,7 @@ pub fn render_dynamic_comments_drawer(
                                                         let st_exp = state.dyn_comments.expanded_comment_texts.contains(&sub.rpid);
                                                         if sclen > 40 && !st_exp {
                                                             let prev = format!("{}…", sub.message.chars().take(40).collect::<String>());
-                                                            ui.label(
-                                                                RichText::new(prev)
-                                                                    .size(tokens.fs(12.5))
-                                                                    .line_height(Some(tokens.line_h(12.5)))
-                                                                    .color(tokens.on_surface),
-                                                            );
+                                                            crate::ui::render_comment_rich_body(state, ui, tokens, &prev, &sub.emotes, 12.5);
                                                             if ui
                                                                 .add(egui::Label::new(RichText::new("展开").size(tokens.fs(11.5)).color(tokens.primary)).sense(Sense::click()))
                                                                 .clicked()
@@ -1810,12 +1795,7 @@ pub fn render_dynamic_comments_drawer(
                                                                 state.dyn_comments.expanded_comment_texts.insert(sub.rpid);
                                                             }
                                                         } else {
-                                                            ui.label(
-                                                                RichText::new(&sub.message)
-                                                                    .size(tokens.fs(12.5))
-                                                                    .line_height(Some(tokens.line_h(12.5)))
-                                                                    .color(tokens.on_surface),
-                                                            );
+                                                            crate::ui::render_comment_rich_body(state, ui, tokens, &sub.message, &sub.emotes, 12.5);
                                                             if sclen > 40
                                                                 && ui
                                                                     .add(egui::Label::new(RichText::new("收起").size(tokens.fs(11.5)).color(tokens.primary)).sense(Sense::click()))
@@ -1904,52 +1884,64 @@ pub fn render_dynamic_comments_drawer(
                                                                         egui::TextEdit::multiline(&mut state.dyn_comments.inline_reply_input)
                                                                             .desired_rows(2)
                                                                             .desired_width(inner_w)
-                                                                            .hint_text(format!("回复 @{}... (Ctrl+Enter 发送)", target_name)),
+                                                                            .hint_text(crate::ui::dimmed_hint_text(
+                                                                                tokens,
+                                                                                format!("回复 @{}... (Ctrl+Enter 发送)", target_name),
+                                                                            )),
                                                                     );
-                                                                    ui.horizontal(|ui| {
-                                                                        if m3_icon_button(ui, tokens, M3Icon::Emote, state.dyn_comments.show_inline_emote, 26.0, "插入表情").clicked() {
-                                                                            state.dyn_comments.show_inline_emote = !state.dyn_comments.show_inline_emote;
-                                                                        }
-                                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                            let ctrl_enter = ed.has_focus()
-                                                                                && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-                                                                            if (ctrl_enter || m3_button(ui, tokens, "发送", M3BtnVariant::Filled).clicked())
-                                                                                && !state.dyn_comments.inline_reply_input.trim().is_empty()
-                                                                                && oid > 0
-                                                                            {
-                                                                                let raw = state.dyn_comments.inline_reply_input.trim().to_string();
-                                                                                let msg = if parent_id != root_id && !raw.starts_with("回复 @") {
-                                                                                    format!("回复 @{} : {}", target_name, raw)
-                                                                                } else {
-                                                                                    raw
-                                                                                };
-                                                                                state.dyn_comments.inline_reply_input.clear();
-                                                                                state.dyn_comments.inline_reply_target = None;
-                                                                                state.dyn_comments.show_inline_emote = false;
-                                                                                state.send(AppCmd::PostComment {
-                                                                                    target: CommentTarget::Dynamic,
-                                                                                    oid,
-                                                                                    comment_type,
-                                                                                    message: msg,
-                                                                                    root: Some(root_id),
-                                                                                    parent: Some(parent_id),
-                                                                                });
-                                                                            }
-                                                                            if m3_button(ui, tokens, "取消", M3BtnVariant::Text).clicked() {
-                                                                                state.dyn_comments.inline_reply_target = None;
-                                                                                state.dyn_comments.inline_reply_input.clear();
-                                                                            }
-                                                                        });
-                                                                    });
-                                                                    if state.dyn_comments.show_inline_emote {
-                                                                        ui.horizontal_wrapped(|ui| {
-                                                                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                                                            for em in ["[doge]", "[笑哭]", "[点赞]", "[妙啊]", "[吃瓜]", "[滑稽]"] {
-                                                                                if ui.small_button(em).clicked() {
-                                                                                    state.dyn_comments.inline_reply_input.push_str(em);
+                                                                    let action_row_h = (36.0 * tokens.font_scale.max(1.0)).round();
+                                                                    ui.allocate_ui_with_layout(
+                                                                        vec2(inner_w, action_row_h),
+                                                                        egui::Layout::left_to_right(egui::Align::Center),
+                                                                        |ui| {
+                                                                            if m3_icon_button(ui, tokens, M3Icon::Emote, state.dyn_comments.show_inline_emote, action_row_h, "插入表情").clicked() {
+                                                                                state.dyn_comments.show_inline_emote = !state.dyn_comments.show_inline_emote;
+                                                                                if state.dyn_comments.show_inline_emote && state.player.emotes.is_empty() {
+                                                                                    state.send(AppCmd::LoadEmotes);
                                                                                 }
                                                                             }
-                                                                        });
+                                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                                let ctrl_enter = ed.has_focus()
+                                                                                    && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
+                                                                                if (ctrl_enter || m3_button(ui, tokens, "发送", M3BtnVariant::Filled).clicked())
+                                                                                    && !state.dyn_comments.inline_reply_input.trim().is_empty()
+                                                                                    && oid > 0
+                                                                                {
+                                                                                    let raw = state.dyn_comments.inline_reply_input.trim().to_string();
+                                                                                    let msg = if parent_id != root_id && !raw.starts_with("回复 @") {
+                                                                                        format!("回复 @{} : {}", target_name, raw)
+                                                                                    } else {
+                                                                                        raw
+                                                                                    };
+                                                                                    state.dyn_comments.inline_reply_input.clear();
+                                                                                    state.dyn_comments.inline_reply_target = None;
+                                                                                    state.dyn_comments.show_inline_emote = false;
+                                                                                    state.send(AppCmd::PostComment {
+                                                                                        target: CommentTarget::Dynamic,
+                                                                                        oid,
+                                                                                        comment_type,
+                                                                                        message: msg,
+                                                                                        root: Some(root_id),
+                                                                                        parent: Some(parent_id),
+                                                                                    });
+                                                                                }
+                                                                                if m3_button(ui, tokens, "取消", M3BtnVariant::Text).clicked() {
+                                                                                    state.dyn_comments.inline_reply_target = None;
+                                                                                    state.dyn_comments.inline_reply_input.clear();
+                                                                                    state.dyn_comments.show_inline_emote = false;
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                    );
+                                                                    if state.dyn_comments.show_inline_emote {
+                                                                        if let Some(em) = crate::ui::render_emote_picker_grid(
+                                                                            state,
+                                                                            ui,
+                                                                            tokens,
+                                                                            "dyn_inline_emote",
+                                                                        ) {
+                                                                            state.dyn_comments.inline_reply_input.push_str(&em);
+                                                                        }
                                                                     }
                                                                 });
                                                             });

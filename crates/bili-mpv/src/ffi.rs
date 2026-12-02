@@ -1,7 +1,7 @@
 #![allow(non_camel_case_types, dead_code)]
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_double, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum MpvError {
-    #[error("Failed to load libmpv-2.dll: {0}")]
+    #[error("Failed to load libmpv: {0}")]
     LibraryLoad(String),
     #[error("Missing libmpv symbol: {0}")]
     MissingSymbol(String),
@@ -182,23 +182,82 @@ unsafe impl Sync for MpvLib {}
 impl MpvLib {
     pub fn load() -> Result<Arc<Self>> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("libmpv-2.dll"));
-                candidates.push(dir.join("mpv-2.dll"));
-                candidates.push(dir.join("libs").join("libmpv-2.dll"));
+
+        // 1) Highest priority: explicit user override via BILIDESK_LIBMPV_PATH
+        if let Ok(env_path) = std::env::var("BILIDESK_LIBMPV_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                candidates.push(PathBuf::from(trimmed));
             }
         }
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("libs").join("libmpv-2.dll"));
-            candidates.push(cwd.join("libmpv-2.dll"));
+
+        // 2) Bundled alongside executable or working directory
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("libmpv-2.dll"));
+                    candidates.push(dir.join("mpv-2.dll"));
+                    candidates.push(dir.join("libs").join("libmpv-2.dll"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join("libs").join("libmpv-2.dll"));
+                candidates.push(cwd.join("libmpv-2.dll"));
+            }
+            candidates.push(PathBuf::from("libmpv-2.dll"));
+            candidates.push(PathBuf::from("mpv-2.dll"));
         }
-        if let Ok(env_path) = std::env::var("BILIDESK_LIBMPV_PATH") {
-            candidates.push(PathBuf::from(env_path));
+
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("libmpv.dylib"));
+                    candidates.push(dir.join("libmpv.2.dylib"));
+                    candidates.push(dir.join("../Frameworks/libmpv.dylib"));
+                    candidates.push(dir.join("../Frameworks/libmpv.2.dylib"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join("libs").join("libmpv.dylib"));
+                candidates.push(cwd.join("libmpv.dylib"));
+            }
+            // Homebrew (Apple Silicon & Intel) + standard system loader
+            candidates.push(PathBuf::from("/opt/homebrew/lib/libmpv.dylib"));
+            candidates.push(PathBuf::from("/opt/homebrew/lib/libmpv.2.dylib"));
+            candidates.push(PathBuf::from("/usr/local/lib/libmpv.dylib"));
+            candidates.push(PathBuf::from("/usr/local/lib/libmpv.2.dylib"));
+            candidates.push(PathBuf::from("libmpv.dylib"));
+            candidates.push(PathBuf::from("libmpv.2.dylib"));
         }
-        candidates.push(PathBuf::from("libmpv-2.dll"));
-        candidates.push(PathBuf::from("mpv-2.dll"));
-        candidates.push(PathBuf::from(r"D:\ruanjian\mpv\mpv.net-DW v2.1.0\libmpv-2.dll"));
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("libmpv.so.2"));
+                    candidates.push(dir.join("libmpv.so"));
+                    candidates.push(dir.join("libs").join("libmpv.so.2"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join("libs").join("libmpv.so.2"));
+                candidates.push(cwd.join("libmpv.so.2"));
+            }
+            candidates.push(PathBuf::from("libmpv.so.2"));
+            candidates.push(PathBuf::from("libmpv.so"));
+            candidates.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/libmpv.so.2"));
+            candidates.push(PathBuf::from("/usr/lib/aarch64-linux-gnu/libmpv.so.2"));
+            candidates.push(PathBuf::from("/usr/lib64/libmpv.so.2"));
+            candidates.push(PathBuf::from("/usr/lib/libmpv.so.2"));
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            candidates.push(PathBuf::from("libmpv.so.2"));
+            candidates.push(PathBuf::from("libmpv.so"));
+        }
 
         let mut last_err = String::new();
         let mut loaded = None;
@@ -215,7 +274,10 @@ impl MpvLib {
             }
         }
 
-        let lib = loaded.ok_or_else(|| MpvError::LibraryLoad(last_err))?;
+        let lib = loaded.ok_or_else(|| {
+            let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+            MpvError::LibraryLoad(format!("tried [{}]; last error: {}", tried.join(", "), last_err))
+        })?;
 
         macro_rules! load_sym {
             ($name:ident, $ty:ty) => {{

@@ -307,6 +307,7 @@ pub enum AppEvt {
         sponsors: Vec<SponsorSegment>,
     },
     VideoQualitySwitched(PlayUrlResult),
+    VideoLoadFailed(String),
     LivePrepared {
         room: LiveRoomItem,
         play_info: LivePlayInfo,
@@ -444,6 +445,7 @@ pub struct PlayerViewState {
     pub close_started: Option<Instant>,
     pub clear_video_frame_requested: bool,
     pub focus_main_requested: bool,
+    pub last_load_error: Option<String>,
 
     // Info tab (简介 <-> 评论) horizontal slide transition
     pub prev_info_tab: Option<usize>,
@@ -567,6 +569,7 @@ impl Default for PlayerViewState {
             close_started: None,
             clear_video_frame_requested: false,
             focus_main_requested: false,
+            last_load_error: None,
             prev_info_tab: None,
             info_tab_trans_dir: 1.0,
             triple_press_started: None,
@@ -1408,13 +1411,15 @@ impl AppState {
     }
 
     /// Start playing a fetched hover preview stream in the reusable lightweight `hover_mpv` instance.
-    fn start_hover_mpv_from_playurl(&mut self, bvid: &str, playurl: &PlayUrlResult) {
-        if self.player.window_open {
-            return;
-        }
+    fn start_hover_mpv_from_playurl(
+        &mut self,
+        ctx: &egui::Context,
+        bvid: &str,
+        playurl: &PlayUrlResult,
+    ) {
         if self.hover_mpv.is_none() {
             if let Ok(p) = MpvPlayer::new("no") {
-                let _ = p.set_mute(self.hover_muted);
+                let _ = p.set_mute(self.hover_muted || self.player.window_open);
                 let _ = p.set_volume(self.settings.player_volume);
                 self.hover_mpv = Some(p);
             }
@@ -1427,9 +1432,15 @@ impl AppState {
             ..Default::default()
         };
         let preferred_host = self.settings.effective_cdn_host();
-        let _ = mpv.set_mute(self.hover_muted);
+        // Force mute if main player window is open so audio never clashes
+        let _ = mpv.set_mute(self.hover_muted || self.player.window_open);
         let _ = mpv.set_volume(self.settings.player_volume);
-        self.hover_renderer.lock().clear();
+        {
+            let mut hr = self.hover_renderer.lock();
+            hr.clear();
+            // Ensure software render context is attached BEFORE loadfile starts!
+            hr.ensure_init(ctx, mpv);
+        }
 
         // Pick lowest/fastest video stream (<=480P) for instant hover preview start!
         let v_stream = playurl
@@ -1441,27 +1452,20 @@ impl AppState {
         if let Some(vs) = v_stream {
             let mut v_urls = vec![vs.base_url.clone()];
             v_urls.extend(vs.backup_urls.clone());
-            let v_filtered = if self.settings.block_pcdn {
-                filter_cdn_urls(&v_urls, preferred_host)
-            } else {
-                v_urls
-            };
-            if let Some(v_first) = v_filtered.first() {
-                let a_url = playurl
+            // Always run CDN ordering (demotes Akamai 403 mirrors behind bilivideo mirrors)
+            let v_filtered = filter_cdn_urls(&v_urls, preferred_host);
+            if !v_filtered.is_empty() {
+                let a_urls: Vec<String> = playurl
                     .audio_streams
                     .iter()
                     .min_by_key(|a| a.bandwidth)
-                    .and_then(|a| {
-                        let mut a_urls = vec![a.base_url.clone()];
-                        a_urls.extend(a.backup_urls.clone());
-                        let af = if self.settings.block_pcdn {
-                            filter_cdn_urls(&a_urls, preferred_host)
-                        } else {
-                            a_urls
-                        };
-                        af.into_iter().next()
-                    });
-                let _ = mpv.load_dash(v_first, a_url.as_deref(), None, &headers);
+                    .map(|a| {
+                        let mut urls = vec![a.base_url.clone()];
+                        urls.extend(a.backup_urls.clone());
+                        filter_cdn_urls(&urls, preferred_host)
+                    })
+                    .unwrap_or_default();
+                let _ = mpv.load_dash_candidates(&v_filtered, &a_urls, None, &headers);
                 return;
             }
         }
@@ -2167,6 +2171,7 @@ impl AppState {
                     self.player.window_open = true;
                     self.player.loading_bvid = None;
                     self.player.loading_title.clear();
+                    self.player.last_load_error = None;
                     self.player.kind = PlayerKind::Video;
                     self.player.current_cid = cid;
                     self.player.current_qn = playurl.quality;
@@ -2274,6 +2279,11 @@ impl AppState {
                     self.start_mpv_from_playurl(&bvid, &playurl, cur_pos);
                     self.player.playurl = Some(playurl);
                 }
+                AppEvt::VideoLoadFailed(err) => {
+                    self.player.loading_bvid = None;
+                    self.player.last_load_error = Some(err.clone());
+                    self.show_toast(err);
+                }
                 AppEvt::LivePrepared { room, play_info } => {
                     if !self.player.window_open || self.player.closing {
                         return;
@@ -2287,13 +2297,15 @@ impl AppState {
                     self.player.danmaku_engine.clear();
                     let room_id = room.room_id;
 
-                    if let (Some(mpv), Some(url)) = (&self.mpv, play_info.stream_urls.first()) {
-                        let headers = MediaHeaders {
-                            referer: format!("https://live.bilibili.com/{}", room_id),
-                            ..Default::default()
-                        };
-                        let _ = mpv.set_audio_only(false);
-                        let _ = mpv.load_live(url, &headers);
+                    if let Some(mpv) = &self.mpv {
+                        if !play_info.stream_urls.is_empty() {
+                            let headers = MediaHeaders {
+                                referer: format!("https://live.bilibili.com/{}", room_id),
+                                ..Default::default()
+                            };
+                            let _ = mpv.set_audio_only(false);
+                            let _ = mpv.load_live_candidates(&play_info.stream_urls, &headers);
+                        }
                     }
 
                     // Start live danmaku WebSocket stream
@@ -2474,13 +2486,13 @@ impl AppState {
                         .hover_preview
                         .as_ref()
                         .is_some_and(|hp| hp.aid == aid);
-                    if still_same && !self.player.window_open {
+                    if still_same {
                         if let Some(ref mut hp) = self.hover_preview {
                             hp.subtitle_cues = subtitle_cues;
                             hp.stream_loaded = playurl.is_some();
                         }
                         if let Some(pu) = playurl {
-                            self.start_hover_mpv_from_playurl(&bvid, &pu);
+                            self.start_hover_mpv_from_playurl(ctx, &bvid, &pu);
                         }
                     }
                 }
@@ -2570,38 +2582,56 @@ impl AppState {
         ) {
             let mut v_urls = vec![v.base_url.clone()];
             v_urls.extend(v.backup_urls.clone());
+            // Always order CDN mirrors so Akamai (which returns 403 to libmpv) is demoted
+            // behind bilivideo mirrors, and pass the FULL list for automatic backup fallback!
             let v_filtered = if self.settings.block_pcdn {
                 filter_cdn_urls(&v_urls, preferred_host)
             } else {
-                v_urls
+                // Keep PCDN if user disabled blocking, but still demote Akamai behind bilivideo mirrors
+                let (mut ok, mut ak): (Vec<String>, Vec<String>) = v_urls
+                    .into_iter()
+                    .partition(|u| {
+                        let l = u.to_ascii_lowercase();
+                        !l.contains("akamaized.net") && !l.contains("mirrorakam")
+                    });
+                ok.append(&mut ak);
+                ok
             };
             let pref_audio = if self.settings.preferred_audio_tier > 0 {
                 Some(self.settings.preferred_audio_tier)
             } else {
                 None
             };
-            let a_url = select_best_audio_stream(&playurl.audio_streams, pref_audio).and_then(|a| {
-                let mut a_urls = vec![a.base_url.clone()];
-                a_urls.extend(a.backup_urls.clone());
-                let af = if self.settings.block_pcdn {
-                    filter_cdn_urls(&a_urls, preferred_host)
-                } else {
-                    a_urls
-                };
-                af.into_iter().next()
-            });
+            let a_filtered: Vec<String> = select_best_audio_stream(&playurl.audio_streams, pref_audio)
+                .map(|a| {
+                    let mut a_urls = vec![a.base_url.clone()];
+                    a_urls.extend(a.backup_urls.clone());
+                    if self.settings.block_pcdn {
+                        filter_cdn_urls(&a_urls, preferred_host)
+                    } else {
+                        let (mut ok, mut ak): (Vec<String>, Vec<String>) = a_urls
+                            .into_iter()
+                            .partition(|u| {
+                                let l = u.to_ascii_lowercase();
+                                !l.contains("akamaized.net") && !l.contains("mirrorakam")
+                            });
+                        ok.append(&mut ak);
+                        ok
+                    }
+                })
+                .unwrap_or_default();
 
-            if let Some(v_first) = v_filtered.first() {
+            if !v_filtered.is_empty() {
                 if self.player.listen_mode {
                     let _ = mpv.set_audio_only(true);
-                    if let Some(ref audio) = a_url {
-                        let _ = mpv.load_dash(audio, None, start_sec, &headers);
+                    if !a_filtered.is_empty() {
+                        let _ = mpv.load_dash_candidates(&a_filtered, &[], start_sec, &headers);
                         return;
                     }
                 } else {
                     let _ = mpv.set_audio_only(false);
                 }
-                let _ = mpv.load_dash(v_first, a_url.as_deref(), start_sec, &headers);
+                let _ = mpv.load_dash_candidates(&v_filtered, &a_filtered, start_sec, &headers);
                 return;
             }
         }
@@ -2619,6 +2649,7 @@ impl AppState {
         self.stop_hover_preview();
         let was_open = self.player.window_open && !self.player.closing;
         self.player.loading_bvid = Some(bvid.clone());
+        self.player.last_load_error = None;
         self.player.desc_expanded = false;
         self.player.clear_video_frame_requested = true;
         self.player.closing = false;
@@ -3210,7 +3241,7 @@ async fn handle_cmd(
             let detail = match client.get_video_detail(&bvid).await {
                 Ok(d) => d,
                 Err(e) => {
-                    send(AppEvt::Toast(format!("加载视频信息失败: {}", e)));
+                    send(AppEvt::VideoLoadFailed(format!("加载视频信息失败: {}", e)));
                     return;
                 }
             };
@@ -3219,7 +3250,7 @@ async fn handle_cmd(
             let playurl = match client.get_playurl(&detail.bvid, real_cid, qn).await {
                 Ok(p) => p,
                 Err(e) => {
-                    send(AppEvt::Toast(format!("获取播放地址失败: {}", e)));
+                    send(AppEvt::VideoLoadFailed(format!("获取播放地址失败: {}", e)));
                     return;
                 }
             };

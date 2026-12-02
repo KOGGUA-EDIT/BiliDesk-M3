@@ -97,8 +97,10 @@ pub struct MpvPlayer {
     state: Arc<Mutex<PlaybackState>>,
     events: Arc<Mutex<Vec<PlayerEvent>>>,
     frame_dirty: Arc<AtomicBool>,
-    pending_audio_url: Mutex<Option<String>>,
+    pending_video_fallbacks: Mutex<Vec<String>>,
+    pending_audio_urls: Mutex<Vec<String>>,
     pending_start_sec: Mutex<Option<f64>>,
+    has_loaded_current: AtomicBool,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -198,8 +200,10 @@ impl MpvPlayer {
             state: Arc::new(Mutex::new(PlaybackState::default())),
             events: Arc::new(Mutex::new(Vec::new())),
             frame_dirty: Arc::new(AtomicBool::new(false)),
-            pending_audio_url: Mutex::new(None),
+            pending_video_fallbacks: Mutex::new(Vec::new()),
+            pending_audio_urls: Mutex::new(Vec::new()),
             pending_start_sec: Mutex::new(None),
+            has_loaded_current: AtomicBool::new(false),
             shutdown: Arc::new(AtomicBool::new(false)),
         });
 
@@ -466,6 +470,7 @@ impl MpvPlayer {
     fn apply_headers(&self, headers: &MediaHeaders) -> Result<()> {
         self.set_property_string("referrer", &headers.referer)?;
         self.set_property_string("user-agent", &headers.user_agent)?;
+        let _ = self.set_property_string("http-header-fields", "Origin: https://www.bilibili.com");
         Ok(())
     }
 
@@ -476,38 +481,68 @@ impl MpvPlayer {
         start_sec: Option<f64>,
         headers: &MediaHeaders,
     ) -> Result<()> {
+        let v_urls = vec![video_url.to_string()];
+        let a_urls: Vec<String> = audio_url.into_iter().map(|s| s.to_string()).collect();
+        self.load_dash_candidates(&v_urls, &a_urls, start_sec, headers)
+    }
+
+    /// Load a DASH stream with ordered CDN fallback URLs: if the primary CDN returns HTTP 403/404/timeout
+    /// before playback starts, libmpv automatically retries the next mirror seamlessly!
+    pub fn load_dash_candidates(
+        &self,
+        video_urls: &[String],
+        audio_urls: &[String],
+        start_sec: Option<f64>,
+        headers: &MediaHeaders,
+    ) -> Result<()> {
+        let Some(first_video) = video_urls.first() else {
+            return Ok(());
+        };
         self.apply_headers(headers)?;
-        *self.pending_audio_url.lock() = audio_url.map(|s| s.to_string());
+        *self.pending_video_fallbacks.lock() = video_urls.iter().skip(1).cloned().collect();
+        *self.pending_audio_urls.lock() = audio_urls.to_vec();
         *self.pending_start_sec.lock() = start_sec.filter(|&s| s > 0.5);
+        self.has_loaded_current.store(false, Ordering::Release);
         {
             let mut st = self.state.lock();
             st.eof_reached = false;
             st.last_error = None;
             st.buffering = true;
         }
-        self.command(&["loadfile", video_url, "replace"])?;
+        self.command(&["loadfile", first_video, "replace"])?;
         self.set_pause(false)?;
         Ok(())
     }
 
     pub fn load_live(&self, stream_url: &str, headers: &MediaHeaders) -> Result<()> {
+        self.load_live_candidates(&[stream_url.to_string()], headers)
+    }
+
+    pub fn load_live_candidates(&self, stream_urls: &[String], headers: &MediaHeaders) -> Result<()> {
+        let Some(first) = stream_urls.first() else {
+            return Ok(());
+        };
         self.apply_headers(headers)?;
-        *self.pending_audio_url.lock() = None;
+        *self.pending_video_fallbacks.lock() = stream_urls.iter().skip(1).cloned().collect();
+        self.pending_audio_urls.lock().clear();
         *self.pending_start_sec.lock() = None;
+        self.has_loaded_current.store(false, Ordering::Release);
         {
             let mut st = self.state.lock();
             st.eof_reached = false;
             st.last_error = None;
             st.buffering = true;
         }
-        self.command(&["loadfile", stream_url, "replace"])?;
+        self.command(&["loadfile", first, "replace"])?;
         self.set_pause(false)?;
         Ok(())
     }
 
     pub fn load_local(&self, file_path: &str, start_sec: Option<f64>) -> Result<()> {
-        *self.pending_audio_url.lock() = None;
+        self.pending_video_fallbacks.lock().clear();
+        self.pending_audio_urls.lock().clear();
         *self.pending_start_sec.lock() = start_sec.filter(|&s| s > 0.5);
+        self.has_loaded_current.store(false, Ordering::Release);
         {
             let mut st = self.state.lock();
             st.eof_reached = false;
@@ -519,8 +554,10 @@ impl MpvPlayer {
     }
 
     pub fn stop(&self) -> Result<()> {
-        *self.pending_audio_url.lock() = None;
+        self.pending_video_fallbacks.lock().clear();
+        self.pending_audio_urls.lock().clear();
         *self.pending_start_sec.lock() = None;
+        self.has_loaded_current.store(false, Ordering::Release);
         self.command(&["stop"])
     }
 
@@ -662,8 +699,13 @@ impl MpvPlayer {
             return;
         }
         if event_id == MpvEventId::FileLoaded as c_int {
-            if let Some(audio) = self.pending_audio_url.lock().take() {
-                let _ = self.command(&["audio-add", &audio, "select"]);
+            self.has_loaded_current.store(true, Ordering::Release);
+            let audio_urls = std::mem::take(&mut *self.pending_audio_urls.lock());
+            for (idx, audio) in audio_urls.iter().enumerate() {
+                let mode = if idx == 0 { "select" } else { "auto" };
+                if self.command(&["audio-add", audio, mode]).is_ok() && idx == 0 {
+                    break;
+                }
             }
             if let Some(start) = self.pending_start_sec.lock().take() {
                 let _ = self.seek_absolute(start);
@@ -680,9 +722,33 @@ impl MpvPlayer {
                 if reason == MPV_END_FILE_REASON_EOF {
                     self.state.lock().eof_reached = true;
                     self.events.lock().push(PlayerEvent::EndOfFile);
+                } else if !self.has_loaded_current.load(Ordering::Acquire) {
+                    // Opening failed (e.g. Akamai CDN 403 Forbidden or transient timeout):
+                    // automatically retry the next backup CDN URL before reporting an error!
+                    let next_url = {
+                        let mut fb = self.pending_video_fallbacks.lock();
+                        if fb.is_empty() {
+                            None
+                        } else {
+                            Some(fb.remove(0))
+                        }
+                    };
+                    if let Some(url) = next_url {
+                        tracing::warn!("Primary CDN stream failed (err={}), retrying backup CDN", err);
+                        let _ = self.command(&["loadfile", &url, "replace"]);
+                        let _ = self.set_pause(false);
+                        return;
+                    }
+                    if err < 0 {
+                        let msg = format!("mpv playback error code {}", err);
+                        self.state.lock().last_error = Some(msg.clone());
+                        self.state.lock().buffering = false;
+                        self.events.lock().push(PlayerEvent::Error(msg));
+                    }
                 } else if err < 0 {
                     let msg = format!("mpv playback error code {}", err);
                     self.state.lock().last_error = Some(msg.clone());
+                    self.state.lock().buffering = false;
                     self.events.lock().push(PlayerEvent::Error(msg));
                 }
             }

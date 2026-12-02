@@ -92,6 +92,95 @@ impl VideoTextureRenderer {
         }
     }
 
+    /// Ensure the background software render context and worker thread are initialized
+    /// BEFORE `loadfile` starts so the very first decoded frame is captured cleanly.
+    pub fn ensure_init(&mut self, ctx: &Context, mpv: &Arc<MpvPlayer>) {
+        if self.worker_started {
+            return;
+        }
+        self.worker_started = true;
+        let bridge_cb = self.bridge.clone();
+        if !mpv.is_render_initialized() {
+            let _ = mpv.init_software(move || {
+                let (lock, cv) = &*bridge_cb;
+                if let Ok(mut st) = lock.lock() {
+                    st.dirty = true;
+                    cv.notify_one();
+                }
+            });
+        }
+
+        let bridge_w = self.bridge.clone();
+        let mpv_w = mpv.clone();
+        let ctx_w = ctx.clone();
+        thread::Builder::new()
+            .name("bilidesk-mpv-sw-render".into())
+            .spawn(move || {
+                let mut rgba_buf = Vec::new();
+                let mut last_render =
+                    std::time::Instant::now() - std::time::Duration::from_millis(32);
+                let (lock, cv) = &*bridge_w;
+                loop {
+                    let (rw, rh, gen_id, mut pixels_buf) = {
+                        let mut st = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                        while !st.dirty && !st.shutdown {
+                            st = match cv.wait(st) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if st.shutdown {
+                            break;
+                        }
+                        st.dirty = false;
+                        let recycled = st.recycle_buf.take().unwrap_or_default();
+                        (st.target_w, st.target_h, st.generation, recycled)
+                    };
+
+                    // Pace software frame uploads to <=60fps so GPU staging never starves UI interaction
+                    let min_gap = std::time::Duration::from_millis(16);
+                    let elapsed = last_render.elapsed();
+                    if elapsed < min_gap {
+                        thread::sleep(min_gap - elapsed);
+                    }
+                    last_render = std::time::Instant::now();
+
+                    if let Ok(updated) = mpv_w.render_to_rgba(rw, rh, &mut rgba_buf) {
+                        if updated && rgba_buf.len() == rw * rh * 4 {
+                            fill_opaque_rgba_into_pixels(&rgba_buf, &mut pixels_buf);
+                            let img = ColorImage {
+                                size: [rw, rh],
+                                pixels: pixels_buf,
+                            };
+                            if let Ok(mut st) = lock.lock() {
+                                if st.generation == gen_id {
+                                    if let Some((_, dropped)) =
+                                        st.pending_frame.replace((gen_id, img))
+                                    {
+                                        st.recycle_buf = Some(dropped.pixels);
+                                    }
+                                    ctx_w.request_repaint();
+                                } else {
+                                    st.recycle_buf = Some(img.pixels);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    // Return unused buffer to recycle slot
+                    if let Ok(mut st) = lock.lock() {
+                        if st.recycle_buf.is_none() {
+                            st.recycle_buf = Some(pixels_buf);
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+
     /// Ensure background libmpv render worker is running and return the latest uploaded texture
     /// along with its exact pixel size `[w, h]` for strict aspect-ratio-preserving rendering.
     pub fn update_and_get(
@@ -111,89 +200,7 @@ impl VideoTextureRenderer {
         let w = (((tw * scale).round() as usize).max(64) / 2) * 2;
         let h = (((th * scale).round() as usize).max(64) / 2) * 2;
 
-        if !self.worker_started {
-            self.worker_started = true;
-            let bridge_cb = self.bridge.clone();
-            if !mpv.is_render_initialized() {
-                let _ = mpv.init_software(move || {
-                    let (lock, cv) = &*bridge_cb;
-                    if let Ok(mut st) = lock.lock() {
-                        st.dirty = true;
-                        cv.notify_one();
-                    }
-                });
-            }
-
-            let bridge_w = self.bridge.clone();
-            let mpv_w = mpv.clone();
-            let ctx_w = ctx.clone();
-            thread::Builder::new()
-                .name("bilidesk-mpv-sw-render".into())
-                .spawn(move || {
-                    let mut rgba_buf = Vec::new();
-                    let mut last_render =
-                        std::time::Instant::now() - std::time::Duration::from_millis(32);
-                    let (lock, cv) = &*bridge_w;
-                    loop {
-                        let (rw, rh, gen_id, mut pixels_buf) = {
-                            let mut st = match lock.lock() {
-                                Ok(g) => g,
-                                Err(_) => break,
-                            };
-                            while !st.dirty && !st.shutdown {
-                                st = match cv.wait(st) {
-                                    Ok(g) => g,
-                                    Err(_) => return,
-                                };
-                            }
-                            if st.shutdown {
-                                break;
-                            }
-                            st.dirty = false;
-                            let recycled = st.recycle_buf.take().unwrap_or_default();
-                            (st.target_w, st.target_h, st.generation, recycled)
-                        };
-
-                        // Pace software frame uploads to <=60fps so GPU staging never starves UI interaction
-                        let min_gap = std::time::Duration::from_millis(16);
-                        let elapsed = last_render.elapsed();
-                        if elapsed < min_gap {
-                            thread::sleep(min_gap - elapsed);
-                        }
-                        last_render = std::time::Instant::now();
-
-                        if let Ok(updated) = mpv_w.render_to_rgba(rw, rh, &mut rgba_buf) {
-                            if updated && rgba_buf.len() == rw * rh * 4 {
-                                fill_opaque_rgba_into_pixels(&rgba_buf, &mut pixels_buf);
-                                let img = ColorImage {
-                                    size: [rw, rh],
-                                    pixels: pixels_buf,
-                                };
-                                if let Ok(mut st) = lock.lock() {
-                                    if st.generation == gen_id {
-                                        if let Some((_, dropped)) =
-                                            st.pending_frame.replace((gen_id, img))
-                                        {
-                                            st.recycle_buf = Some(dropped.pixels);
-                                        }
-                                        ctx_w.request_repaint();
-                                    } else {
-                                        st.recycle_buf = Some(img.pixels);
-                                    }
-                                }
-                                continue;
-                            }
-                        }
-                        // Return unused buffer to recycle slot
-                        if let Ok(mut st) = lock.lock() {
-                            if st.recycle_buf.is_none() {
-                                st.recycle_buf = Some(pixels_buf);
-                            }
-                        }
-                    }
-                })
-                .ok();
-        }
+        self.ensure_init(ctx, mpv);
 
         // Update desired size & take any newly rendered frame (O(1), non-blocking)
         let incoming = {

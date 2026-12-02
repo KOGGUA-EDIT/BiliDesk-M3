@@ -339,6 +339,8 @@ pub struct CommentItem {
     pub ctime: i64,
     pub rcount: i64,
     pub pictures: Vec<CommentPicture>,
+    #[serde(default)]
+    pub emotes: std::collections::HashMap<String, EmoteItem>,
     pub sub_replies: Vec<CommentItem>,
 }
 

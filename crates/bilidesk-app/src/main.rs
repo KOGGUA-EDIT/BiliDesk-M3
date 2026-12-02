@@ -334,6 +334,30 @@ impl eframe::App for BiliDeskApp {
 }
 
 fn main() -> eframe::Result<()> {
+    // Headless CI / packaging verification mode (`BiliDesk-M3 --smoke-test`):
+    // verifies libmpv loads cleanly, initializes software render context, and accepts controls.
+    if std::env::args().any(|a| a == "--smoke-test") {
+        match bili_mpv::MpvPlayer::new("no") {
+            Ok(mpv) => {
+                if let Err(e) = mpv.init_software(|| {}) {
+                    eprintln!("BiliDesk-M3 smoke-test FAILED (init_software): {e}");
+                    std::process::exit(1);
+                }
+                if let Err(e) = mpv.set_volume(80.0).and_then(|_| mpv.set_mute(true)) {
+                    eprintln!("BiliDesk-M3 smoke-test FAILED (control): {e}");
+                    std::process::exit(1);
+                }
+                mpv.destroy_opengl();
+                println!("BiliDesk-M3 smoke-test OK");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("BiliDesk-M3 smoke-test FAILED (libmpv load): {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

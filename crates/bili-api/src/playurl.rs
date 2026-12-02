@@ -36,31 +36,44 @@ fn parse_dash_stream(v: &Value) -> DashMediaStream {
     }
 }
 
-/// Filter out PCDN URLs (`mcdn.` / `pcdn.` or `os=mcdn`) unless all URLs would be removed.
+/// Filter out PCDN URLs (`mcdn.` / `pcdn.` or `os=mcdn`) unless all URLs would be removed,
+/// and demote Akamai overseas CDN URLs (`akamaized.net` / `mirrorakam`) behind `bilivideo` mirrors
+/// because Akamai frequently rejects libmpv/FFmpeg with HTTP 403 Forbidden.
 pub fn filter_cdn_urls(urls: &[String], preferred_host: Option<&str>) -> Vec<String> {
     let is_pcdn = |u: &str| {
         let lower = u.to_ascii_lowercase();
         lower.contains(".mcdn.") || lower.contains(".pcdn.") || lower.contains("os=mcdn")
     };
+    let is_akamai = |u: &str| {
+        let lower = u.to_ascii_lowercase();
+        lower.contains("akamaized.net") || lower.contains("mirrorakam")
+    };
     let mut non_pcdn: Vec<String> = urls.iter().filter(|u| !is_pcdn(u)).cloned().collect();
     if non_pcdn.is_empty() {
         non_pcdn = urls.to_vec();
     }
+    // Place non-Akamai mirrors (e.g. bilivideo.com / cosov / aliov) before Akamai URLs so libmpv
+    // connects cleanly on the first attempt while keeping Akamai as a final fallback.
+    let (mut preferred_mirrors, mut akamai_mirrors): (Vec<String>, Vec<String>) =
+        non_pcdn.into_iter().partition(|u| !is_akamai(u));
+    preferred_mirrors.append(&mut akamai_mirrors);
+    let mut ordered = preferred_mirrors;
+
     if let Some(host) = preferred_host.filter(|h| !h.is_empty()) {
-        if let Some(first) = non_pcdn.first().cloned() {
+        if let Some(first) = ordered.first().cloned() {
             if !first.to_ascii_lowercase().contains(".mcdn.bilivideo.cn") {
                 if let Ok(mut parsed) = url::Url::parse(&first) {
                     if parsed.set_host(Some(host)).is_ok() {
                         let swapped = parsed.to_string();
-                        if !non_pcdn.contains(&swapped) {
-                            non_pcdn.insert(0, swapped);
+                        if !ordered.contains(&swapped) {
+                            ordered.insert(0, swapped);
                         }
                     }
                 }
             }
         }
     }
-    non_pcdn
+    ordered
 }
 
 /// Select best matching video stream by preferred quality (with automatic downgrade) and HEVC priority.
@@ -324,5 +337,54 @@ impl BiliClient {
             accept_qn,
             stream_urls,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_cdn_urls_demotes_akamai_and_drops_pcdn() {
+        let urls = vec![
+            "https://xy123.mcdn.bilivideo.cn:4483/v.m4s".to_string(),
+            "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/v.m4s?os=akam".to_string(),
+            "https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/v.m4s?os=cosov".to_string(),
+        ];
+        let ordered = filter_cdn_urls(&urls, None);
+        assert_eq!(ordered.len(), 2);
+        assert!(ordered[0].contains("upos-sz-mirrorcosov.bilivideo.com"));
+        assert!(ordered[1].contains("akamaized.net"));
+    }
+
+    #[test]
+    fn select_best_video_stream_prefers_hevc_and_downgrades_cleanly() {
+        let streams = vec![
+            DashMediaStream {
+                id: 80,
+                codecs: "avc1.640028".into(),
+                base_url: "https://a/80-avc".into(),
+                ..Default::default()
+            },
+            DashMediaStream {
+                id: 80,
+                codecs: "hev1.1.6.L120.90".into(),
+                base_url: "https://a/80-hevc".into(),
+                ..Default::default()
+            },
+            DashMediaStream {
+                id: 32,
+                codecs: "avc1.64001E".into(),
+                base_url: "https://a/32-avc".into(),
+                ..Default::default()
+            },
+        ];
+        let picked = select_best_video_stream(&streams, 116, true).unwrap();
+        assert_eq!(picked.id, 80);
+        assert!(picked.codecs.starts_with("hev1"));
+
+        let picked_avc = select_best_video_stream(&streams, 80, false).unwrap();
+        assert_eq!(picked_avc.id, 80);
+        assert!(picked_avc.codecs.starts_with("avc1"));
     }
 }

@@ -364,8 +364,14 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
         r"C:\Windows\Fonts\msyh.ttf".to_string(),
         r"C:\Windows\Fonts\simhei.ttf".to_string(),
         "/System/Library/Fonts/PingFang.ttc".to_string(),
+        "/System/Library/Fonts/Hiragino Sans GB.ttc".to_string(),
+        "/System/Library/Fonts/STHeiti Medium.ttc".to_string(),
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc".to_string(),
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".to_string(),
     ]);
     let mut reg_loaded = false;
     for path in reg_candidates {
@@ -396,6 +402,10 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyhbd.ttf",
         "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
     ];
     let mut med_loaded = false;
     for path in med_candidates {
@@ -407,16 +417,29 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
                 ..Default::default()
             };
             fonts.font_data.insert("m3-medium".to_owned(), Arc::new(fd));
-            fonts.families.insert(
-                font_medium(),
-                vec!["m3-medium".to_owned(), "m3-regular".to_owned()],
-            );
+            let mut med_list = vec!["m3-medium".to_owned()];
+            if reg_loaded {
+                med_list.push("m3-regular".to_owned());
+            }
+            if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+                for f in prop {
+                    if !med_list.contains(f) {
+                        med_list.push(f.clone());
+                    }
+                }
+            }
+            fonts.families.insert(font_medium(), med_list);
             med_loaded = true;
             break;
         }
     }
-    if !med_loaded && reg_loaded {
-        fonts.families.insert(font_medium(), vec!["m3-regular".to_owned()]);
+    if !med_loaded {
+        let fallback = fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        fonts.families.insert(font_medium(), fallback);
     }
     let cache = CACHED_BASE_FONTS.get_or_init(|| parking_lot::Mutex::new(None));
     *cache.lock() = Some(fonts.clone());

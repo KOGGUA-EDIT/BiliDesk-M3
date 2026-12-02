@@ -12,7 +12,7 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve() -> Self {
-        let proj = ProjectDirs::from("com", "BiliDeskQ", "BiliDesk-Q");
+        let proj = ProjectDirs::from("io.github", "BiliDeskM3", "BiliDesk-M3");
         let data_dir = proj
             .as_ref()
             .map(|p| p.data_local_dir().to_path_buf())
@@ -22,12 +22,26 @@ impl AppPaths {
             .map(|p| p.cache_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("./cache"));
         let default_download_dir = directories::UserDirs::new()
-            .and_then(|u| u.download_dir().map(|d| d.join("BiliDesk-Q")))
+            .and_then(|u| u.download_dir().map(|d| d.join("BiliDesk-M3")))
             .unwrap_or_else(|| data_dir.join("downloads"));
 
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&cache_dir);
         let _ = fs::create_dir_all(&default_download_dir);
+
+        // One-time seamless migration from legacy `BiliDesk-Q` data directory (if present)
+        if let Some(legacy) = ProjectDirs::from("com", "BiliDeskQ", "BiliDesk-Q") {
+            let legacy_data = legacy.data_local_dir();
+            if legacy_data.exists() && legacy_data != data_dir {
+                for fname in ["settings.json", "session.json", "playback_progress.json"] {
+                    let src = legacy_data.join(fname);
+                    let dst = data_dir.join(fname);
+                    if src.exists() && !dst.exists() {
+                        let _ = fs::copy(&src, &dst);
+                    }
+                }
+            }
+        }
 
         Self {
             data_dir,

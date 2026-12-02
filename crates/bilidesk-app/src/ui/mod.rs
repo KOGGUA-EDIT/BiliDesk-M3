@@ -253,7 +253,10 @@ pub fn render_main_window(
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
                         WindowChromeAction::ToggleMaximize => {
+                            #[cfg(target_os = "windows")]
                             crate::platform::toggle_main_window_maximize(tokens.is_dark);
+                            #[cfg(not(target_os = "windows"))]
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                         }
                         WindowChromeAction::Close => {
                             state.stop_hover_preview();
@@ -893,6 +896,12 @@ pub fn render_main_window(
                     }
                     ui.add_space(8.0);
                     ui.label(&state.qr_status_text);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("登录凭据将仅保存在本机用户数据目录（BiliDesk-M3/session.json）以维持登录态")
+                            .size(tokens.fs(11.0))
+                            .color(tokens.on_surface_variant),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if m3_button(ui, tokens, "刷新二维码", M3BtnVariant::Tonal).clicked() {
@@ -1428,7 +1437,10 @@ pub fn render_video_grid_hl(
     apply_filter: bool,
     highlight_kw: Option<&str>,
 ) {
-    let avail = ui.available_width().max(260.0);
+    // Reserve 10px horizontal breathing margin on both edges so leftmost/rightmost card
+    // ambient hover backdrops (`card_rect.expand(8.0)`) are NEVER clipped by ScrollArea!
+    let edge_pad = 10.0_f32;
+    let avail = (ui.available_width() - edge_pad * 2.0).max(260.0);
     let cols = if state.settings.card_columns > 0 {
         state.settings.card_columns as usize
     } else {
@@ -1471,6 +1483,7 @@ pub fn render_video_grid_hl(
 
     for row in filtered.chunks(cols) {
         ui.horizontal_top(|ui| {
+            ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
             for v in row {
                 let resolved_bvid = if !v.bvid.is_empty() {
@@ -1556,23 +1569,18 @@ pub fn render_video_grid_hl(
                         // - Only dragging/clicking the bottom progress bar controls progress (with mini storyboard popup!);
                         // - Top-right Volume mute/unmute & CC subtitle toggle buttons!
                         let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
-                        let r = CornerRadius::same(12);
-                        let ptr_in_thumb = ui
-                            .ctx()
-                            .pointer_latest_pos()
-                            .is_some_and(|p| thumb_rect.contains(p))
-                            && ui.rect_contains_pointer(thumb_rect);
-                        if ptr_in_thumb && v.aid > 0 && !state.player.window_open {
-                            hovered_card_now = Some((v.aid, resolved_bvid.clone(), v.cid));
-                        }
+                        let r = CornerRadius::same(crate::theme::SHAPE_MD as u8);
+
+                        // Register base thumbnail click FIRST so overlay Volume/CC/Scrub widgets
+                        // registered AFTER sit on top in egui hit-testing and receive clicks cleanly!
+                        let thumb_resp =
+                            ui.interact(thumb_rect, card_id.with("thumb"), Sense::click());
 
                         let is_preview_target = state.hover_preview.as_ref().is_some_and(|hp| {
-                            hp.aid == v.aid
-                                && hp.started_at.elapsed().as_secs_f32() >= 0.40
-                                && !state.player.window_open
+                            hp.aid == v.aid && hp.started_at.elapsed().as_secs_f32() >= 0.35
                         });
 
-                        // Interactive overlay rects (registered BEFORE main thumbnail click so buttons & scrub bar take priority!)
+                        // Interactive overlay rects (registered AFTER thumb_resp so buttons & scrub bar win hit-testing!)
                         let mut overlay_consumed_click = false;
                         let vol_rect = Rect::from_min_size(
                             pos2(thumb_rect.right() - 38.0, thumb_rect.top() + 8.0),
@@ -1599,7 +1607,7 @@ pub fn render_video_grid_hl(
                                 overlay_consumed_click = true;
                                 state.hover_muted = !state.hover_muted;
                                 if let Some(ref mpv) = state.hover_mpv {
-                                    let _ = mpv.set_mute(state.hover_muted);
+                                    let _ = mpv.set_mute(state.hover_muted || state.player.window_open);
                                     let _ = mpv.set_volume(state.settings.player_volume);
                                 }
                             }
@@ -1629,8 +1637,17 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        let thumb_resp =
-                            ui.interact(thumb_rect, card_id.with("thumb"), Sense::click());
+                        let vol_hov_any = vol_resp_opt.as_ref().is_some_and(|r| r.hovered());
+                        let cc_hov_any = cc_resp_opt.as_ref().is_some_and(|r| r.hovered());
+                        let ptr_in_thumb = !menu_open_here
+                            && (thumb_resp.hovered()
+                                || vol_hov_any
+                                || cc_hov_any
+                                || bar_hovered
+                                || ui.rect_contains_pointer(thumb_rect));
+                        if ptr_in_thumb && v.aid > 0 {
+                            hovered_card_now = Some((v.aid, resolved_bvid.clone(), v.cid));
+                        }
 
                         // Apply seek ONLY when user explicitly clicked or dragged the bottom progress bar!
                         if let Some(sf) = bar_seek_frac {
@@ -1656,13 +1673,17 @@ pub fn render_video_grid_hl(
                         let mut total_dur: f64 = v.duration_sec.max(1) as f64;
 
                         if is_preview_target {
-                            // 1) Try live libmpv software video frame first!
-                            if let Some(ref mpv) = state.hover_mpv.clone() {
-                                let mpv_st = mpv.state();
-                                if mpv_st.duration > 0.5 {
-                                    total_dur = mpv_st.duration;
-                                }
-                                if !mpv_st.idle {
+                            // 1) Try live libmpv software video frame first (do NOT gate on `!mpv_st.idle`!)
+                            let stream_loaded = state
+                                .hover_preview
+                                .as_ref()
+                                .is_some_and(|hp| hp.stream_loaded);
+                            if stream_loaded {
+                                if let Some(ref mpv) = state.hover_mpv.clone() {
+                                    let mpv_st = mpv.state();
+                                    if mpv_st.duration > 0.5 {
+                                        total_dur = mpv_st.duration;
+                                    }
                                     if let Some((vtid, _)) = state
                                         .hover_renderer
                                         .lock()
@@ -2025,20 +2046,15 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        // Middle column: 2-line Title + Vector Metadata Row (`UP主 [✔] [▷] 播放量 相对时间`)
+                        // Middle column: 2-line Title (true galley 2-row clamp with ellipsis, never half-clipped!)
                         let text_left = av_rect.right() + 10.0;
                         let text_w = (more_rect.left() - text_left - 4.0).max(60.0);
                         let title_rect = Rect::from_min_size(pos2(text_left, info_top), vec2(text_w, title_box_h));
                         let title_resp = ui.interact(title_rect, card_id.with("title"), Sense::click());
                         let title_font = FontId::new(title_fs, font_medium());
-                        let title_short: String = if v.title.chars().count() > 36 {
-                            format!("{}…", v.title.chars().take(35).collect::<String>())
-                        } else {
-                            v.title.clone()
-                        };
                         let mut title_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
                             build_highlighted_layout_job(
-                                &title_short,
+                                &v.title,
                                 kw,
                                 title_font,
                                 tokens.on_surface,
@@ -2050,11 +2066,12 @@ pub fn render_video_grid_hl(
                             j.wrap.max_width = text_w;
                             let mut fmt = egui::TextFormat::simple(title_font, tokens.on_surface);
                             fmt.line_height = Some((title_fs * 1.38).round());
-                            j.append(&title_short, 0.0, fmt);
+                            j.append(&v.title, 0.0, fmt);
                             j
                         };
                         title_job.wrap.max_rows = 2;
                         title_job.wrap.break_anywhere = true;
+                        title_job.wrap.overflow_character = Some('…');
                         let title_galley = ui.painter().layout_job(title_job);
                         let actual_title_h = title_galley.size().y.min(title_box_h);
                         ui.painter().with_clip_rect(title_rect).galley(
@@ -2204,7 +2221,7 @@ pub fn render_video_grid_hl(
         } else if let Some(ref mut hp) = state.hover_preview {
             hp.last_seen_at = Instant::now();
             let elapsed = hp.started_at.elapsed().as_secs_f32();
-            if elapsed < 0.40 {
+            if elapsed < 0.35 {
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             } else if !hp.requested {
                 hp.requested = true;
@@ -2334,113 +2351,151 @@ pub fn render_live_grid_hl(
     rooms: &[LiveRoomItem],
     highlight_kw: Option<&str>,
 ) {
-    let avail = ui.available_width().max(260.0);
+    let edge_pad = 10.0_f32;
+    let avail = (ui.available_width() - edge_pad * 2.0).max(260.0);
     let cols = ((avail / 270.0).floor() as usize).clamp(2, 5);
-    let spacing = 16.0;
+    let spacing = 18.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(190.0);
     let cover_h = (card_w * 9.0 / 16.0).round();
+    let title_fs = tokens.fs(14.0);
+    let meta_fs = tokens.fs(12.0);
+    let title_box_h = (title_fs * 2.85).max(38.0).round();
+    let info_h = (title_box_h + meta_fs * 1.55 + 12.0).max(64.0);
+    let card_total_h = cover_h + 10.0 + info_h;
     let hl_col = search_highlight_color(tokens);
     let mut open_room = None;
 
     for row in rooms.chunks(cols) {
         ui.horizontal_top(|ui| {
+            ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
             for r in row {
                 let card_alpha = state.card_fade_alpha(&format!("l:{}", r.room_id), ui.ctx());
                 let tex = state.request_image(&r.cover, ui.ctx());
                 let face_tex = state.request_image(&r.face, ui.ctx());
-                ui.allocate_ui_with_layout(
-                    vec2(card_w, cover_h + 62.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        if card_alpha < 0.999 {
-                            ui.set_opacity(card_alpha);
-                        }
-                        ui.set_width(card_w);
-                        let (base_rect, resp) =
-                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        let rect = paint_rounded_hover_cover(
-                            ui,
-                            tokens,
-                            resp.id.with("lhov"),
-                            base_rect,
-                            resp.hovered(),
-                            tex,
-                            12,
-                        );
+                let (card_rect, card_resp) =
+                    ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::click());
+                let card_id = Id::new(("yt-live-card", r.room_id));
+                let hov_t = spring(
+                    ui.ctx(),
+                    card_id.with("hov"),
+                    if card_resp.hovered() { 1.0 } else { 0.0 },
+                    SpringSpec::EMPHASIZED_DECELERATE,
+                )
+                .clamp(0.0, 1.0);
+                if hov_t > 0.01 {
+                    let ambient_base = Md3Tokens::state_layer(
+                        tokens.surface_container_high,
+                        tokens.primary,
+                        if tokens.is_dark { 0.14 } else { 0.08 },
+                    );
+                    let ambient_col = Color32::from_rgba_unmultiplied(
+                        ambient_base.r(),
+                        ambient_base.g(),
+                        ambient_base.b(),
+                        (hov_t * card_alpha * if tokens.is_dark { 205.0 } else { 225.0 }).round() as u8,
+                    );
+                    ui.painter().rect_filled(
+                        card_rect.expand(8.0 * hov_t),
+                        CornerRadius::same(14),
+                        ambient_col,
+                    );
+                }
 
-                        // Bottom-left online pill + bottom-right LIVE pill
-                        let on_s = format!("人气 {}", format_count(r.online));
-                        let og = ui.painter().layout_no_wrap(on_s, FontId::proportional(TYPE_LABEL_SMALL), Color32::WHITE);
-                        let opill = Rect::from_min_size(
-                            pos2(rect.left() + 6.0, rect.bottom() - og.size().y - 10.0),
-                            og.size() + vec2(10.0, 4.0),
-                        );
-                        ui.painter().rect_filled(opill, CornerRadius::same(6), Color32::from_black_alpha(155));
-                        ui.painter().galley(opill.min + vec2(5.0, 2.0), og, Color32::WHITE);
+                let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
+                let cr = CornerRadius::same(crate::theme::SHAPE_MD as u8);
+                if let Some(tid) = tex {
+                    let uv = cover_aspect_uv(ui.ctx(), tid, thumb_rect);
+                    ui.painter().add(egui::Shape::Rect(
+                        egui::epaint::RectShape::filled(thumb_rect, cr, Color32::WHITE)
+                            .with_texture(tid, uv),
+                    ));
+                } else {
+                    ui.painter().rect_filled(thumb_rect, cr, tokens.surface_container_high);
+                }
 
-                        let lg = ui.painter().layout_no_wrap("直播中".into(), FontId::proportional(TYPE_LABEL_SMALL), Color32::WHITE);
-                        let lpill = Rect::from_min_size(
-                            pos2(rect.right() - lg.size().x - 16.0, rect.bottom() - lg.size().y - 10.0),
-                            lg.size() + vec2(10.0, 4.0),
-                        );
-                        ui.painter().rect_filled(lpill, CornerRadius::same(6), Color32::from_black_alpha(165));
-                        ui.painter().galley(lpill.min + vec2(5.0, 2.0), lg, Color32::WHITE);
-
-                        if resp.clicked() {
-                            open_room = Some(r.room_id);
-                        }
-                        ui.add_space(6.0);
-                        if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                            let job = build_highlighted_layout_job(
-                                &r.title,
-                                kw,
-                                FontId::new(TYPE_BODY_MEDIUM, font_medium()),
-                                tokens.on_surface,
-                                hl_col,
-                                card_w,
-                            );
-                            ui.add(egui::Label::new(job).truncate());
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&r.title)
-                                        .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
-                                        .color(tokens.on_surface),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            let _ = paint_circle_avatar(ui, tokens, face_tex, 18.0, &r.uname);
-                            let info_txt = format!("{} · {}", r.uname, r.area_name);
-                            if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                                let job = build_highlighted_layout_job(
-                                    &info_txt,
-                                    kw,
-                                    FontId::proportional(TYPE_BODY_SMALL),
-                                    tokens.on_surface_variant,
-                                    hl_col,
-                                    (card_w - 26.0).max(60.0),
-                                );
-                                ui.add(egui::Label::new(job).truncate());
-                            } else {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(info_txt)
-                                            .size(TYPE_BODY_SMALL)
-                                            .color(tokens.on_surface_variant),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        });
-                    },
+                // Bottom-right LIVE red pill (YouTube Live style!)
+                let lg = ui.painter().layout_no_wrap(
+                    format!("LIVE · {}", format_count(r.online)),
+                    FontId::new(tokens.fs(11.0), font_medium()),
+                    Color32::WHITE,
                 );
+                let lpill = Rect::from_min_size(
+                    pos2(
+                        thumb_rect.right() - lg.size().x - 16.0,
+                        thumb_rect.bottom() - lg.size().y - 10.0,
+                    ),
+                    lg.size() + vec2(10.0, 4.0),
+                );
+                ui.painter().rect_filled(
+                    lpill,
+                    CornerRadius::same(5),
+                    Color32::from_rgba_unmultiplied(220, 38, 60, 225),
+                );
+                ui.painter().galley(lpill.min + vec2(5.0, 2.0), lg, Color32::WHITE);
+
+                // YouTube-style 36px Avatar + 2-line title + streamer/area metadata
+                let info_top = thumb_rect.bottom() + 10.0;
+                let av_sz = 36.0_f32;
+                let av_rect = Rect::from_min_size(pos2(card_rect.left(), info_top + 1.0), vec2(av_sz, av_sz));
+                let av_r = CornerRadius::same((av_sz * 0.5).ceil() as u8);
+                if let Some(tid) = face_tex {
+                    let uv = cover_aspect_uv(ui.ctx(), tid, av_rect);
+                    ui.painter().add(egui::Shape::Rect(
+                        egui::epaint::RectShape::filled(av_rect, av_r, Color32::WHITE)
+                            .with_texture(tid, uv),
+                    ));
+                } else {
+                    ui.painter().rect_filled(av_rect, av_r, tokens.primary_container);
+                }
+
+                let text_left = av_rect.right() + 10.0;
+                let text_w = (card_rect.right() - text_left).max(60.0);
+                let title_font = FontId::new(title_fs, font_medium());
+                let mut tjob = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                    build_highlighted_layout_job(&r.title, kw, title_font, tokens.on_surface, hl_col, text_w)
+                } else {
+                    let mut j = egui::text::LayoutJob::default();
+                    j.wrap.max_width = text_w;
+                    let mut fmt = egui::TextFormat::simple(title_font, tokens.on_surface);
+                    fmt.line_height = Some((title_fs * 1.38).round());
+                    j.append(&r.title, 0.0, fmt);
+                    j
+                };
+                tjob.wrap.max_rows = 2;
+                tjob.wrap.break_anywhere = true;
+                tjob.wrap.overflow_character = Some('…');
+                let tg = ui.painter().layout_job(tjob);
+                let actual_th = tg.size().y.min(title_box_h);
+                let trect = Rect::from_min_size(pos2(text_left, info_top), vec2(text_w, title_box_h));
+                ui.painter().with_clip_rect(trect).galley(trect.min, tg, tokens.on_surface);
+
+                let meta_txt = if r.area_name.is_empty() {
+                    r.uname.clone()
+                } else {
+                    format!("{} · {}", r.uname, r.area_name)
+                };
+                let mut mjob = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                    build_highlighted_layout_job(&meta_txt, kw, FontId::proportional(meta_fs), tokens.on_surface_variant, hl_col, text_w)
+                } else {
+                    let mut j = egui::text::LayoutJob::default();
+                    j.wrap.max_width = text_w;
+                    j.append(&meta_txt, 0.0, egui::TextFormat::simple(FontId::proportional(meta_fs), tokens.on_surface_variant));
+                    j
+                };
+                mjob.wrap.max_rows = 1;
+                mjob.wrap.break_anywhere = true;
+                mjob.wrap.overflow_character = Some('…');
+                let mg = ui.painter().layout_job(mjob);
+                let mrect = Rect::from_min_size(pos2(text_left, info_top + actual_th + 4.0), vec2(text_w, meta_fs * 1.45));
+                ui.painter().with_clip_rect(mrect).galley(mrect.min, mg, tokens.on_surface_variant);
+
+                if card_resp.clicked() {
+                    open_room = Some(r.room_id);
+                }
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(18.0);
     }
 
     if let Some(rid) = open_room {
@@ -2464,7 +2519,8 @@ pub fn render_bangumi_grid_hl(
     items: &[BangumiItem],
     highlight_kw: Option<&str>,
 ) {
-    let avail = ui.available_width().max(260.0);
+    let edge_pad = 10.0_f32;
+    let avail = (ui.available_width() - edge_pad * 2.0).max(260.0);
     let cols = ((avail / 180.0).floor() as usize).clamp(3, 7);
     let spacing = 14.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(140.0);
@@ -2474,6 +2530,7 @@ pub fn render_bangumi_grid_hl(
 
     for row in items.chunks(cols) {
         ui.horizontal_top(|ui| {
+            ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
             for b in row {
                 let card_alpha = state.card_fade_alpha(&format!("b:{}", b.season_id), ui.ctx());
@@ -2772,5 +2829,365 @@ pub fn render_image_viewer_overlay(
     }
     if close_req {
         state.image_viewer.open = false;
+    }
+}
+
+/// Subtle low-brightness placeholder text for comment/reply TextEdits so it never competes with real input.
+pub fn dimmed_hint_text(tokens: &Md3Tokens, text: impl Into<String>) -> RichText {
+    let c = tokens.on_surface_variant;
+    let alpha = if tokens.is_dark { 112 } else { 132 };
+    RichText::new(text.into()).color(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))
+}
+
+/// Shared real-image Bilibili Emote Picker (package tabs + scrollable image grid for inline & big stickers).
+pub fn render_emote_picker_grid(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    id_salt: &str,
+) -> Option<String> {
+    if state.player.emotes.is_empty() {
+        let req_key = Id::new("bili_emotes_requested_once");
+        let already = ui.ctx().data_mut(|d| d.get_temp::<bool>(req_key).unwrap_or(false));
+        if !already {
+            ui.ctx().data_mut(|d| d.insert_temp(req_key, true));
+            state.send(AppCmd::LoadEmotes);
+        }
+    }
+
+    let mut picked: Option<String> = None;
+    let tab_key = Id::new(("bili_emote_pkg_tab", id_salt));
+    let pkgs: Vec<bili_api::EmotePackage> = state.player.emotes.clone();
+
+    egui::Frame::NONE
+        .fill(tokens.surface_container_low)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(8, 8))
+        .show(ui, |ui| {
+            if pkgs.is_empty() {
+                ui.horizontal(|ui| {
+                    let (lr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    crate::theme::draw_m3_polygon_loader(
+                        ui.ctx(),
+                        ui.painter(),
+                        Id::new(("emote-loading-poly", id_salt)),
+                        lr.center(),
+                        7.0,
+                        ui.ctx().input(|i| i.time as f32),
+                        tokens.primary,
+                    );
+                    ui.label(
+                        RichText::new("正在加载哔哩哔哩表情包...")
+                            .size(tokens.fs(12.0))
+                            .color(tokens.on_surface_variant),
+                    );
+                });
+                ui.ctx().request_repaint();
+                return;
+            }
+
+            let mut active_idx = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<usize>(tab_key).unwrap_or(0))
+                .min(pkgs.len().saturating_sub(1));
+
+            // Package switcher tabs
+            egui::ScrollArea::horizontal()
+                .id_salt(("emote_tabs", id_salt))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (idx, pkg) in pkgs.iter().take(12).enumerate() {
+                            let sel = idx == active_idx;
+                            let label: String = pkg.text.chars().take(8).collect();
+                            let fill = if sel {
+                                tokens.primary_container
+                            } else {
+                                tokens.surface_container
+                            };
+                            let fg = if sel {
+                                tokens.on_primary_container
+                            } else {
+                                tokens.on_surface_variant
+                            };
+                            let btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(label).size(tokens.fs(11.5)).color(fg),
+                                )
+                                .fill(fill)
+                                .corner_radius(CornerRadius::same(8)),
+                            );
+                            if btn.clicked() {
+                                active_idx = idx;
+                                ui.ctx().data_mut(|d| d.insert_temp(tab_key, active_idx));
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(6.0);
+
+            // Real emote image grid for active package
+            let active_pkg = &pkgs[active_idx];
+            egui::ScrollArea::vertical()
+                .id_salt(("emote_grid", id_salt, active_idx))
+                .max_height(136.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        for em in &active_pkg.emotes {
+                            let tile_sz = if em.size >= 2 { 44.0 } else { 30.0 };
+                            let (er, eresp) =
+                                ui.allocate_exact_size(vec2(tile_sz, tile_sz), Sense::click());
+                            if eresp.hovered() {
+                                ui.painter().rect_filled(
+                                    er.expand(2.0),
+                                    CornerRadius::same(8),
+                                    tokens.surface_container_high,
+                                );
+                            }
+                            if let Some(tid) = (!em.url.is_empty())
+                                .then(|| state.request_image(&em.url, ui.ctx()))
+                                .flatten()
+                            {
+                                ui.painter().add(egui::Shape::Rect(
+                                    egui::epaint::RectShape::filled(
+                                        er,
+                                        CornerRadius::same(6),
+                                        Color32::WHITE,
+                                    )
+                                    .with_texture(
+                                        tid,
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    ),
+                                ));
+                            } else {
+                                ui.painter().rect_filled(
+                                    er,
+                                    CornerRadius::same(6),
+                                    tokens.surface_container,
+                                );
+                                let short: String = em
+                                    .text
+                                    .trim_matches(|c| c == '[' || c == ']')
+                                    .chars()
+                                    .take(2)
+                                    .collect();
+                                ui.painter().text(
+                                    er.center(),
+                                    Align2::CENTER_CENTER,
+                                    short,
+                                    FontId::proportional(10.0),
+                                    tokens.on_surface_variant,
+                                );
+                            }
+                            if eresp.on_hover_text(&em.text).clicked() {
+                                picked = Some(em.text.clone());
+                            }
+                        }
+                    });
+                });
+        });
+
+    picked
+}
+
+#[derive(Clone)]
+enum CommentToken<'a> {
+    Text(&'a str),
+    Emote(bili_api::EmoteItem),
+}
+
+fn split_comment_emote_tokens<'a>(
+    line: &'a str,
+    comment_emotes: &std::collections::HashMap<String, bili_api::EmoteItem>,
+    fallback_pkgs: &[bili_api::EmotePackage],
+) -> Vec<CommentToken<'a>> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+
+    let find_emote = |tok: &str| -> Option<bili_api::EmoteItem> {
+        if let Some(em) = comment_emotes.get(tok) {
+            return Some(em.clone());
+        }
+        for pkg in fallback_pkgs {
+            if let Some(em) = pkg.emotes.iter().find(|e| e.text == tok && !e.url.is_empty()) {
+                return Some(em.clone());
+            }
+        }
+        None
+    };
+
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = line[i..].find(']') {
+                let end = i + rel_end + 1;
+                let candidate = &line[i..end];
+                if let Some(em) = find_emote(candidate) {
+                    if i > seg_start {
+                        out.push(CommentToken::Text(&line[seg_start..i]));
+                    }
+                    out.push(CommentToken::Emote(em));
+                    i = end;
+                    seg_start = end;
+                    continue;
+                }
+            }
+        }
+        i += line[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    if seg_start < line.len() {
+        out.push(CommentToken::Text(&line[seg_start..]));
+    }
+    out
+}
+
+/// Render comment / sub-reply text with real inline Bilibili emotes (`[打call]`, `[doge]`)
+/// and dedicated rounded cards for large Bilibili stickers (`size >= 2`).
+pub fn render_comment_rich_body(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    text: &str,
+    comment_emotes: &std::collections::HashMap<String, bili_api::EmoteItem>,
+    base_fs: f32,
+) {
+    // Lazily populate global emote catalog if text mentions `[...]` without embedded emote metadata
+    if comment_emotes.is_empty()
+        && state.player.emotes.is_empty()
+        && text.contains('[')
+        && text.contains(']')
+    {
+        let req_key = Id::new("bili_emotes_requested_once");
+        let already = ui.ctx().data_mut(|d| d.get_temp::<bool>(req_key).unwrap_or(false));
+        if !already {
+            ui.ctx().data_mut(|d| d.insert_temp(req_key, true));
+            state.send(AppCmd::LoadEmotes);
+        }
+    }
+
+    let fallback_pkgs: Vec<bili_api::EmotePackage> = if text.contains('[') {
+        state.player.emotes.clone()
+    } else {
+        Vec::new()
+    };
+
+    let fs = tokens.fs(base_fs);
+    let lh = tokens.line_h(base_fs);
+    let inline_em_sz = (fs * 1.48).clamp(18.0, 30.0).round();
+    let mut big_stickers: Vec<bili_api::EmoteItem> = Vec::new();
+
+    for line in text.split('\n') {
+        let tokens_vec = split_comment_emote_tokens(line, comment_emotes, &fallback_pkgs);
+        let has_inline_emote = tokens_vec
+            .iter()
+            .any(|t| matches!(t, CommentToken::Emote(em) if em.size <= 1));
+        let has_big_emote = tokens_vec
+            .iter()
+            .any(|t| matches!(t, CommentToken::Emote(em) if em.size >= 2));
+
+        if !has_inline_emote && !has_big_emote {
+            ui.label(
+                RichText::new(line)
+                    .size(fs)
+                    .line_height(Some(lh))
+                    .color(tokens.on_surface),
+            );
+            continue;
+        }
+
+        let has_visible_inline = tokens_vec.iter().any(|t| match t {
+            CommentToken::Text(s) => !s.trim().is_empty(),
+            CommentToken::Emote(em) => em.size <= 1,
+        });
+
+        if has_visible_inline {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, (lh - fs).max(2.0) * 0.5);
+                for tok in &tokens_vec {
+                    match tok {
+                        CommentToken::Text(seg) => {
+                            if !seg.is_empty() {
+                                ui.label(
+                                    RichText::new(*seg)
+                                        .size(fs)
+                                        .line_height(Some(lh))
+                                        .color(tokens.on_surface),
+                                );
+                            }
+                        }
+                        CommentToken::Emote(em) if em.size <= 1 => {
+                            let (er, eresp) = ui.allocate_exact_size(
+                                vec2(inline_em_sz, inline_em_sz),
+                                Sense::hover(),
+                            );
+                            if let Some(tid) = state.request_image(&em.url, ui.ctx()) {
+                                ui.painter().add(egui::Shape::Rect(
+                                    egui::epaint::RectShape::filled(
+                                        er,
+                                        CornerRadius::same(3),
+                                        Color32::WHITE,
+                                    )
+                                    .with_texture(
+                                        tid,
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    ),
+                                ));
+                            } else {
+                                ui.painter().rect_filled(
+                                    er,
+                                    CornerRadius::same(4),
+                                    tokens.surface_container_high,
+                                );
+                            }
+                            eresp.on_hover_text(&em.text);
+                        }
+                        CommentToken::Emote(em) => {
+                            big_stickers.push(em.clone());
+                        }
+                    }
+                }
+            });
+        } else {
+            for tok in tokens_vec {
+                if let CommentToken::Emote(em) = tok {
+                    if em.size >= 2 {
+                        big_stickers.push(em);
+                    }
+                }
+            }
+        }
+    }
+
+    if !big_stickers.is_empty() {
+        ui.add_space(4.0);
+        let urls: Vec<String> = big_stickers.iter().map(|e| e.url.clone()).collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (idx, em) in big_stickers.iter().enumerate() {
+                let (sr, sresp) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::click());
+                ui.painter().rect_filled(
+                    sr,
+                    CornerRadius::same(10),
+                    tokens.surface_container,
+                );
+                if let Some(tid) = state.request_image(&em.url, ui.ctx()) {
+                    let uv = cover_aspect_uv(ui.ctx(), tid, sr.shrink(2.0));
+                    ui.painter().add(egui::Shape::Rect(
+                        egui::epaint::RectShape::filled(
+                            sr.shrink(2.0),
+                            CornerRadius::same(8),
+                            Color32::WHITE,
+                        )
+                        .with_texture(tid, uv),
+                    ));
+                }
+                if sresp.on_hover_text(&em.text).clicked() {
+                    state.open_image_viewer(urls.clone(), idx);
+                }
+            }
+        });
     }
 }

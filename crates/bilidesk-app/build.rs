@@ -15,6 +15,12 @@ fn main() {
         let _ = res.compile();
     }
 
+    // Only bundle Windows libmpv-2.dll when targeting Windows (macOS/Linux use system/Homebrew libmpv)
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "windows" {
+        return;
+    }
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let src_dll = manifest_dir.join("..").join("..").join("libs").join("libmpv-2.dll");
     if !src_dll.exists() {

@@ -36,18 +36,23 @@ jobs:
           $dll = Get-ChildItem -Path mpv-dev -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
           Copy-Item $dll.FullName libs\libmpv-2.dll
 
+      - name: Verify libmpv Smoke Test (Windows)
+        shell: pwsh
+        run: cargo test -p bili-mpv -- --nocapture
+
       - name: Build BiliDesk-M3 App & MD3 Installer
         shell: pwsh
         run: |
           cargo build --release -p bilidesk-app
           cargo build --release -p bilidesk-installer --features embedded-payload
 
-      - name: Package Artifacts
+      - name: Package Artifacts & Runtime Smoke Test
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
           Copy-Item target\release\bilidesk-app.exe dist\portable\BiliDesk-M3.exe
           Copy-Item libs\libmpv-2.dll dist\portable\libmpv-2.dll
+          & dist\portable\BiliDesk-M3.exe --smoke-test
           Compress-Archive -Path dist\portable\* -DestinationPath dist\BiliDesk-M3-Windows-x64-portable.zip -Force
           Copy-Item target\release\bilidesk-installer.exe dist\BiliDesk-M3-Setup-Windows-x64.exe
 
@@ -73,8 +78,13 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Verify libmpv Smoke Test (macOS)
+        run: cargo test -p bili-mpv -- --nocapture
+
       - name: Build BiliDesk-M3 (macOS)
-        run: cargo build --release -p bilidesk-app
+        run: |
+          cargo build --release -p bilidesk-app
+          ./target/release/bilidesk-app --smoke-test
 
       - name: Package .app Bundle
         run: |
@@ -82,6 +92,14 @@ jobs:
           mkdir -p dist/BiliDesk-M3.app/Contents/Resources
           cp target/release/bilidesk-app dist/BiliDesk-M3.app/Contents/MacOS/BiliDesk-M3
           cp crates/bilidesk-app/assets/logo.png dist/BiliDesk-M3.app/Contents/Resources/logo.png
+          mkdir -p AppIcon.iconset
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz crates/bilidesk-app/assets/logo.png --out AppIcon.iconset/icon_${sz}x${sz}.png >/dev/null
+            sz2=$((sz * 2))
+            sips -z $sz2 $sz2 crates/bilidesk-app/assets/logo.png --out AppIcon.iconset/icon_${sz}x${sz}@2x.png >/dev/null
+          done
+          iconutil -c icns AppIcon.iconset -o dist/BiliDesk-M3.app/Contents/Resources/AppIcon.icns
+          rm -rf AppIcon.iconset
           cat > dist/BiliDesk-M3.app/Contents/Info.plist << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,6 +110,7 @@ jobs:
             <key>CFBundleIdentifier</key><string>io.github.bilidesk-m3</string>
             <key>CFBundleVersion</key><string>0.1.0</string>
             <key>CFBundleExecutable</key><string>BiliDesk-M3</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
@@ -121,8 +140,13 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Verify libmpv Smoke Test (Linux)
+        run: cargo test -p bili-mpv -- --nocapture
+
       - name: Build BiliDesk-M3 (Linux)
-        run: cargo build --release -p bilidesk-app
+        run: |
+          cargo build --release -p bilidesk-app
+          ./target/release/bilidesk-app --smoke-test
 
       - name: Package Tarball
         run: |
