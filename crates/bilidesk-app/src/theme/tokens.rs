@@ -366,10 +366,13 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
         "/System/Library/Fonts/PingFang.ttc".to_string(),
         "/System/Library/Fonts/Hiragino Sans GB.ttc".to_string(),
         "/System/Library/Fonts/STHeiti Medium.ttc".to_string(),
+        "/System/Library/Fonts/STHeiti Light.ttc".to_string(),
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf".to_string(),
         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf".to_string(),
         "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc".to_string(),
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".to_string(),
     ]);

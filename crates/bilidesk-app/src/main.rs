@@ -380,11 +380,13 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    // Bind directly to Vulkan on Windows (matching vismos) for native transparent frameless windows!
+    // Prefer Vulkan on Windows for transparent frameless windows, with seamless DX12 fallback
+    // on older GPUs / RDP / VMs where Vulkan ICD may be absent.
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     #[cfg(windows)]
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::VULKAN;
+        setup.instance_descriptor.backends =
+            egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::DX12;
     }
 
     let app_icon = image::load_from_memory(include_bytes!("../assets/logo.png"))

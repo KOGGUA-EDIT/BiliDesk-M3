@@ -36,9 +36,9 @@ jobs:
           $dll = Get-ChildItem -Path mpv-dev -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
           Copy-Item $dll.FullName libs\libmpv-2.dll
 
-      - name: Verify libmpv Smoke Test (Windows)
+      - name: Verify Workspace & libmpv Tests (Windows)
         shell: pwsh
-        run: cargo test -p bili-mpv -- --nocapture
+        run: cargo test --workspace -- --nocapture
 
       - name: Build BiliDesk-M3 App & MD3 Installer
         shell: pwsh
@@ -78,8 +78,8 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify libmpv Smoke Test (macOS)
-        run: cargo test -p bili-mpv -- --nocapture
+      - name: Verify Workspace & libmpv Tests (macOS)
+        run: cargo test --workspace -- --nocapture
 
       - name: Build BiliDesk-M3 (macOS)
         run: |
@@ -140,8 +140,8 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify libmpv Smoke Test (Linux)
-        run: cargo test -p bili-mpv -- --nocapture
+      - name: Verify Workspace & libmpv Tests (Linux)
+        run: cargo test --workspace -- --nocapture
 
       - name: Build BiliDesk-M3 (Linux)
         run: |
@@ -154,6 +154,16 @@ jobs:
           cp target/release/bilidesk-app dist/BiliDesk-M3/BiliDesk-M3
           cp crates/bilidesk-app/assets/logo.svg dist/BiliDesk-M3/logo.svg
           cp LICENSE dist/BiliDesk-M3/LICENSE
+          cat > dist/BiliDesk-M3/BiliDesk-M3.desktop << 'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=BiliDesk-M3
+          Comment=Material Design 3 Expressive Bilibili Desktop Client
+          Exec=BiliDesk-M3
+          Icon=bilidesk-m3
+          Categories=AudioVideo;Video;Player;
+          Terminal=false
+          EOF
           tar -czf dist/BiliDesk-M3-Linux-x86_64.tar.gz -C dist BiliDesk-M3
 
       - uses: actions/upload-artifact@v4

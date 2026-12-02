@@ -1040,6 +1040,15 @@ mod tests {
                 // Headless CI runner without GPU adapter: skip hardware execution
                 return;
             };
+            let f16_features =
+                adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+            if !f16_features
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            {
+                // Software fallback adapter without Rgba16Float render-target support: skip
+                return;
+            }
             let Ok((device, queue)) = adapter
                 .request_device(&wgpu::DeviceDescriptor::default(), None)
                 .await
