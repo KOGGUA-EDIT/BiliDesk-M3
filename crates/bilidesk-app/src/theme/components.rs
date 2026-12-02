@@ -2566,25 +2566,10 @@ pub fn sanitize_ime_events(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(key, composing));
 }
 
-/// Compact 12px play-box icon for video card view count stats (matching screenshot 2).
-pub fn draw_mini_play_icon(painter: &Painter, c: Pos2, color: Color32) {
-    let r = Rect::from_center_size(c, vec2(12.0, 9.0));
-    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.1, color), StrokeKind::Middle);
-    painter.add(Shape::convex_polygon(
-        vec![
-            pos2(c.x - 1.6, c.y - 2.2),
-            pos2(c.x + 2.4, c.y),
-            pos2(c.x - 1.6, c.y + 2.2),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-}
-
-/// Compact 12px danmaku/comment-box icon for video card stats (matching screenshot 2).
+/// Compact 12px danmaku/comment-box icon for video card stats.
 pub fn draw_mini_danmaku_icon(painter: &Painter, c: Pos2, color: Color32) {
     let r = Rect::from_center_size(c, vec2(12.0, 9.0));
-    let s = Stroke::new(1.1, color);
+    let s = Stroke::new(1.1_f32, color);
     painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
     painter.line_segment([pos2(c.x - 3.2, c.y - 1.3), pos2(c.x + 1.0, c.y - 1.3)], s);
     painter.line_segment([pos2(c.x - 1.2, c.y + 1.5), pos2(c.x + 3.2, c.y + 1.5)], s);

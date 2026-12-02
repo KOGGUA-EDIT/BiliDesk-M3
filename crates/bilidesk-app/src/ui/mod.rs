@@ -1,4 +1,5 @@
 pub mod browse;
+pub mod comments;
 pub mod home;
 pub mod personal;
 pub mod player;
@@ -1331,55 +1332,274 @@ pub fn cover_aspect_uv(ctx: &egui::Context, tid: egui::TextureId, target: Rect) 
     }
 }
 
-/// Paint a true rounded-corner cover image with M3 hover animation:
-/// - Under-layer shadow plate (same size, 1 tonal step brighter) shifts toward bottom-right (+5,+5).
-/// - Cover image scales up slightly (+2.5%) and lifts toward top-left (-3.5,-3.5).
-pub fn paint_rounded_hover_cover(
-    ui: &egui::Ui,
+/// Single-source-of-truth YouTube/M3E ambient tinted hover backdrop painted behind ANY card
+/// (Video grid, Live grid, Bangumi grid, Related videos, User cards).
+pub fn paint_ambient_card_backdrop(
+    painter: &egui::Painter,
+    rect: Rect,
     tokens: &Md3Tokens,
-    id: Id,
-    base_rect: Rect,
-    hovered: bool,
-    tex: Option<egui::TextureId>,
+    hov_t: f32,
+    alpha_mul: f32,
     radius: u8,
-) -> Rect {
-    let hov_t = spring(
-        ui.ctx(),
-        id,
-        if hovered { 1.0 } else { 0.0 },
-        SpringSpec::EMPHASIZED_DECELERATE,
+) {
+    if hov_t <= 0.01 {
+        return;
+    }
+    let ambient_base = Md3Tokens::state_layer(
+        tokens.surface_container_high,
+        tokens.primary,
+        if tokens.is_dark { 0.14 } else { 0.08 },
     );
-    let t = hov_t.clamp(0.0, 1.0);
-    let r = CornerRadius::same(radius);
+    let ambient_col = Color32::from_rgba_unmultiplied(
+        ambient_base.r(),
+        ambient_base.g(),
+        ambient_base.b(),
+        (hov_t * alpha_mul * if tokens.is_dark { 205.0 } else { 225.0 }).round() as u8,
+    );
+    painter.rect_filled(rect, CornerRadius::same(radius), ambient_col);
+}
 
-    // 1. Brighter tonal shadow plate shifting toward bottom-right
-    if t > 0.01 {
-        let shadow_rect = base_rect.translate(vec2(5.5 * t, 5.5 * t));
-        let alpha = (t.min(1.0) * 235.0).round() as u8;
-        let plate_col = Color32::from_rgba_unmultiplied(
-            tokens.surface_container_highest.r(),
-            tokens.surface_container_highest.g(),
-            tokens.surface_container_highest.b(),
-            alpha,
-        );
-        ui.painter().rect_filled(shadow_rect, r, plate_col);
+/// Single-source-of-truth bottom-right duration pill (`5:37`) painted onto any video thumbnail.
+pub fn paint_duration_pill(
+    painter: &egui::Painter,
+    tokens: &Md3Tokens,
+    thumb_rect: Rect,
+    duration_sec: i64,
+    bottom_y_offset: f32,
+) {
+    if duration_sec <= 0 {
+        return;
     }
+    let dur_s = format_duration(duration_sec);
+    let dg = painter.layout_no_wrap(
+        dur_s,
+        FontId::new(tokens.fs(11.0), font_medium()),
+        Color32::WHITE,
+    );
+    let pill = Rect::from_min_size(
+        pos2(
+            thumb_rect.right() - dg.size().x - 16.0,
+            thumb_rect.bottom() - dg.size().y - bottom_y_offset - 4.0,
+        ),
+        dg.size() + vec2(10.0, 4.0),
+    );
+    painter.rect_filled(pill, CornerRadius::same(5), Color32::from_black_alpha(195));
+    painter.galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
+}
 
-    // 2. Cover image slightly scaled up & shifted toward top-left
-    let scale = 1.0 + 0.024 * t;
-    let draw_size = base_rect.size() * scale;
-    let draw_center = base_rect.center() + vec2(-3.5 * t, -3.5 * t);
-    let draw_rect = Rect::from_center_size(draw_center, draw_size);
-
-    if let Some(tid) = tex {
-        let uv = cover_aspect_uv(ui.ctx(), tid, draw_rect);
-        ui.painter().add(egui::Shape::Rect(
-            egui::epaint::RectShape::filled(draw_rect, r, Color32::WHITE).with_texture(tid, uv),
-        ));
+/// Single-source-of-truth clamped multi-line title painter with optional search keyword highlight
+/// and strict `max_rows` ellipsis (never half-clips an overflowing extra row!). Returns drawn height.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_clamped_title(
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    font_size: f32,
+    color: Color32,
+    highlight_kw: Option<&str>,
+    hl_col: Color32,
+    max_rows: usize,
+) -> f32 {
+    let font = FontId::new(font_size, font_medium());
+    let mut job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+        build_highlighted_layout_job(title, kw, font, color, hl_col, rect.width())
     } else {
-        ui.painter().rect_filled(draw_rect, r, tokens.surface_container_high);
+        let mut j = egui::text::LayoutJob::default();
+        j.wrap.max_width = rect.width();
+        let mut fmt = egui::TextFormat::simple(font, color);
+        fmt.line_height = Some((font_size * 1.38).round());
+        j.append(title, 0.0, fmt);
+        j
+    };
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = painter.layout_job(job);
+    let actual_h = galley.size().y.min(rect.height());
+    painter.with_clip_rect(rect).galley(rect.min, galley, color);
+    actual_h
+}
+
+/// Single-source-of-truth video stat row (`▷ 71万  2年前`, falling back to danmaku if pubdate is absent).
+pub fn paint_video_stat_row(
+    painter: &egui::Painter,
+    rect: Rect,
+    tokens: &Md3Tokens,
+    view_count: i64,
+    pubdate: i64,
+    danmaku_count: i64,
+    font_size: f32,
+) {
+    let p = painter.with_clip_rect(rect);
+    let cy = rect.center().y;
+    let font = FontId::proportional(font_size);
+    let mut x = rect.left();
+
+    if view_count > 0 {
+        draw_hollow_play_triangle(&p, pos2(x + 4.0, cy + 0.5), 7.2, tokens.on_surface_variant);
+        x += 11.0;
+        let vg = p.layout_no_wrap(format_count(view_count), font.clone(), tokens.on_surface_variant);
+        let vw = vg.size().x;
+        p.galley(pos2(x, cy - vg.size().y * 0.5), vg, tokens.on_surface_variant);
+        x += vw + 8.0;
     }
-    draw_rect
+
+    let rel_t = format_relative_time(pubdate);
+    if !rel_t.is_empty() {
+        let rg = p.layout_no_wrap(rel_t, font, tokens.on_surface_variant);
+        p.galley(pos2(x, cy - rg.size().y * 0.5), rg, tokens.on_surface_variant);
+    } else if danmaku_count > 0 {
+        let dg = p.layout_no_wrap(
+            format!("{}弹幕", format_count(danmaku_count)),
+            font,
+            tokens.on_surface_variant,
+        );
+        p.galley(pos2(x, cy - dg.size().y * 0.5), dg, tokens.on_surface_variant);
+    }
+}
+
+/// Single-source-of-truth User Card Row (used by Search Users, Following List, and Followers List!).
+pub fn render_user_card_row(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    u: &bili_api::UserCard,
+    highlight_kw: Option<&str>,
+) {
+    let card_alpha = state.card_fade_alpha(&format!("uc:{}", u.mid), ui.ctx());
+    let tex = state.resolve_up_face(u.mid, &u.face, ui.ctx());
+    let hl_col = search_highlight_color(tokens);
+    let is_followed = u.is_followed || (u.mid > 0 && state.followed_mids.contains(&u.mid));
+
+    ui.scope(|ui| {
+        if card_alpha < 0.999 {
+            ui.set_opacity(card_alpha);
+        }
+        crate::theme::m3_card(ui, tokens, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if paint_circle_avatar(ui, tokens, tex, 48.0, &u.uname).clicked() && u.mid > 0 {
+                    state.open_user_space(u.mid);
+                }
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let info_w = (ui.available_width() - 96.0).max(150.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let name_font = FontId::new(tokens.fs(15.5), font_medium());
+                        let name_clicked = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                            let job = build_highlighted_layout_job(
+                                &u.uname,
+                                kw,
+                                name_font,
+                                tokens.on_surface,
+                                hl_col,
+                                info_w,
+                            );
+                            ui.add(egui::Label::new(job).sense(Sense::click())).clicked()
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&u.uname)
+                                        .font(name_font)
+                                        .color(tokens.on_surface),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                        };
+                        if name_clicked && u.mid > 0 {
+                            state.open_user_space(u.mid);
+                        }
+                        if is_followed {
+                            let (chk_r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                            draw_followed_check_badge(
+                                ui.painter(),
+                                chk_r.center(),
+                                6.0,
+                                tokens.primary,
+                                tokens.on_primary,
+                            );
+                        }
+                        if u.level > 0 {
+                            egui::Frame::NONE
+                                .fill(tokens.primary_container)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("Lv.{}", u.level))
+                                            .size(tokens.fs(11.0))
+                                            .color(tokens.primary),
+                                    );
+                                });
+                        }
+                        if u.fans > 0 || u.videos > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "粉丝 {} · 投稿 {}",
+                                    format_count(u.fans),
+                                    u.videos
+                                ))
+                                .size(tokens.fs(12.0))
+                                .color(tokens.on_surface_variant),
+                            );
+                        } else if u.mid > 0 {
+                            ui.label(
+                                RichText::new(format!("UID {}", u.mid))
+                                    .size(tokens.fs(11.5))
+                                    .color(tokens.on_surface_variant),
+                            );
+                        }
+                    });
+
+                    if !u.official_desc.is_empty() {
+                        ui.label(
+                            RichText::new(format!("认证：{}", u.official_desc))
+                                .size(tokens.fs(12.0))
+                                .color(tokens.primary),
+                        );
+                    }
+
+                    let bio = if u.sign.trim().is_empty() {
+                        "这个人很懒，什么都没有写".to_string()
+                    } else {
+                        let single = u.sign.replace(['\r', '\n'], " ");
+                        if single.chars().count() > 80 {
+                            format!("{}…", single.chars().take(79).collect::<String>())
+                        } else {
+                            single
+                        }
+                    };
+                    if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
+                        let sign_job = build_highlighted_layout_job(
+                            &bio,
+                            kw,
+                            FontId::proportional(tokens.fs(12.5)),
+                            tokens.on_surface_variant,
+                            hl_col,
+                            info_w,
+                        );
+                        ui.label(sign_job);
+                    } else {
+                        ui.label(
+                            RichText::new(bio)
+                                .size(tokens.fs(12.5))
+                                .line_height(Some(tokens.line_h(12.5)))
+                                .color(tokens.on_surface_variant),
+                        );
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_button(ui, tokens, "进主页", M3BtnVariant::Tonal).clicked() && u.mid > 0 {
+                        state.open_user_space(u.mid);
+                    }
+                });
+            });
+        });
+    });
+    ui.add_space(8.0);
 }
 
 /// Accent blue highlight color for matching search keywords (crisp contrast in both dark & light themes).
@@ -1534,25 +1754,15 @@ pub fn render_video_grid_hl(
                 )
                 .clamp(0.0, 1.0);
 
-                // YouTube Ambient Hover Card Backdrop (expands softly around thumbnail + info row!)
-                if hov_t > 0.01 {
-                    let ambient_base = Md3Tokens::state_layer(
-                        tokens.surface_container_high,
-                        tokens.primary,
-                        if tokens.is_dark { 0.14 } else { 0.08 },
-                    );
-                    let ambient_col = Color32::from_rgba_unmultiplied(
-                        ambient_base.r(),
-                        ambient_base.g(),
-                        ambient_base.b(),
-                        (hov_t * card_alpha * if tokens.is_dark { 205.0 } else { 225.0 }).round() as u8,
-                    );
-                    ui.painter().rect_filled(
-                        card_rect.expand(8.0 * hov_t),
-                        CornerRadius::same(14),
-                        ambient_col,
-                    );
-                }
+                // YouTube Ambient Hover Card Backdrop (single shared primitive across all card grids!)
+                paint_ambient_card_backdrop(
+                    ui.painter(),
+                    card_rect.expand(8.0 * hov_t),
+                    tokens,
+                    hov_t,
+                    card_alpha,
+                    14,
+                );
 
                 ui.scope_builder(
                     egui::UiBuilder::new()
@@ -1925,28 +2135,15 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        // Bottom-right duration badge (YouTube crisp dark translucent pill)
-                        if v.duration_sec > 0 && !bar_hovered {
-                            let dur_s = format_duration(v.duration_sec);
-                            let dg = ui.painter().layout_no_wrap(
-                                dur_s,
-                                FontId::new(tokens.fs(11.0), font_medium()),
-                                Color32::WHITE,
+                        // Bottom-right duration badge (single shared primitive!)
+                        if !bar_hovered {
+                            paint_duration_pill(
+                                ui.painter(),
+                                tokens,
+                                thumb_rect,
+                                v.duration_sec,
+                                if is_preview_target { 11.0 } else { 7.0 },
                             );
-                            let pill_y_off = if is_preview_target { 11.0 } else { 7.0 };
-                            let pill = Rect::from_min_size(
-                                pos2(
-                                    thumb_rect.right() - dg.size().x - 16.0,
-                                    thumb_rect.bottom() - dg.size().y - pill_y_off - 4.0,
-                                ),
-                                dg.size() + vec2(10.0, 4.0),
-                            );
-                            ui.painter().rect_filled(
-                                pill,
-                                CornerRadius::same(5),
-                                Color32::from_black_alpha(195),
-                            );
-                            ui.painter().galley(pill.min + vec2(5.0, 2.0), dg, Color32::WHITE);
                         }
 
                         if thumb_resp.clicked() && !overlay_consumed_click && !resolved_bvid.is_empty() {
@@ -2046,38 +2243,20 @@ pub fn render_video_grid_hl(
                             }
                         }
 
-                        // Middle column: 2-line Title (true galley 2-row clamp with ellipsis, never half-clipped!)
+                        // Middle column: 2-line Title (single shared clamped title primitive!)
                         let text_left = av_rect.right() + 10.0;
                         let text_w = (more_rect.left() - text_left - 4.0).max(60.0);
                         let title_rect = Rect::from_min_size(pos2(text_left, info_top), vec2(text_w, title_box_h));
                         let title_resp = ui.interact(title_rect, card_id.with("title"), Sense::click());
-                        let title_font = FontId::new(title_fs, font_medium());
-                        let mut title_job = if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                            build_highlighted_layout_job(
-                                &v.title,
-                                kw,
-                                title_font,
-                                tokens.on_surface,
-                                hl_col,
-                                text_w,
-                            )
-                        } else {
-                            let mut j = egui::text::LayoutJob::default();
-                            j.wrap.max_width = text_w;
-                            let mut fmt = egui::TextFormat::simple(title_font, tokens.on_surface);
-                            fmt.line_height = Some((title_fs * 1.38).round());
-                            j.append(&v.title, 0.0, fmt);
-                            j
-                        };
-                        title_job.wrap.max_rows = 2;
-                        title_job.wrap.break_anywhere = true;
-                        title_job.wrap.overflow_character = Some('…');
-                        let title_galley = ui.painter().layout_job(title_job);
-                        let actual_title_h = title_galley.size().y.min(title_box_h);
-                        ui.painter().with_clip_rect(title_rect).galley(
-                            title_rect.min,
-                            title_galley,
+                        let actual_title_h = paint_clamped_title(
+                            ui.painter(),
+                            title_rect,
+                            &v.title,
+                            title_fs,
                             tokens.on_surface,
+                            highlight_kw,
+                            hl_col,
+                            2,
                         );
                         if title_resp.clicked() && !resolved_bvid.is_empty() {
                             open_vid = Some((resolved_bvid.clone(), v.cid));
@@ -2383,24 +2562,14 @@ pub fn render_live_grid_hl(
                     SpringSpec::EMPHASIZED_DECELERATE,
                 )
                 .clamp(0.0, 1.0);
-                if hov_t > 0.01 {
-                    let ambient_base = Md3Tokens::state_layer(
-                        tokens.surface_container_high,
-                        tokens.primary,
-                        if tokens.is_dark { 0.14 } else { 0.08 },
-                    );
-                    let ambient_col = Color32::from_rgba_unmultiplied(
-                        ambient_base.r(),
-                        ambient_base.g(),
-                        ambient_base.b(),
-                        (hov_t * card_alpha * if tokens.is_dark { 205.0 } else { 225.0 }).round() as u8,
-                    );
-                    ui.painter().rect_filled(
-                        card_rect.expand(8.0 * hov_t),
-                        CornerRadius::same(14),
-                        ambient_col,
-                    );
-                }
+                paint_ambient_card_backdrop(
+                    ui.painter(),
+                    card_rect.expand(8.0 * hov_t),
+                    tokens,
+                    hov_t,
+                    card_alpha,
+                    14,
+                );
 
                 let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
                 let cr = CornerRadius::same(crate::theme::SHAPE_MD as u8);
@@ -2522,9 +2691,13 @@ pub fn render_bangumi_grid_hl(
     let edge_pad = 10.0_f32;
     let avail = (ui.available_width() - edge_pad * 2.0).max(260.0);
     let cols = ((avail / 180.0).floor() as usize).clamp(3, 7);
-    let spacing = 14.0;
+    let spacing = 16.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(140.0);
     let cover_h = (card_w * 4.0 / 3.0).round();
+    let title_fs = tokens.fs(13.5);
+    let meta_fs = tokens.fs(11.5);
+    let title_box_h = (title_fs * 2.8).max(36.0).round();
+    let card_total_h = cover_h + 8.0 + title_box_h + meta_fs * 1.45 + 6.0;
     let hl_col = search_highlight_color(tokens);
     let mut open_sid = None;
 
@@ -2535,67 +2708,105 @@ pub fn render_bangumi_grid_hl(
             for b in row {
                 let card_alpha = state.card_fade_alpha(&format!("b:{}", b.season_id), ui.ctx());
                 let tex = state.request_image(&b.cover, ui.ctx());
-                ui.allocate_ui_with_layout(
-                    vec2(card_w, cover_h + 52.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        if card_alpha < 0.999 {
-                            ui.set_opacity(card_alpha);
-                        }
-                        ui.set_width(card_w);
-                        let (base_rect, resp) =
-                            ui.allocate_exact_size(vec2(card_w, cover_h), Sense::click());
-                        let _ = paint_rounded_hover_cover(
-                            ui,
-                            tokens,
-                            resp.id.with("bhov"),
-                            base_rect,
-                            resp.hovered(),
-                            tex,
-                            12,
-                        );
-                        if resp.clicked() {
-                            open_sid = Some(b.season_id);
-                        }
-                        ui.add_space(6.0);
-                        if let Some(kw) = highlight_kw.filter(|k| !k.is_empty()) {
-                            let job = build_highlighted_layout_job(
-                                &b.title,
-                                kw,
-                                FontId::new(TYPE_BODY_MEDIUM, font_medium()),
-                                tokens.on_surface,
-                                hl_col,
-                                card_w,
-                            );
-                            ui.add(egui::Label::new(job).truncate());
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&b.title)
-                                        .font(FontId::new(TYPE_BODY_MEDIUM, font_medium()))
-                                        .color(tokens.on_surface),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        let sub = if !b.index_show.is_empty() {
-                            &b.index_show
-                        } else {
-                            &b.progress
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(sub)
-                                    .size(TYPE_LABEL_MEDIUM)
-                                    .color(tokens.on_surface_variant),
-                            )
-                            .truncate(),
-                        );
-                    },
+                let (card_rect, card_resp) =
+                    ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::click());
+                let card_id = Id::new(("yt-bangumi-card", b.season_id));
+                let hov_t = spring(
+                    ui.ctx(),
+                    card_id.with("hov"),
+                    if card_resp.hovered() { 1.0 } else { 0.0 },
+                    SpringSpec::EMPHASIZED_DECELERATE,
+                )
+                .clamp(0.0, 1.0);
+                paint_ambient_card_backdrop(
+                    ui.painter(),
+                    card_rect.expand(8.0 * hov_t),
+                    tokens,
+                    hov_t,
+                    card_alpha,
+                    14,
                 );
+
+                let cover_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
+                let cr = CornerRadius::same(crate::theme::SHAPE_MD as u8);
+                if let Some(tid) = tex {
+                    let uv = cover_aspect_uv(ui.ctx(), tid, cover_rect);
+                    ui.painter().add(egui::Shape::Rect(
+                        egui::epaint::RectShape::filled(cover_rect, cr, Color32::WHITE)
+                            .with_texture(tid, uv),
+                    ));
+                } else {
+                    ui.painter().rect_filled(cover_rect, cr, tokens.surface_container_high);
+                }
+
+                // Bottom-right score/badge pill matching YouTube/M3E card rhythm
+                let badge_txt = if !b.score.is_empty() {
+                    format!("{}分", b.score)
+                } else {
+                    b.badge.clone()
+                };
+                if !badge_txt.is_empty() {
+                    let bg_g = ui.painter().layout_no_wrap(
+                        badge_txt,
+                        FontId::new(tokens.fs(11.0), font_medium()),
+                        Color32::WHITE,
+                    );
+                    let pill = Rect::from_min_size(
+                        pos2(
+                            cover_rect.right() - bg_g.size().x - 14.0,
+                            cover_rect.bottom() - bg_g.size().y - 10.0,
+                        ),
+                        bg_g.size() + vec2(8.0, 4.0),
+                    );
+                    ui.painter().rect_filled(pill, CornerRadius::same(5), Color32::from_black_alpha(190));
+                    ui.painter().galley(pill.min + vec2(4.0, 2.0), bg_g, Color32::WHITE);
+                }
+
+                let title_rect = Rect::from_min_size(
+                    pos2(card_rect.left(), cover_rect.bottom() + 8.0),
+                    vec2(card_w, title_box_h),
+                );
+                let actual_th = paint_clamped_title(
+                    ui.painter(),
+                    title_rect,
+                    &b.title,
+                    title_fs,
+                    tokens.on_surface,
+                    highlight_kw,
+                    hl_col,
+                    2,
+                );
+
+                let sub = if !b.index_show.is_empty() {
+                    &b.index_show
+                } else {
+                    &b.progress
+                };
+                if !sub.is_empty() {
+                    let sub_rect = Rect::from_min_size(
+                        pos2(card_rect.left(), title_rect.top() + actual_th + 3.0),
+                        vec2(card_w, meta_fs * 1.45),
+                    );
+                    let mut sjob = egui::text::LayoutJob::default();
+                    sjob.wrap.max_width = card_w;
+                    sjob.wrap.max_rows = 1;
+                    sjob.wrap.break_anywhere = true;
+                    sjob.wrap.overflow_character = Some('…');
+                    sjob.append(
+                        sub,
+                        0.0,
+                        egui::TextFormat::simple(FontId::proportional(meta_fs), tokens.on_surface_variant),
+                    );
+                    let sg = ui.painter().layout_job(sjob);
+                    ui.painter().with_clip_rect(sub_rect).galley(sub_rect.min, sg, tokens.on_surface_variant);
+                }
+
+                if card_resp.clicked() {
+                    open_sid = Some(b.season_id);
+                }
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
     }
 
     if let Some(sid) = open_sid {

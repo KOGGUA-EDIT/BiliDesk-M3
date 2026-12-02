@@ -1627,7 +1627,7 @@ pub fn render_user_center(
     }
 }
 
-/// Full user relation cards (Avatar + Name + Bio preview + Open Space button) for Following / Followers!
+/// Full user relation cards (unified single-source-of-truth `render_user_card_row`)!
 fn render_relation_user_cards(
     state: &mut AppState,
     ui: &mut egui::Ui,
@@ -1639,59 +1639,6 @@ fn render_relation_user_cards(
         return;
     }
     for u in users {
-        let tex = state.request_image(&u.face, ui.ctx());
-        m3_card(ui, tokens, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if paint_circle_avatar(ui, tokens, tex, 46.0, &u.uname).clicked() {
-                    state.open_user_space(u.mid);
-                }
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(&u.uname)
-                                        .font(FontId::new(15.0, font_medium()))
-                                        .color(tokens.on_surface),
-                                )
-                                .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            state.open_user_space(u.mid);
-                        }
-                        ui.label(
-                            RichText::new(format!("UID {}", u.mid))
-                                .size(11.5)
-                                .color(tokens.on_surface_variant),
-                        );
-                    });
-                    let bio = if u.sign.trim().is_empty() {
-                        "这个人很懒，什么都没有写".to_string()
-                    } else {
-                        let single = u.sign.replace(['\r', '\n'], " ");
-                        if single.chars().count() > 64 {
-                            format!("{}…", single.chars().take(63).collect::<String>())
-                        } else {
-                            single
-                        }
-                    };
-                    ui.label(
-                        RichText::new(bio)
-                            .size(12.5)
-                            .color(tokens.on_surface_variant),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if m3_button(ui, tokens, "进主页", M3BtnVariant::Tonal).clicked() {
-                        state.open_user_space(u.mid);
-                    }
-                });
-            });
-        });
-        ui.add_space(8.0);
+        crate::ui::render_user_card_row(state, ui, tokens, u, None);
     }
 }
