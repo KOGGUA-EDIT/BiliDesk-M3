@@ -770,6 +770,7 @@ fn render_video_stage(
                 target_w,
                 target_h,
                 state.player.fullscreen,
+                state.settings.super_resolution_mode.is_ai(),
             );
             let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off {
                 vr.latest_rgba_frame()
@@ -1636,7 +1637,7 @@ fn render_control_popups(
         state.spawn_switch_live_quality(room, qn);
     }
 
-    // 1.5 Real-Time GPU Super-Resolution Popup (AMD CAS / AMD FSR 1.0 / Anime4K)
+    // 1.5 Real-Time GPU Super-Resolution Popup (Real AI CNNs + Lightweight Algorithms)
     let mut show_sr = state.player.show_sr_popup;
     let anchor_sr = state.player.anchor_sr;
     let mut sr_changed = false;
@@ -1648,17 +1649,56 @@ fn render_control_popups(
         anchor_sr,
         bounds,
         ctrl_top_y,
-        290.0,
-        265.0,
-        "实时 GPU 超分 (WGSL)",
+        312.0,
+        388.0,
+        "实时 GPU 超分 (AI / 算法)",
         |ui, _close| {
-            let modes = [
-                (SuperResolutionMode::Off, "关闭 (原生画面)", "直接输出双线性画面"),
-                (SuperResolutionMode::Cas, "CAS 对比度自适应锐化", "AMD FidelityFX CAS · 细节清晰零过冲"),
-                (SuperResolutionMode::Fsr1, "FSR 1.0 边缘空间超分", "AMD EASU + RCAS · 低清放大推荐"),
-                (SuperResolutionMode::Anime4K, "Anime4K 动漫线条重建", "梯度细化线条 · 番剧 / 二次元推荐"),
-            ];
-            for (mode, title, desc) in modes {
+            ui.label(
+                RichText::new("AI 神经网络超分 (真实训练 2x CNN)")
+                    .size(tokens.fs(11.5))
+                    .color(tokens.primary),
+            );
+            ui.add_space(3.0);
+            for (mode, title, desc) in [
+                (
+                    SuperResolutionMode::AiFsrcnnx,
+                    "AI · FSRCNNX x2 (通用视频/实拍)",
+                    "14层真实训练 CNN 神经网络 + PReLU + PixelShuffle 2x (实拍/游戏/UP主视频推荐)",
+                ),
+                (
+                    SuperResolutionMode::AiAnime4KCnn,
+                    "AI · Anime4K CNN x2 (动漫/番剧)",
+                    "9层真实训练 DenseNet-CReLU CNN + Depth-to-Space 2x (番剧/二次元强烈推荐)",
+                ),
+            ] {
+                let active = state.settings.super_resolution_mode == mode;
+                let resp = m3_button(
+                    ui,
+                    tokens,
+                    title,
+                    if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
+                )
+                .on_hover_text(desc);
+                if resp.clicked() {
+                    state.settings.super_resolution_mode = mode;
+                    sr_changed = true;
+                }
+                ui.add_space(3.0);
+            }
+
+            ui.add_space(5.0);
+            ui.label(
+                RichText::new("传统着色器算法 (极低开销)")
+                    .size(tokens.fs(11.5))
+                    .color(tokens.on_surface_variant),
+            );
+            ui.add_space(3.0);
+            for (mode, title, desc) in [
+                (SuperResolutionMode::Fsr1, "FSR 1.0 空间超分 (算法)", "AMD EASU + RCAS · 低开销放大"),
+                (SuperResolutionMode::Cas, "CAS 对比度锐化 (算法)", "AMD FidelityFX CAS · 细节清晰零过冲"),
+                (SuperResolutionMode::Anime4K, "Anime4K 梯度细化 (算法)", "轻量级线条推细"),
+                (SuperResolutionMode::Off, "关闭 (原生画面)", "直接输出原画面"),
+            ] {
                 let active = state.settings.super_resolution_mode == mode;
                 let resp = m3_button(
                     ui,
@@ -1674,11 +1714,16 @@ fn render_control_popups(
                 ui.add_space(3.0);
             }
             if state.settings.super_resolution_mode != SuperResolutionMode::Off {
-                ui.add_space(6.0);
+                ui.add_space(5.0);
+                let slider_lbl = if state.settings.super_resolution_mode.is_ai() {
+                    "AI 重建增益 (60% = 原版 1.0x)"
+                } else {
+                    "算法锐化强度"
+                };
                 if m3_slider_u32(
                     ui,
                     tokens,
-                    "超分锐化强度",
+                    slider_lbl,
                     &mut state.settings.super_resolution_sharpness,
                     0..=100,
                     "%",

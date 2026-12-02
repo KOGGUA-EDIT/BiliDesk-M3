@@ -1922,7 +1922,7 @@ pub fn render_video_grid_hl(
                                     if let Some((vtid, _)) = state
                                         .hover_renderer
                                         .lock()
-                                        .update_and_get(ui.ctx(), mpv, 480, 270, false)
+                                        .update_and_get(ui.ctx(), mpv, 480, 270, false, false)
                                     {
                                         let uv = cover_aspect_uv(ui.ctx(), vtid, thumb_rect);
                                         ui.painter().add(egui::Shape::Rect(

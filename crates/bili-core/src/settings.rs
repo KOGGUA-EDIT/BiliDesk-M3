@@ -25,7 +25,7 @@ pub enum CdnSelectMode {
     Manual,
 }
 
-/// Real-time GPU video super-resolution mode (WGSL shader pipeline on `egui-wgpu`).
+/// Real-time GPU video super-resolution mode (WGSL shader & CNN inference pipeline on `egui-wgpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SuperResolutionMode {
     /// Disabled (native bilinear presentation)
@@ -34,26 +34,38 @@ pub enum SuperResolutionMode {
     Cas,
     /// AMD FidelityFX FSR 1.0 (EASU edge-adaptive upscaling + RCAS sharpening, MIT)
     Fsr1,
-    /// Anime4K-inspired gradient line-thinning & directional edge reconstruction (MIT)
+    /// Lightweight Anime4K gradient line-thinning & directional edge reconstruction (MIT)
     Anime4K,
+    /// Real AI Neural Network: FSRCNNX x2 (8-0-4-1) 14-pass trained CNN (LGPL-3.0+, general/live-action)
+    AiFsrcnnx,
+    /// Real AI Neural Network: Anime4K-v3.2-Upscale-CNN-x2-M 9-pass trained DenseNet CNN (MIT, anime)
+    AiAnime4KCnn,
 }
 
 impl SuperResolutionMode {
+    pub fn is_ai(self) -> bool {
+        matches!(self, Self::AiFsrcnnx | Self::AiAnime4KCnn)
+    }
+
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Off => "超分",
             Self::Cas => "CAS",
             Self::Fsr1 => "FSR",
             Self::Anime4K => "A4K",
+            Self::AiFsrcnnx => "AI·通用",
+            Self::AiAnime4KCnn => "AI·动漫",
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Off => "关闭 (原生)",
-            Self::Cas => "CAS 锐化增强 (AMD FidelityFX)",
-            Self::Fsr1 => "FSR 1.0 实时超分 (EASU+RCAS)",
-            Self::Anime4K => "Anime4K 动漫线条重建",
+            Self::Cas => "CAS 锐化增强 (传统算法)",
+            Self::Fsr1 => "FSR 1.0 空间超分 (传统算法)",
+            Self::Anime4K => "Anime4K 梯度细化 (轻量算法)",
+            Self::AiFsrcnnx => "FSRCNNX x2 (AI 通用神经网络)",
+            Self::AiAnime4KCnn => "Anime4K CNN x2 (AI 动漫神经网络)",
         }
     }
 }

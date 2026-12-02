@@ -361,37 +361,50 @@ fn render_settings_tab_body(
             ui.add_space(12.0);
             m3_card(ui, tokens, |ui| {
                 ui.label(
-                    RichText::new("实时 GPU 超分 (wgpu 开源 WGSL 着色器)")
+                    RichText::new("实时 GPU 超分 (开源 AI 神经网络 CNN + 轻量算法)")
                         .size(16.0)
                         .color(tokens.on_surface),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("基于开源 AMD FidelityFX CAS / FSR 1.0 (EASU+RCAS) 与 Anime4K 梯度细化算法，在 Vulkan/DX12/Metal GPU 端实时渲染超分，播放器底部控制栏也可随时一键切换。")
+                    RichText::new("内置两套真实训练的开源 AI 深度学习 2× CNN 神经网络（FSRCNNX 8-0-4-1 通用实拍超分、Anime4K CNN x2 M 动漫超分）以及轻量传统算法（FSR 1.0 / CAS），全部在 Vulkan/DX12/Metal GPU 端实时推理，无需额外安装运行库。")
                         .size(tokens.fs(12.0))
                         .color(tokens.on_surface_variant),
                 );
                 ui.add_space(8.0);
-                if m3_sliding_tabs(
-                    ui,
-                    tokens,
-                    Id::new("set-sr-mode"),
-                    &[
+                ui.horizontal_wrapped(|ui| {
+                    for (mode, label) in [
                         (bili_core::SuperResolutionMode::Off, "关闭"),
-                        (bili_core::SuperResolutionMode::Cas, "CAS 锐化"),
-                        (bili_core::SuperResolutionMode::Fsr1, "FSR 1.0 超分"),
-                        (bili_core::SuperResolutionMode::Anime4K, "Anime4K 动漫"),
-                    ],
-                    &mut state.settings.super_resolution_mode,
-                ) {
-                    changed = true;
-                }
+                        (bili_core::SuperResolutionMode::AiFsrcnnx, "AI · FSRCNNX x2 (通用)"),
+                        (bili_core::SuperResolutionMode::AiAnime4KCnn, "AI · Anime4K CNN x2 (动漫)"),
+                        (bili_core::SuperResolutionMode::Fsr1, "FSR 1.0 (算法)"),
+                        (bili_core::SuperResolutionMode::Cas, "CAS 锐化 (算法)"),
+                        (bili_core::SuperResolutionMode::Anime4K, "Anime4K 梯度 (算法)"),
+                    ] {
+                        if m3_filter_chip(
+                            ui,
+                            tokens,
+                            label,
+                            state.settings.super_resolution_mode == mode,
+                        )
+                        .clicked()
+                        {
+                            state.settings.super_resolution_mode = mode;
+                            changed = true;
+                        }
+                    }
+                });
                 if state.settings.super_resolution_mode != bili_core::SuperResolutionMode::Off {
                     ui.add_space(8.0);
+                    let lbl = if state.settings.super_resolution_mode.is_ai() {
+                        "AI 重建增益 (60% = 原版训练权重 1.0x)"
+                    } else {
+                        "算法锐化 / 重建强度"
+                    };
                     if m3_slider_u32(
                         ui,
                         tokens,
-                        "超分锐化 / 线条重建强度",
+                        lbl,
                         &mut state.settings.super_resolution_sharpness,
                         0..=100,
                         "%",

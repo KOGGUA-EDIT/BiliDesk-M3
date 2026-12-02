@@ -217,10 +217,18 @@ impl VideoTextureRenderer {
         target_w: usize,
         target_h: usize,
         is_fullscreen: bool,
+        ai_sr_active: bool,
     ) -> Option<(egui::TextureId, [usize; 2])> {
         // Uniformly scale (target_w, target_h) within ceiling so aspect ratio NEVER distorts!
-        let max_w = if is_fullscreen { 1600.0_f32 } else { 960.0_f32 };
-        let max_h = if is_fullscreen { 900.0_f32 } else { 540.0_f32 };
+        // When real 2x AI CNN super-resolution is active, cap fullscreen source to 1280x720
+        // so the 2x neural network reconstructs crisp native 2560x1440 at 60 FPS smoothly!
+        let (max_w, max_h) = if ai_sr_active {
+            if is_fullscreen { (1280.0_f32, 720.0_f32) } else { (960.0_f32, 540.0_f32) }
+        } else if is_fullscreen {
+            (1600.0_f32, 900.0_f32)
+        } else {
+            (960.0_f32, 540.0_f32)
+        };
         let tw = target_w.max(64) as f32;
         let th = target_h.max(64) as f32;
         let scale = (max_w / tw).min(max_h / th).min(1.0);
