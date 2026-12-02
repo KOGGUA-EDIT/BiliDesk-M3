@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use bili_api::quality_label;
 use bili_core::{
     format_count, format_duration, is_near_end, step_fast_forward_rate, PlayerTarget,
-    QUALITY_OPTIONS,
+    SuperResolutionMode, QUALITY_OPTIONS,
 };
 use egui::{
     Align2, Area, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, RichText, Sense,
@@ -172,20 +172,28 @@ pub fn render_player_viewport(
         );
         bg_painter.rect_filled(screen_rect, CornerRadius::same(win_r), surf_col);
 
-        // Track pointer movement for fullscreen auto-hide control bar
+        // Track pointer movement for fullscreen auto-hide control bar & cursor (0.5s)
+        let pointer_delta_moved = vp_ctx.input(|i| i.pointer.delta().length_sq() > 1.0);
         if let Some(p) = vp_ctx.pointer_latest_pos() {
-            let moved = state
-                .player
-                .last_pointer_pos
-                .map(|prev| prev.distance_sq(p) > 2.0)
-                .unwrap_or(true);
+            let moved = pointer_delta_moved
+                || state
+                    .player
+                    .last_pointer_pos
+                    .map(|prev| prev.distance_sq(p) > 1.5)
+                    .unwrap_or(true);
             if moved {
                 state.player.last_pointer_move = Instant::now();
                 state.player.last_pointer_pos = Some(p);
             }
-        }
-        if vp_ctx.input(|i| i.pointer.any_pressed()) {
+        } else if pointer_delta_moved {
             state.player.last_pointer_move = Instant::now();
+        }
+        if vp_ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down()) {
+            state.player.last_pointer_move = Instant::now();
+        }
+        if (!state.player.fullscreen || state.player.closing) && state.player.cursor_hidden {
+            vp_ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
+            state.player.cursor_hidden = false;
         }
 
         // Sync true borderless fullscreen (Win32 native on Windows, ViewportCommand on macOS/Linux)
@@ -754,13 +762,22 @@ fn render_video_stage(
     } else if let Some(mpv) = state.mpv.clone() {
         let target_w = video_rect.width().round().max(64.0) as usize;
         let target_h = video_rect.height().round().max(64.0) as usize;
-        let tex_info = video_renderer.lock().update_and_get(
-            ui.ctx(),
-            &mpv,
-            target_w,
-            target_h,
-            state.player.fullscreen,
-        );
+        let (tex_info, sr_frame) = {
+            let mut vr = video_renderer.lock();
+            let info = vr.update_and_get(
+                ui.ctx(),
+                &mpv,
+                target_w,
+                target_h,
+                state.player.fullscreen,
+            );
+            let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off {
+                vr.latest_rgba_frame()
+            } else {
+                None
+            };
+            (info, frame)
+        };
         ui.painter().rect_filled(
             video_rect,
             0.0,
@@ -780,12 +797,50 @@ fn render_video_stage(
             } else {
                 video_rect
             };
-            ui.painter().image(
-                tid,
-                draw_rect,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::from_rgba_unmultiplied(255, 255, 255, (window_alpha * 255.0).round() as u8),
-            );
+            let sr_mode = state.settings.super_resolution_mode;
+            if sr_mode != SuperResolutionMode::Off {
+                if let (Some(frame), Some(target_format)) = (sr_frame, state.wgpu_target_format) {
+                    let ppp = ui.ctx().pixels_per_point().max(1.0);
+                    let dst_w = (draw_rect.width() * ppp).round().clamp(64.0, 3840.0) as u32;
+                    let dst_h = (draw_rect.height() * ppp).round().clamp(64.0, 2160.0) as u32;
+                    ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                        draw_rect,
+                        crate::video::super_res::SuperResCallback {
+                            frame,
+                            mode: sr_mode,
+                            sharpness: (state.settings.super_resolution_sharpness as f32 / 100.0)
+                                .clamp(0.0, 1.0),
+                            alpha: window_alpha.clamp(0.0, 1.0),
+                            dst_px: [dst_w, dst_h],
+                            target_format,
+                        },
+                    ));
+                } else {
+                    ui.painter().image(
+                        tid,
+                        draw_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::from_rgba_unmultiplied(
+                            255,
+                            255,
+                            255,
+                            (window_alpha * 255.0).round() as u8,
+                        ),
+                    );
+                }
+            } else {
+                ui.painter().image(
+                    tid,
+                    draw_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::from_rgba_unmultiplied(
+                        255,
+                        255,
+                        255,
+                        (window_alpha * 255.0).round() as u8,
+                    ),
+                );
+            }
         } else if let Some(err_msg) = state
             .player
             .last_load_error
@@ -999,15 +1054,17 @@ fn render_video_stage(
         }
     }
 
-    // Bottom Control Bar:
+    // Bottom Control Bar & Fullscreen Cursor Auto-Hide (0.5s idle):
     // - Windowed: docked cleanly beneath video_rect
-    // - Fullscreen: floats over bottom of video_rect and auto-hides smoothly after 2.5s of pointer inactivity!
+    // - Fullscreen: floats over bottom of video_rect; both control bar & mouse cursor auto-hide after 0.5s idle!
+    const FS_IDLE_HIDE_SECS: f32 = 0.5;
     let ctrl_rect = Rect::from_min_max(
         Pos2::new(total_rect.min.x, (total_rect.max.y - ctrl_h).max(total_rect.min.y)),
         total_rect.max,
     );
     let any_popup_open = state.player.show_danmaku_popup
         || state.player.show_quality_popup
+        || state.player.show_sr_popup
         || state.player.show_speed_popup
         || state.player.show_subtitle_popup
         || state.player.show_chapter_popup;
@@ -1015,10 +1072,28 @@ fn render_video_stage(
         .ctx()
         .pointer_latest_pos()
         .is_some_and(|p| ctrl_rect.expand(10.0).contains(p));
+    let pointer_down = ui.ctx().input(|i| i.pointer.any_down());
     let idle_sec = state.player.last_pointer_move.elapsed().as_secs_f32();
-    let want_ctrl_alpha = if !state.player.fullscreen {
-        1.0
-    } else if any_popup_open || pointer_on_ctrl || idle_sec < 2.5 {
+    let fs_idle_hidden = state.player.fullscreen
+        && !state.player.closing
+        && !any_popup_open
+        && !pointer_on_ctrl
+        && state.player.scrub_preview_sec.is_none()
+        && !pointer_down
+        && idle_sec >= FS_IDLE_HIDE_SECS;
+
+    if fs_idle_hidden {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        if !state.player.cursor_hidden {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CursorVisible(false));
+            state.player.cursor_hidden = true;
+        }
+    } else if state.player.cursor_hidden {
+        ui.ctx().send_viewport_cmd(ViewportCommand::CursorVisible(true));
+        state.player.cursor_hidden = false;
+    }
+
+    let want_ctrl_alpha = if !state.player.fullscreen || !fs_idle_hidden {
         1.0
     } else {
         0.0
@@ -1030,8 +1105,8 @@ fn render_video_stage(
         SpringSpec::EXPRESSIVE_FAST_EFFECTS,
     )
     .clamp(0.0, 1.0);
-    if state.player.fullscreen && idle_sec < 2.7 && !any_popup_open {
-        ui.ctx().request_repaint_after(Duration::from_millis(120));
+    if state.player.fullscreen && idle_sec < (FS_IDLE_HIDE_SECS + 0.15) && !any_popup_open {
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 
     let eff_ctrl_alpha = (ctrl_alpha * window_alpha).clamp(0.0, 1.0);
@@ -1259,6 +1334,29 @@ fn render_video_stage(
                             }
                         }
 
+                        // Real-time GPU Super-Resolution quick toggle button + anchor
+                        {
+                            let sr_mode = state.settings.super_resolution_mode;
+                            let sr_active = sr_mode != SuperResolutionMode::Off || state.player.show_sr_popup;
+                            let sr_resp = m3_button(
+                                ui,
+                                tokens,
+                                sr_mode.short_label(),
+                                if sr_active {
+                                    M3BtnVariant::Filled
+                                } else {
+                                    M3BtnVariant::Tonal
+                                },
+                            )
+                            .on_hover_text(format!("实时 GPU 超分: {}", sr_mode.display_name()));
+                            state.player.anchor_sr = Some(sr_resp.rect);
+                            if sr_resp.clicked() {
+                                let next = !state.player.show_sr_popup;
+                                close_all_control_popups(state);
+                                state.player.show_sr_popup = next;
+                            }
+                        }
+
                         // Quality selector (VOD / Live) + anchor
                         if state.player.kind == PlayerKind::Video
                             || state.player.kind == PlayerKind::Live
@@ -1332,6 +1430,7 @@ fn render_video_stage(
 fn close_all_control_popups(state: &mut AppState) {
     state.player.show_danmaku_popup = false;
     state.player.show_quality_popup = false;
+    state.player.show_sr_popup = false;
     state.player.show_speed_popup = false;
     state.player.show_subtitle_popup = false;
     state.player.show_chapter_popup = false;
@@ -1535,6 +1634,63 @@ fn render_control_popups(
     }
     if let Some((room, qn)) = pick_live_qn {
         state.spawn_switch_live_quality(room, qn);
+    }
+
+    // 1.5 Real-Time GPU Super-Resolution Popup (AMD CAS / AMD FSR 1.0 / Anime4K)
+    let mut show_sr = state.player.show_sr_popup;
+    let anchor_sr = state.player.anchor_sr;
+    let mut sr_changed = false;
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-super-res"),
+        &mut show_sr,
+        anchor_sr,
+        bounds,
+        ctrl_top_y,
+        290.0,
+        265.0,
+        "实时 GPU 超分 (WGSL)",
+        |ui, _close| {
+            let modes = [
+                (SuperResolutionMode::Off, "关闭 (原生画面)", "直接输出双线性画面"),
+                (SuperResolutionMode::Cas, "CAS 对比度自适应锐化", "AMD FidelityFX CAS · 细节清晰零过冲"),
+                (SuperResolutionMode::Fsr1, "FSR 1.0 边缘空间超分", "AMD EASU + RCAS · 低清放大推荐"),
+                (SuperResolutionMode::Anime4K, "Anime4K 动漫线条重建", "梯度细化线条 · 番剧 / 二次元推荐"),
+            ];
+            for (mode, title, desc) in modes {
+                let active = state.settings.super_resolution_mode == mode;
+                let resp = m3_button(
+                    ui,
+                    tokens,
+                    title,
+                    if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
+                )
+                .on_hover_text(desc);
+                if resp.clicked() {
+                    state.settings.super_resolution_mode = mode;
+                    sr_changed = true;
+                }
+                ui.add_space(3.0);
+            }
+            if state.settings.super_resolution_mode != SuperResolutionMode::Off {
+                ui.add_space(6.0);
+                if m3_slider_u32(
+                    ui,
+                    tokens,
+                    "超分锐化强度",
+                    &mut state.settings.super_resolution_sharpness,
+                    0..=100,
+                    "%",
+                ) {
+                    sr_changed = true;
+                }
+            }
+        },
+    );
+    state.player.show_sr_popup = show_sr;
+    if sr_changed {
+        state.save_settings();
     }
 
     // 2. Speed Popup
@@ -2610,15 +2766,7 @@ fn render_vod_info_tab_body(
                         vec2(thumb_w, thumb_h),
                     );
                     let r = CornerRadius::same(10);
-                    if let Some(tid) = tex {
-                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, thumb_rect);
-                        ui.painter().add(egui::Shape::Rect(
-                            egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
-                                .with_texture(tid, uv),
-                        ));
-                    } else {
-                        ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
-                    }
+                    crate::ui::paint_cover_image(state, ui, thumb_rect, r, tex, tokens.surface_container_high);
                     crate::ui::paint_duration_pill(ui.painter(), tokens, thumb_rect, v.duration_sec, 6.0);
                     if is_loading {
                         ui.painter().rect_filled(thumb_rect, r, Color32::from_black_alpha(130));

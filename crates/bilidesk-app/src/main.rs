@@ -35,6 +35,21 @@ impl BiliDeskApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut state = AppState::new(cc.egui_ctx.clone());
 
+        // Initialize real-time GPU super-resolution WGSL pipeline on wgpu render state
+        if let Some(wgpu_state) = &cc.wgpu_render_state {
+            let target_fmt = wgpu_state.target_format;
+            state.wgpu_target_format = Some(target_fmt);
+            let sr_res = crate::video::super_res::SuperResResources::new(
+                &wgpu_state.device,
+                target_fmt,
+            );
+            wgpu_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(sr_res);
+        }
+
         // Bind built-in fallback font to `font_medium()` in <0.1ms so frame 1 NEVER panics
         {
             let mut fast_fonts = egui::FontDefinitions::default();

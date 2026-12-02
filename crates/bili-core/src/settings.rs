@@ -25,6 +25,39 @@ pub enum CdnSelectMode {
     Manual,
 }
 
+/// Real-time GPU video super-resolution mode (WGSL shader pipeline on `egui-wgpu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SuperResolutionMode {
+    /// Disabled (native bilinear presentation)
+    Off,
+    /// AMD FidelityFX CAS (Contrast Adaptive Sharpening, MIT)
+    Cas,
+    /// AMD FidelityFX FSR 1.0 (EASU edge-adaptive upscaling + RCAS sharpening, MIT)
+    Fsr1,
+    /// Anime4K-inspired gradient line-thinning & directional edge reconstruction (MIT)
+    Anime4K,
+}
+
+impl SuperResolutionMode {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "超分",
+            Self::Cas => "CAS",
+            Self::Fsr1 => "FSR",
+            Self::Anime4K => "A4K",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "关闭 (原生)",
+            Self::Cas => "CAS 锐化增强 (AMD FidelityFX)",
+            Self::Fsr1 => "FSR 1.0 实时超分 (EASU+RCAS)",
+            Self::Anime4K => "Anime4K 动漫线条重建",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CdnPreset {
     pub id: &'static str,
@@ -108,6 +141,8 @@ pub struct AppSettings {
     pub cdn_manual_id: String,
     pub block_pcdn: bool,
     pub hardware_decoding_enabled: bool,
+    pub super_resolution_mode: SuperResolutionMode,
+    pub super_resolution_sharpness: u32, // 0..=100
 
     // Danmaku
     pub danmaku_enabled: bool,
@@ -179,6 +214,8 @@ impl Default for AppSettings {
             cdn_manual_id: "ali".to_string(),
             block_pcdn: true,
             hardware_decoding_enabled: true,
+            super_resolution_mode: SuperResolutionMode::Off,
+            super_resolution_sharpness: 60,
 
             danmaku_enabled: true,
             danmaku_smart_filter: true,
@@ -243,6 +280,7 @@ impl AppSettings {
         self.danmaku_speed_level = self.danmaku_speed_level.min(4);
         self.player_volume = self.player_volume.clamp(0.0, 100.0);
         self.player_side_panel_width = self.player_side_panel_width.clamp(260.0, 760.0);
+        self.super_resolution_sharpness = self.super_resolution_sharpness.min(100);
         self.filter_blocked_ups.truncate(500);
         self.filter_blocked_titles.truncate(500);
         self.search_history.truncate(30);

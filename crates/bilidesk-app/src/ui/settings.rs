@@ -360,6 +360,49 @@ fn render_settings_tab_body(
 
             ui.add_space(12.0);
             m3_card(ui, tokens, |ui| {
+                ui.label(
+                    RichText::new("实时 GPU 超分 (wgpu 开源 WGSL 着色器)")
+                        .size(16.0)
+                        .color(tokens.on_surface),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("基于开源 AMD FidelityFX CAS / FSR 1.0 (EASU+RCAS) 与 Anime4K 梯度细化算法，在 Vulkan/DX12/Metal GPU 端实时渲染超分，播放器底部控制栏也可随时一键切换。")
+                        .size(tokens.fs(12.0))
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(8.0);
+                if m3_sliding_tabs(
+                    ui,
+                    tokens,
+                    Id::new("set-sr-mode"),
+                    &[
+                        (bili_core::SuperResolutionMode::Off, "关闭"),
+                        (bili_core::SuperResolutionMode::Cas, "CAS 锐化"),
+                        (bili_core::SuperResolutionMode::Fsr1, "FSR 1.0 超分"),
+                        (bili_core::SuperResolutionMode::Anime4K, "Anime4K 动漫"),
+                    ],
+                    &mut state.settings.super_resolution_mode,
+                ) {
+                    changed = true;
+                }
+                if state.settings.super_resolution_mode != bili_core::SuperResolutionMode::Off {
+                    ui.add_space(8.0);
+                    if m3_slider_u32(
+                        ui,
+                        tokens,
+                        "超分锐化 / 线条重建强度",
+                        &mut state.settings.super_resolution_sharpness,
+                        0..=100,
+                        "%",
+                    ) {
+                        changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(12.0);
+            m3_card(ui, tokens, |ui| {
                 ui.label(RichText::new("网络线路 (CDN)").size(16.0).color(tokens.on_surface));
                 ui.add_space(8.0);
                 if m3_sliding_tabs(

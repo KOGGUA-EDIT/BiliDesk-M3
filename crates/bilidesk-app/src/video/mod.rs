@@ -1,15 +1,26 @@
+pub mod super_res;
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use bili_mpv::MpvPlayer;
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 
+/// Immutable CPU-side RGBA8 video frame snapshot shared with the wgpu super-resolution pipeline.
+pub struct VideoFrameRgba {
+    pub seq: u64,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
 struct SharedRenderState {
     target_w: usize,
     target_h: usize,
     dirty: bool,
     generation: u64,
-    pending_frame: Option<(u64, ColorImage)>,
+    frame_seq: u64,
+    pending_frame: Option<(u64, ColorImage, Arc<VideoFrameRgba>)>,
     /// Recycled pixel buffer returned to the worker so playback does ZERO per-frame heap allocations!
     recycle_buf: Option<Vec<Color32>>,
     shutdown: bool,
@@ -27,6 +38,7 @@ pub struct VideoTextureRenderer {
     generation: u64,
     tex: Option<TextureHandle>,
     tex_size: [usize; 2],
+    latest_rgba: Option<Arc<VideoFrameRgba>>,
 }
 
 impl Default for VideoTextureRenderer {
@@ -38,6 +50,7 @@ impl Default for VideoTextureRenderer {
                     target_h: 720,
                     dirty: false,
                     generation: 0,
+                    frame_seq: 0,
                     pending_frame: None,
                     recycle_buf: None,
                     shutdown: false,
@@ -48,6 +61,7 @@ impl Default for VideoTextureRenderer {
             generation: 0,
             tex: None,
             tex_size: [0, 0],
+            latest_rgba: None,
         }
     }
 }
@@ -82,14 +96,20 @@ impl VideoTextureRenderer {
         self.generation = self.generation.wrapping_add(1);
         self.tex = None;
         self.tex_size = [0, 0];
+        self.latest_rgba = None;
         let (lock, _) = &*self.bridge;
         if let Ok(mut st) = lock.lock() {
             st.generation = self.generation;
-            if let Some((_, old_img)) = st.pending_frame.take() {
+            if let Some((_, old_img, _)) = st.pending_frame.take() {
                 st.recycle_buf = Some(old_img.pixels);
             }
             st.dirty = false;
         }
+    }
+
+    /// Return the latest raw RGBA8 video frame for the GPU super-resolution shader pipeline.
+    pub fn latest_rgba_frame(&self) -> Option<Arc<VideoFrameRgba>> {
+        self.latest_rgba.clone()
     }
 
     /// Ensure the background software render context and worker thread are initialized
@@ -157,8 +177,15 @@ impl VideoTextureRenderer {
                             };
                             if let Ok(mut st) = lock.lock() {
                                 if st.generation == gen_id {
-                                    if let Some((_, dropped)) =
-                                        st.pending_frame.replace((gen_id, img))
+                                    st.frame_seq = st.frame_seq.wrapping_add(1).max(1);
+                                    let frame_rgba = Arc::new(VideoFrameRgba {
+                                        seq: st.frame_seq,
+                                        width: rw as u32,
+                                        height: rh as u32,
+                                        data: rgba_buf.clone(),
+                                    });
+                                    if let Some((_, dropped, _)) =
+                                        st.pending_frame.replace((gen_id, img, frame_rgba))
                                     {
                                         st.recycle_buf = Some(dropped.pixels);
                                     }
@@ -218,7 +245,7 @@ impl VideoTextureRenderer {
             }
         };
 
-        if let Some((gen_id, img)) = incoming {
+        if let Some((gen_id, img, frame_rgba)) = incoming {
             if gen_id == self.generation {
                 let sz = img.size;
                 match self.tex.as_mut() {
@@ -232,6 +259,7 @@ impl VideoTextureRenderer {
                     }
                 }
                 self.tex_size = sz;
+                self.latest_rgba = Some(frame_rgba);
             } else if let Ok(mut st) = self.bridge.0.lock() {
                 st.recycle_buf = Some(img.pixels);
             }

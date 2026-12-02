@@ -177,19 +177,15 @@ pub fn render_dynamic_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3
                             egui::pos2(r.left() + 20.0, r.center().y),
                             vec2(26.0, 26.0),
                         );
-                        if let Some(tid) = state.request_image(&up.face, ui.ctx()) {
-                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, av_rect);
-                            ui.painter().add(egui::Shape::Rect(
-                                egui::epaint::RectShape::filled(
-                                    av_rect,
-                                    CornerRadius::same(13),
-                                    egui::Color32::WHITE,
-                                )
-                                .with_texture(tid, uv),
-                            ));
-                        } else {
-                            ui.painter().circle_filled(av_rect.center(), 13.0, tokens.surface_container_high);
-                        }
+                        let av_tex = state.request_image(&up.face, ui.ctx());
+                        crate::ui::paint_cover_image(
+                            state,
+                            ui,
+                            av_rect,
+                            CornerRadius::same(13),
+                            av_tex,
+                            tokens.surface_container_high,
+                        );
                         let short_name: String = up.uname.chars().take(12).collect();
                         ui.painter().text(
                             egui::pos2(r.left() + 40.0, r.center().y),
@@ -407,14 +403,8 @@ pub fn render_dynamic_video_embed(
     let (rect, resp) = ui.allocate_exact_size(vec2(cover_w, cover_h), Sense::click());
     let cr = CornerRadius::same(12);
 
-    if let Some(tid) = state.request_image_hd(&v.cover, ui.ctx()) {
-        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, rect);
-        ui.painter().add(egui::Shape::Rect(
-            egui::epaint::RectShape::filled(rect, cr, Color32::WHITE).with_texture(tid, uv),
-        ));
-    } else {
-        ui.painter().rect_filled(rect, cr, tokens.surface_container_highest);
-    }
+    let cover_tex = state.request_image_hd(&v.cover, ui.ctx());
+    crate::ui::paint_cover_image(state, ui, rect, cr, cover_tex, tokens.surface_container_highest);
 
     // Subtle dark scrim on hover
     if resp.hovered() {
@@ -618,15 +608,15 @@ pub fn render_dynamic_card(
                     let img_w = avail.min(580.0);
                     let img_h = (img_w * 0.62).clamp(180.0, 380.0);
                     let (ir, iresp) = ui.allocate_exact_size(vec2(img_w, img_h), Sense::click());
-                    if let Some(tid) = state.request_image_hd(img_url, ui.ctx()) {
-                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
-                        ui.painter().add(egui::Shape::Rect(
-                            egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE)
-                                .with_texture(tid, uv),
-                        ));
-                    } else {
-                        ui.painter().rect_filled(ir, CornerRadius::same(12), tokens.surface_container_high);
-                    }
+                    let img_tex = state.request_image_hd(img_url, ui.ctx());
+                    crate::ui::paint_cover_image(
+                        state,
+                        ui,
+                        ir,
+                        CornerRadius::same(12),
+                        img_tex,
+                        tokens.surface_container_high,
+                    );
                     if iresp.on_hover_text("点击查看大图").clicked() {
                         state.open_image_viewer(d.images.clone(), 0);
                     }
@@ -640,23 +630,15 @@ pub fn render_dynamic_card(
                             ui.spacing_mut().item_spacing.x = gap;
                             for &(idx, img_url) in row {
                                 let (ir, iresp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
-                                if let Some(tid) = state.request_image(img_url, ui.ctx()) {
-                                    let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
-                                    ui.painter().add(egui::Shape::Rect(
-                                        egui::epaint::RectShape::filled(
-                                            ir,
-                                            CornerRadius::same(10),
-                                            Color32::WHITE,
-                                        )
-                                        .with_texture(tid, uv),
-                                    ));
-                                } else {
-                                    ui.painter().rect_filled(
-                                        ir,
-                                        CornerRadius::same(10),
-                                        tokens.surface_container_high,
-                                    );
-                                }
+                                let img_tex = state.request_image(img_url, ui.ctx());
+                                crate::ui::paint_cover_image(
+                                    state,
+                                    ui,
+                                    ir,
+                                    CornerRadius::same(10),
+                                    img_tex,
+                                    tokens.surface_container_high,
+                                );
                                 if iresp.on_hover_text("点击查看大图").clicked() {
                                     state.open_image_viewer(d.images.clone(), idx);
                                 }
@@ -757,23 +739,15 @@ pub fn render_dynamic_card(
                                 for (idx, img_url) in orig.images.iter().enumerate().take(6) {
                                     let (ir, iresp) =
                                         ui.allocate_exact_size(vec2(140.0, 105.0), Sense::click());
-                                    if let Some(tid) = state.request_image(img_url, ui.ctx()) {
-                                        let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, ir);
-                                        ui.painter().add(egui::Shape::Rect(
-                                            egui::epaint::RectShape::filled(
-                                                ir,
-                                                CornerRadius::same(8),
-                                                Color32::WHITE,
-                                            )
-                                            .with_texture(tid, uv),
-                                        ));
-                                    } else {
-                                        ui.painter().rect_filled(
-                                            ir,
-                                            CornerRadius::same(8),
-                                            tokens.surface_container_high,
-                                        );
-                                    }
+                                    let img_tex = state.request_image(img_url, ui.ctx());
+                                    crate::ui::paint_cover_image(
+                                        state,
+                                        ui,
+                                        ir,
+                                        CornerRadius::same(8),
+                                        img_tex,
+                                        tokens.surface_container_high,
+                                    );
                                     if iresp.on_hover_text("点击查看大图").clicked() {
                                         state.open_image_viewer(orig.images.clone(), idx);
                                     }
@@ -1166,7 +1140,7 @@ pub fn render_dynamic_comments_drawer(
         ctx,
         Id::new("bili-dyn-comments-slide"),
         if state.dyn_comments.open { 1.0 } else { 0.0 },
-        SpringSpec::EMPHASIZED_DECELERATE,
+        SpringSpec { damping: 0.94, stiffness: 260.0 },
     )
     .clamp(0.0, 1.0);
 
@@ -1176,6 +1150,7 @@ pub fn render_dynamic_comments_drawer(
 
     let screen = ctx.screen_rect();
     let drawer_w = (screen.width() * 0.42).clamp(390.0, 560.0);
+    // True right-to-left slide: starts off-screen at `screen.right()`, smoothly glides left to `screen.right() - drawer_w`
     let drawer_x = screen.right() - drawer_w * slide_t;
     let drawer_rect = Rect::from_min_max(
         pos2(drawer_x, screen.top()),
@@ -1189,15 +1164,18 @@ pub fn render_dynamic_comments_drawer(
         let scrim_rect = Rect::from_min_max(screen.min, pos2(drawer_x, screen.bottom()));
         Area::new(Id::new("bili_dyn_comments_scrim"))
             .order(Order::Foreground)
+            .constrain(false)
+            .interactable(state.dyn_comments.open)
             .fixed_pos(scrim_rect.min)
             .show(ctx, |ui| {
+                ui.set_clip_rect(screen);
                 let (_, resp) = ui.allocate_exact_size(scrim_rect.size(), Sense::click());
                 ui.painter().rect_filled(
                     scrim_rect,
                     CornerRadius::ZERO,
                     Color32::from_black_alpha((slide_t * 130.0).round() as u8),
                 );
-                if resp.clicked() {
+                if state.dyn_comments.open && resp.clicked() {
                     close_req = true;
                 }
             });
@@ -1243,9 +1221,12 @@ pub fn render_dynamic_comments_drawer(
 
     Area::new(Id::new("bili_dyn_comments_drawer"))
         .order(Order::Foreground)
+        .constrain(false)
+        .interactable(state.dyn_comments.open)
         .fixed_pos(drawer_rect.min)
         .show(ctx, |ui| {
             ui.set_clip_rect(screen);
+            ui.set_opacity((0.25 + 0.75 * slide_t).clamp(0.0, 1.0));
             egui::Frame::NONE
                 .fill(tokens.surface)
                 .stroke(Stroke::new(

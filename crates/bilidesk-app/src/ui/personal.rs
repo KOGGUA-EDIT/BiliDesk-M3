@@ -896,23 +896,15 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                             vec2(card_w, card_h),
                                                             Sense::click(),
                                                         );
-                                                        if let Some(tid) = state.request_image_hd(thumb, ui.ctx()) {
-                                                            let uv = crate::ui::cover_aspect_uv(ui.ctx(), tid, tr);
-                                                            ui.painter().add(egui::Shape::Rect(
-                                                                egui::epaint::RectShape::filled(
-                                                                    tr,
-                                                                    CornerRadius::same(10),
-                                                                    Color32::WHITE,
-                                                                )
-                                                                .with_texture(tid, uv),
-                                                            ));
-                                                        } else {
-                                                            ui.painter().rect_filled(
-                                                                tr,
-                                                                CornerRadius::same(10),
-                                                                tokens.surface_container_high,
-                                                            );
-                                                        }
+                                                        let thumb_tex = state.request_image_hd(thumb, ui.ctx());
+                                                        crate::ui::paint_cover_image(
+                                                            state,
+                                                            ui,
+                                                            tr,
+                                                            CornerRadius::same(10),
+                                                            thumb_tex,
+                                                            tokens.surface_container_high,
+                                                        );
                                                         if m.share_bvid.is_some() {
                                                             ui.painter().circle_filled(
                                                                 tr.center(),

@@ -1302,6 +1302,31 @@ pub fn paint_circle_avatar(
     resp
 }
 
+/// Unified aspect-preserving (`object-fit: cover`) rounded image renderer with automatic
+/// smooth opacity fade-in (`0 -> 1` over 320ms) on top of a solid placeholder fill.
+pub fn paint_cover_image(
+    state: &AppState,
+    ui: &egui::Ui,
+    rect: Rect,
+    cr: CornerRadius,
+    tex: Option<egui::TextureId>,
+    placeholder: Color32,
+) {
+    if let Some(tid) = tex {
+        let fade = state.texture_fade_alpha(tid, ui.ctx());
+        if fade < 0.999 {
+            ui.painter().rect_filled(rect, cr, placeholder);
+        }
+        let uv = cover_aspect_uv(ui.ctx(), tid, rect);
+        let tint = Color32::from_white_alpha((fade * 255.0).round().clamp(0.0, 255.0) as u8);
+        ui.painter().add(egui::Shape::Rect(
+            egui::epaint::RectShape::filled(rect, cr, tint).with_texture(tid, uv),
+        ));
+    } else {
+        ui.painter().rect_filled(rect, cr, placeholder);
+    }
+}
+
 /// Compute CSS `object-fit: cover` UV rect so non-16:9 covers (e.g. Bilibili's common 16:10 or 4:3
 /// thumbnails) NEVER get stretched horizontally or squashed vertically!
 pub fn cover_aspect_uv(ctx: &egui::Context, tid: egui::TextureId, target: Rect) -> Rect {
@@ -1969,15 +1994,14 @@ pub fn render_video_grid_hl(
                         }
 
                         if !preview_drawn {
-                            if let Some(tid) = cover_tex {
-                                let uv = cover_aspect_uv(ui.ctx(), tid, thumb_rect);
-                                ui.painter().add(egui::Shape::Rect(
-                                    egui::epaint::RectShape::filled(thumb_rect, r, Color32::WHITE)
-                                        .with_texture(tid, uv),
-                                ));
-                            } else {
-                                ui.painter().rect_filled(thumb_rect, r, tokens.surface_container_high);
-                            }
+                            paint_cover_image(
+                                state,
+                                ui,
+                                thumb_rect,
+                                r,
+                                cover_tex,
+                                tokens.surface_container_high,
+                            );
                         }
 
                         // YouTube Hover Overlays: Top-right Volume & CC buttons + Live CC captions + Interactive bottom progress bar!
@@ -2179,9 +2203,14 @@ pub fn render_video_grid_hl(
                         let av_resp = ui.interact(av_rect, card_id.with("av"), Sense::click());
                         let av_r = CornerRadius::same((av_sz * 0.5).ceil() as u8);
                         if let Some(tid) = face_tex {
+                            let fade = state.texture_fade_alpha(tid, ui.ctx());
+                            if fade < 0.999 {
+                                ui.painter().rect_filled(av_rect, av_r, tokens.primary_container);
+                            }
                             let uv = cover_aspect_uv(ui.ctx(), tid, av_rect);
+                            let tint = Color32::from_white_alpha((fade * 255.0).round() as u8);
                             ui.painter().add(egui::Shape::Rect(
-                                egui::epaint::RectShape::filled(av_rect, av_r, Color32::WHITE)
+                                egui::epaint::RectShape::filled(av_rect, av_r, tint)
                                     .with_texture(tid, uv),
                             ));
                         } else {
@@ -2573,15 +2602,7 @@ pub fn render_live_grid_hl(
 
                 let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
                 let cr = CornerRadius::same(crate::theme::SHAPE_MD as u8);
-                if let Some(tid) = tex {
-                    let uv = cover_aspect_uv(ui.ctx(), tid, thumb_rect);
-                    ui.painter().add(egui::Shape::Rect(
-                        egui::epaint::RectShape::filled(thumb_rect, cr, Color32::WHITE)
-                            .with_texture(tid, uv),
-                    ));
-                } else {
-                    ui.painter().rect_filled(thumb_rect, cr, tokens.surface_container_high);
-                }
+                paint_cover_image(state, ui, thumb_rect, cr, tex, tokens.surface_container_high);
 
                 // Bottom-right LIVE red pill (YouTube Live style!)
                 let lg = ui.painter().layout_no_wrap(
@@ -2608,15 +2629,7 @@ pub fn render_live_grid_hl(
                 let av_sz = 36.0_f32;
                 let av_rect = Rect::from_min_size(pos2(card_rect.left(), info_top + 1.0), vec2(av_sz, av_sz));
                 let av_r = CornerRadius::same((av_sz * 0.5).ceil() as u8);
-                if let Some(tid) = face_tex {
-                    let uv = cover_aspect_uv(ui.ctx(), tid, av_rect);
-                    ui.painter().add(egui::Shape::Rect(
-                        egui::epaint::RectShape::filled(av_rect, av_r, Color32::WHITE)
-                            .with_texture(tid, uv),
-                    ));
-                } else {
-                    ui.painter().rect_filled(av_rect, av_r, tokens.primary_container);
-                }
+                paint_cover_image(state, ui, av_rect, av_r, face_tex, tokens.primary_container);
 
                 let text_left = av_rect.right() + 10.0;
                 let text_w = (card_rect.right() - text_left).max(60.0);
@@ -2729,15 +2742,7 @@ pub fn render_bangumi_grid_hl(
 
                 let cover_rect = Rect::from_min_size(card_rect.min, vec2(card_w, cover_h));
                 let cr = CornerRadius::same(crate::theme::SHAPE_MD as u8);
-                if let Some(tid) = tex {
-                    let uv = cover_aspect_uv(ui.ctx(), tid, cover_rect);
-                    ui.painter().add(egui::Shape::Rect(
-                        egui::epaint::RectShape::filled(cover_rect, cr, Color32::WHITE)
-                            .with_texture(tid, uv),
-                    ));
-                } else {
-                    ui.painter().rect_filled(cover_rect, cr, tokens.surface_container_high);
-                }
+                paint_cover_image(state, ui, cover_rect, cr, tex, tokens.surface_container_high);
 
                 // Bottom-right score/badge pill matching YouTube/M3E card rhythm
                 let badge_txt = if !b.score.is_empty() {
@@ -2815,13 +2820,23 @@ pub fn render_bangumi_grid_hl(
 }
 
 /// Native in-app M3E Lightbox Image Viewer (replaces browser redirects when clicking dynamic/comment images).
-/// Supports wheel zoom, drag-to-pan, double-click zoom toggle, keyboard Left/Right/Esc, copy link & open original.
+/// Supports smooth open/close spring scale+fade animation, wheel zoom, drag-to-pan,
+/// double-click zoom toggle, keyboard Left/Right/Esc, copy link & open original.
 pub fn render_image_viewer_overlay(
     state: &mut AppState,
     ctx: &egui::Context,
     tokens: &Md3Tokens,
 ) {
-    if !state.image_viewer.open || state.image_viewer.urls.is_empty() {
+    let want_open = state.image_viewer.open && !state.image_viewer.urls.is_empty();
+    let open_t = spring(
+        ctx,
+        Id::new("bili-img-lightbox-open"),
+        if want_open { 1.0 } else { 0.0 },
+        SpringSpec { damping: 0.92, stiffness: 300.0 },
+    )
+    .clamp(0.0, 1.0);
+
+    if (!want_open && open_t < 0.01) || state.image_viewer.urls.is_empty() {
         return;
     }
 
@@ -2830,8 +2845,8 @@ pub fn render_image_viewer_overlay(
         state.image_viewer.index = total - 1;
     }
 
-    // Keyboard Left / Right navigation
-    if total > 1 {
+    // Keyboard Left / Right navigation (only while open)
+    if want_open && total > 1 {
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             state.image_viewer.index = (state.image_viewer.index + total - 1) % total;
             state.image_viewer.zoom = 1.0;
@@ -2857,29 +2872,39 @@ pub fn render_image_viewer_overlay(
     let mut close_req = false;
     let mut nav_delta: i32 = 0;
 
+    let anim_scale = 0.86 + 0.14 * open_t;
+    let alpha_u8 = (open_t * 255.0).round().clamp(0.0, 255.0) as u8;
+    let scrim_a = (open_t * 214.0).round().clamp(0.0, 255.0) as u8;
+
     Area::new(Id::new("bili_image_lightbox_overlay"))
         .order(Order::Tooltip)
+        .constrain(false)
+        .interactable(want_open)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
+            ui.set_clip_rect(screen);
             let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-            // Dim backdrop scrim
-            ui.painter().rect_filled(bg_rect, CornerRadius::ZERO, Color32::from_black_alpha(214));
+            // Animated dim backdrop scrim
+            ui.painter().rect_filled(bg_rect, CornerRadius::ZERO, Color32::from_black_alpha(scrim_a));
 
-            // Scroll wheel zooms image cleanly
-            let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
-            if scroll_y.abs() > 0.1 {
-                let factor = if scroll_y > 0.0 { 1.14 } else { 1.0 / 1.14 };
-                state.image_viewer.zoom = (state.image_viewer.zoom * factor).clamp(0.5, 5.0);
-                if state.image_viewer.zoom <= 1.02 {
-                    state.image_viewer.pan = Vec2::ZERO;
+            // Scroll wheel zooms image cleanly (when open)
+            if want_open {
+                let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
+                if scroll_y.abs() > 0.1 {
+                    let factor = if scroll_y > 0.0 { 1.14 } else { 1.0 / 1.14 };
+                    state.image_viewer.zoom = (state.image_viewer.zoom * factor).clamp(0.5, 5.0);
+                    if state.image_viewer.zoom <= 1.02 {
+                        state.image_viewer.pan = Vec2::ZERO;
+                    }
                 }
             }
 
-            // Compute fitted image rectangle
+            // Compute fitted image rectangle with smooth spring open/close scale & vertical settle
             let avail_w = (screen.width() - 120.0).max(200.0);
             let avail_h = (screen.height() - 120.0).max(160.0);
             let mut img_rect = Rect::from_center_size(screen.center(), vec2(320.0, 220.0));
+            let y_lift = (1.0 - open_t) * 18.0;
 
             if let Some(tid) = active_tex {
                 let [tw, th] = ctx
@@ -2891,15 +2916,21 @@ pub fn render_image_viewer_overlay(
                 let tw = (tw as f32).max(1.0);
                 let th = (th as f32).max(1.0);
                 let fit = (avail_w / tw).min(avail_h / th).min(1.5);
-                let disp_w = tw * fit * state.image_viewer.zoom;
-                let disp_h = th * fit * state.image_viewer.zoom;
+                let disp_w = tw * fit * state.image_viewer.zoom * anim_scale;
+                let disp_h = th * fit * state.image_viewer.zoom * anim_scale;
                 img_rect = Rect::from_center_size(
-                    screen.center() + state.image_viewer.pan,
+                    screen.center() + state.image_viewer.pan + vec2(0.0, y_lift),
                     vec2(disp_w, disp_h),
                 );
+                let tex_fade = state.texture_fade_alpha(tid, ctx);
+                let img_a = (open_t * tex_fade * 255.0).round().clamp(0.0, 255.0) as u8;
                 ui.painter().add(egui::Shape::Rect(
-                    egui::epaint::RectShape::filled(img_rect, CornerRadius::same(10), Color32::WHITE)
-                        .with_texture(tid, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+                    egui::epaint::RectShape::filled(
+                        img_rect,
+                        CornerRadius::same(10),
+                        Color32::from_white_alpha(img_a),
+                    )
+                    .with_texture(tid, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
                 ));
             } else {
                 crate::theme::draw_m3_polygon_loader(
@@ -2909,25 +2940,32 @@ pub fn render_image_viewer_overlay(
                     screen.center(),
                     16.0,
                     ctx.input(|i| i.time as f32),
-                    tokens.primary,
+                    Color32::from_rgba_unmultiplied(
+                        tokens.primary.r(),
+                        tokens.primary.g(),
+                        tokens.primary.b(),
+                        alpha_u8,
+                    ),
                 );
                 ctx.request_repaint();
             }
 
             // Drag to pan when zoomed in; double-click toggles 1x <-> 2x; click outside image closes!
-            if bg_resp.dragged_by(egui::PointerButton::Primary) && state.image_viewer.zoom > 1.01 {
-                state.image_viewer.pan += bg_resp.drag_delta();
-            } else if bg_resp.double_clicked() {
-                if state.image_viewer.zoom > 1.2 {
-                    state.image_viewer.zoom = 1.0;
-                    state.image_viewer.pan = Vec2::ZERO;
-                } else {
-                    state.image_viewer.zoom = 2.0;
-                }
-            } else if bg_resp.clicked() {
-                if let Some(ptr) = bg_resp.interact_pointer_pos() {
-                    if !img_rect.contains(ptr) {
-                        close_req = true;
+            if want_open {
+                if bg_resp.dragged_by(egui::PointerButton::Primary) && state.image_viewer.zoom > 1.01 {
+                    state.image_viewer.pan += bg_resp.drag_delta();
+                } else if bg_resp.double_clicked() {
+                    if state.image_viewer.zoom > 1.2 {
+                        state.image_viewer.zoom = 1.0;
+                        state.image_viewer.pan = Vec2::ZERO;
+                    } else {
+                        state.image_viewer.zoom = 2.0;
+                    }
+                } else if bg_resp.clicked() {
+                    if let Some(ptr) = bg_resp.interact_pointer_pos() {
+                        if !img_rect.contains(ptr) {
+                            close_req = true;
+                        }
                     }
                 }
             }
@@ -2936,34 +2974,29 @@ pub fn render_image_viewer_overlay(
             if total > 1 {
                 let left_r = Rect::from_center_size(pos2(screen.left() + 44.0, screen.center().y), vec2(44.0, 44.0));
                 let l_resp = ui.interact(left_r, Id::new("lightbox_prev"), Sense::click());
-                ui.painter().circle_filled(
-                    left_r.center(),
-                    22.0,
-                    Color32::from_black_alpha(if l_resp.hovered() { 195 } else { 135 }),
-                );
-                draw_m3_icon(ui.painter(), left_r.center(), M3Icon::Prev, Color32::WHITE, 18.0);
-                if l_resp.on_hover_text("上一张 (←)").clicked() {
+                let l_bg_a = ((if l_resp.hovered() { 195.0 } else { 135.0 }) * open_t).round() as u8;
+                ui.painter().circle_filled(left_r.center(), 22.0, Color32::from_black_alpha(l_bg_a));
+                draw_m3_icon(ui.painter(), left_r.center(), M3Icon::Prev, Color32::from_white_alpha(alpha_u8), 18.0);
+                if want_open && l_resp.on_hover_text("上一张 (←)").clicked() {
                     nav_delta = -1;
                 }
 
                 let right_r = Rect::from_center_size(pos2(screen.right() - 44.0, screen.center().y), vec2(44.0, 44.0));
                 let r_resp = ui.interact(right_r, Id::new("lightbox_next"), Sense::click());
-                ui.painter().circle_filled(
-                    right_r.center(),
-                    22.0,
-                    Color32::from_black_alpha(if r_resp.hovered() { 195 } else { 135 }),
-                );
-                draw_m3_icon(ui.painter(), right_r.center(), M3Icon::Next, Color32::WHITE, 18.0);
-                if r_resp.on_hover_text("下一张 (→)").clicked() {
+                let r_bg_a = ((if r_resp.hovered() { 195.0 } else { 135.0 }) * open_t).round() as u8;
+                ui.painter().circle_filled(right_r.center(), 22.0, Color32::from_black_alpha(r_bg_a));
+                draw_m3_icon(ui.painter(), right_r.center(), M3Icon::Next, Color32::from_white_alpha(alpha_u8), 18.0);
+                if want_open && r_resp.on_hover_text("下一张 (→)").clicked() {
                     nav_delta = 1;
                 }
             }
 
             // Top floating M3E toolbar pill (Zoom, Copy URL, Open in Browser, Close)
-            let bar_pos = pos2(screen.right() - 296.0, screen.top() + 18.0);
+            let bar_pos = pos2(screen.right() - 296.0, screen.top() + 18.0 - (1.0 - open_t) * 14.0);
             ui.scope_builder(
                 egui::UiBuilder::new().max_rect(Rect::from_min_size(bar_pos, vec2(280.0, 44.0))),
                 |ui| {
+                    ui.set_opacity(open_t);
                     egui::Frame::NONE
                         .fill(Color32::from_rgba_unmultiplied(24, 24, 30, 224))
                         .corner_radius(CornerRadius::same(22))
@@ -2985,6 +3018,7 @@ pub fn render_image_viewer_overlay(
                                                 .size(tokens.fs(12.0))
                                                 .color(Color32::WHITE),
                                         )
+                                        .selectable(false)
                                         .sense(Sense::click()),
                                     )
                                     .on_hover_text("重置缩放")
@@ -3017,14 +3051,22 @@ pub fn render_image_viewer_overlay(
                 let g = ui.painter().layout_no_wrap(
                     idx_txt,
                     FontId::new(tokens.fs(13.0), font_medium()),
-                    Color32::WHITE,
+                    Color32::from_white_alpha(alpha_u8),
                 );
                 let pill = Rect::from_center_size(
-                    pos2(screen.center().x, screen.bottom() - 32.0),
+                    pos2(screen.center().x, screen.bottom() - 32.0 + (1.0 - open_t) * 10.0),
                     g.size() + vec2(22.0, 10.0),
                 );
-                ui.painter().rect_filled(pill, CornerRadius::same(14), Color32::from_black_alpha(180));
-                ui.painter().galley(pill.center() - g.size() * 0.5, g, Color32::WHITE);
+                ui.painter().rect_filled(
+                    pill,
+                    CornerRadius::same(14),
+                    Color32::from_black_alpha((180.0 * open_t).round() as u8),
+                );
+                ui.painter().galley(
+                    pill.center() - g.size() * 0.5,
+                    g,
+                    Color32::from_white_alpha(alpha_u8),
+                );
             }
         });
 

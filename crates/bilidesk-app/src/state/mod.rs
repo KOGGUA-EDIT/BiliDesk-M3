@@ -394,6 +394,7 @@ pub struct PlayerViewState {
     pub show_subtitle_popup: bool,
     pub show_chapter_popup: bool,
     pub show_quality_popup: bool,
+    pub show_sr_popup: bool,
     pub show_speed_popup: bool,
     pub show_coin_modal: bool,
     pub show_fav_modal: bool,
@@ -417,13 +418,15 @@ pub struct PlayerViewState {
     pub loading_bvid: Option<String>,
     pub loading_title: String,
 
-    // Fullscreen auto-hide bottom bar tracking
+    // Fullscreen auto-hide bottom bar & cursor tracking
     pub last_pointer_move: Instant,
     pub last_pointer_pos: Option<egui::Pos2>,
+    pub cursor_hidden: bool,
 
     // Anchor rects for bottom control bar popups (vismos-style container morph)
     pub anchor_danmaku: Option<egui::Rect>,
     pub anchor_quality: Option<egui::Rect>,
+    pub anchor_sr: Option<egui::Rect>,
     pub anchor_speed: Option<egui::Rect>,
     pub anchor_subtitle: Option<egui::Rect>,
     pub anchor_chapter: Option<egui::Rect>,
@@ -533,6 +536,7 @@ impl Default for PlayerViewState {
             show_subtitle_popup: false,
             show_chapter_popup: false,
             show_quality_popup: false,
+            show_sr_popup: false,
             show_speed_popup: false,
             show_coin_modal: false,
             show_fav_modal: false,
@@ -550,8 +554,10 @@ impl Default for PlayerViewState {
             loading_title: String::new(),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
+            cursor_hidden: false,
             anchor_danmaku: None,
             anchor_quality: None,
+            anchor_sr: None,
             anchor_speed: None,
             anchor_subtitle: None,
             anchor_chapter: None,
@@ -755,6 +761,8 @@ pub struct AppState {
     // Async image texture cache (disk cache + CDN thumb + split download/decode gates + fast paced GPU upload!)
     pub textures: HashMap<String, egui::TextureHandle>,
     pub texture_order: VecDeque<String>,
+    pub texture_loaded_at: HashMap<egui::TextureId, Instant>,
+    pub wgpu_target_format: Option<egui_wgpu::wgpu::TextureFormat>,
     pub pending_images: HashSet<String>,
     pub failed_images: HashSet<String>,
     pub ready_images: VecDeque<(String, [usize; 2], Vec<u8>)>,
@@ -983,6 +991,8 @@ impl AppState {
             player: PlayerViewState::default(),
             textures: HashMap::new(),
             texture_order: VecDeque::new(),
+            texture_loaded_at: HashMap::new(),
+            wgpu_target_format: None,
             pending_images: HashSet::new(),
             failed_images: HashSet::new(),
             ready_images: VecDeque::new(),
@@ -2549,19 +2559,38 @@ impl AppState {
             }
             while self.textures.len() >= MAX_CACHED_TEXTURES {
                 if let Some(old_url) = self.texture_order.pop_front() {
-                    self.textures.remove(&old_url);
+                    if let Some(old_handle) = self.textures.remove(&old_url) {
+                        self.texture_loaded_at.remove(&old_handle.id());
+                    }
                 } else {
                     break;
                 }
             }
             let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
             let handle = ctx.load_texture(url.clone(), img, egui::TextureOptions::LINEAR);
+            self.texture_loaded_at.insert(handle.id(), Instant::now());
             self.textures.insert(url.clone(), handle);
             self.texture_order.push_back(url);
             uploaded += 1;
         }
         if !self.ready_images.is_empty() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Smooth cubic ease-out opacity fade-in (`0.0 -> 1.0` over 320ms) when a newly decoded
+    /// thumbnail / cover texture finishes loading, eliminating jarring solid-to-image pops.
+    pub fn texture_fade_alpha(&self, tid: egui::TextureId, ctx: &egui::Context) -> f32 {
+        const FADE_DUR: f32 = 0.32;
+        let Some(t0) = self.texture_loaded_at.get(&tid) else {
+            return 1.0;
+        };
+        let raw = (t0.elapsed().as_secs_f32() / FADE_DUR).clamp(0.0, 1.0);
+        if raw < 1.0 {
+            ctx.request_repaint();
+            1.0 - (1.0 - raw).powi(3)
+        } else {
+            1.0
         }
     }
 

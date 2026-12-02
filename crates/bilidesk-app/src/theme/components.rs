@@ -2879,32 +2879,48 @@ pub fn render_extracted_highlights(
                     }
                 }
 
-                // 4. Middle text strictly bounded to [badge_rect.right() + 7, btn_rect.left() - 8] -> guaranteed `...` with ZERO overlap!
+                // 4. Middle text strictly bounded to [badge_rect.right() + 7, btn_rect.left() - 8] -> guaranteed `…` with ZERO overlap!
+                // Never use selectable Label (which forces I-beam text-edit cursor); keep default arrow cursor
+                // and highlight hovered text to 100% pure white.
                 let text_left = badge_rect.right() + 7.0;
                 let text_right = (btn_rect.left() - 8.0).max(text_left + 20.0);
                 let text_rect = Rect::from_min_max(pos2(text_left, row_rect.top()), pos2(text_right, row_rect.bottom()));
-                let text_col = if matches!(item.kind, HighlightKind::Link | HighlightKind::Bvid) {
+                let lbl_resp = ui.interact(
+                    text_rect,
+                    ui.id().with(("hl_txt", idx, &item.payload)),
+                    Sense::click(),
+                );
+                let hovered = lbl_resp.hovered();
+                let text_col = if hovered {
+                    Color32::WHITE
+                } else if matches!(item.kind, HighlightKind::Link | HighlightKind::Bvid) {
                     accent
                 } else {
                     tokens.on_surface
                 };
-                let lbl_resp = ui
-                    .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-                        ui.set_clip_rect(text_rect);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&item.display)
-                                        .font(text_font.clone())
-                                        .color(text_col),
-                                )
-                                .truncate()
-                                .sense(Sense::click()),
-                            )
-                        })
-                        .inner
-                    })
-                    .inner;
+                let mut job = egui::text::LayoutJob::single_section(
+                    item.display.clone(),
+                    egui::TextFormat::simple(text_font.clone(), text_col),
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: (text_rect.width() - 2.0).max(16.0),
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                let galley = ui.painter().layout_job(job);
+                if hovered && !tokens.is_dark {
+                    let pill = Rect::from_min_size(
+                        pos2(text_rect.left() - 3.0, cy - galley.size().y * 0.5 - 2.0),
+                        vec2((galley.size().x + 6.0).min(text_rect.width() + 4.0), galley.size().y + 4.0),
+                    );
+                    ui.painter().rect_filled(pill, CornerRadius::same(4), accent);
+                }
+                ui.painter().with_clip_rect(text_rect).galley(
+                    pos2(text_rect.left(), cy - galley.size().y * 0.5),
+                    galley,
+                    text_col,
+                );
                 if lbl_resp.on_hover_text(&item.payload).clicked() {
                     match item.kind {
                         HighlightKind::Link => {

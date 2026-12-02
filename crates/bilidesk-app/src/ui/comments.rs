@@ -4,7 +4,7 @@
 //! and the Dynamic Comments Drawer (`CommentTarget::Dynamic`) so every visual or
 //! interaction update applies everywhere simultaneously.
 
-use egui::{Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, pos2, vec2};
+use egui::{CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use crate::state::{AppCmd, AppState, CommentTarget};
 use crate::theme::{
@@ -12,8 +12,8 @@ use crate::theme::{
     m3_icon_button, m3_icon_text_button, render_extracted_highlights,
 };
 use crate::ui::{
-    cover_aspect_uv, dimmed_hint_text, paint_circle_avatar, paint_top_scroll_fade_alpha,
-    render_comment_rich_body, render_emote_picker_grid,
+    dimmed_hint_text, paint_circle_avatar, paint_top_scroll_fade_alpha, render_comment_rich_body,
+    render_emote_picker_grid,
 };
 
 pub struct CommentThreadConfig {
@@ -349,23 +349,15 @@ pub fn render_comment_thread_list(
                                         for (pi, u) in urls.iter().enumerate() {
                                             let (pr, presp) =
                                                 ui.allocate_exact_size(vec2(78.0, 78.0), Sense::click());
-                                            if let Some(tid) = state.request_image(u, ui.ctx()) {
-                                                let uv = cover_aspect_uv(ui.ctx(), tid, pr);
-                                                ui.painter().add(egui::Shape::Rect(
-                                                    egui::epaint::RectShape::filled(
-                                                        pr,
-                                                        CornerRadius::same(8),
-                                                        Color32::WHITE,
-                                                    )
-                                                    .with_texture(tid, uv),
-                                                ));
-                                            } else {
-                                                ui.painter().rect_filled(
-                                                    pr,
-                                                    CornerRadius::same(8),
-                                                    tokens.surface_container_high,
-                                                );
-                                            }
+                                            let pic_tex = state.request_image(u, ui.ctx());
+                                            crate::ui::paint_cover_image(
+                                                state,
+                                                ui,
+                                                pr,
+                                                CornerRadius::same(8),
+                                                pic_tex,
+                                                tokens.surface_container_high,
+                                            );
                                             if presp.on_hover_text("查看大图").clicked() {
                                                 state.open_image_viewer(urls.clone(), pi);
                                             }
@@ -397,75 +389,79 @@ pub fn render_comment_thread_list(
                                 }
 
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if m3_icon_text_button(
-                                        ui,
-                                        tokens,
-                                        M3Icon::ThumbUp,
-                                        &format!("{}", c.like_count),
-                                        c.is_liked,
-                                        if c.is_liked { "取消点赞" } else { "点赞评论" },
-                                    )
-                                    .clicked()
-                                    {
-                                        toggle_like_rpid = Some(c.rpid);
-                                    }
-                                    if m3_icon_button(
-                                        ui,
-                                        tokens,
-                                        M3Icon::ThumbDown,
-                                        c.is_disliked,
-                                        26.0,
-                                        if c.is_disliked { "取消点踩" } else { "点踩" },
-                                    )
-                                    .clicked()
-                                    {
-                                        toggle_dislike_rpid = Some(c.rpid);
-                                    }
-                                    let rep_active = match target {
-                                        CommentTarget::Player => state
-                                            .player
-                                            .inline_reply_target
-                                            .as_ref()
-                                            .is_some_and(|(r, p, _)| *r == c.rpid && *p == c.rpid),
-                                        CommentTarget::Dynamic => state
-                                            .dyn_comments
-                                            .inline_reply_target
-                                            .as_ref()
-                                            .is_some_and(|(r, p, _)| *r == c.rpid && *p == c.rpid),
-                                    };
-                                    if m3_icon_button(
-                                        ui,
-                                        tokens,
-                                        M3Icon::ChatBubble,
-                                        rep_active,
-                                        26.0,
-                                        "回复这条评论",
-                                    )
-                                    .clicked()
-                                    {
-                                        toggle_inline_reply(
-                                            state,
-                                            target,
-                                            rep_active,
-                                            (c.rpid, c.rpid, c.uname.clone()),
-                                        );
-                                    }
-                                    if can_delete_root
-                                        && m3_icon_button(
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width(), 32.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if m3_icon_text_button(
                                             ui,
                                             tokens,
-                                            M3Icon::Trash,
-                                            false,
-                                            26.0,
-                                            "删除评论",
+                                            M3Icon::ThumbUp,
+                                            &format!("{}", c.like_count),
+                                            c.is_liked,
+                                            if c.is_liked { "取消点赞" } else { "点赞评论" },
                                         )
                                         .clicked()
-                                    {
-                                        delete_rpid = Some(c.rpid);
-                                    }
-                                });
+                                        {
+                                            toggle_like_rpid = Some(c.rpid);
+                                        }
+                                        if m3_icon_button(
+                                            ui,
+                                            tokens,
+                                            M3Icon::ThumbDown,
+                                            c.is_disliked,
+                                            30.0,
+                                            if c.is_disliked { "取消点踩" } else { "点踩" },
+                                        )
+                                        .clicked()
+                                        {
+                                            toggle_dislike_rpid = Some(c.rpid);
+                                        }
+                                        let rep_active = match target {
+                                            CommentTarget::Player => state
+                                                .player
+                                                .inline_reply_target
+                                                .as_ref()
+                                                .is_some_and(|(r, p, _)| *r == c.rpid && *p == c.rpid),
+                                            CommentTarget::Dynamic => state
+                                                .dyn_comments
+                                                .inline_reply_target
+                                                .as_ref()
+                                                .is_some_and(|(r, p, _)| *r == c.rpid && *p == c.rpid),
+                                        };
+                                        if m3_icon_button(
+                                            ui,
+                                            tokens,
+                                            M3Icon::ChatBubble,
+                                            rep_active,
+                                            30.0,
+                                            "回复这条评论",
+                                        )
+                                        .clicked()
+                                        {
+                                            toggle_inline_reply(
+                                                state,
+                                                target,
+                                                rep_active,
+                                                (c.rpid, c.rpid, c.uname.clone()),
+                                            );
+                                        }
+                                        if can_delete_root
+                                            && m3_icon_button(
+                                                ui,
+                                                tokens,
+                                                M3Icon::Trash,
+                                                false,
+                                                30.0,
+                                                "删除评论",
+                                            )
+                                            .clicked()
+                                        {
+                                            delete_rpid = Some(c.rpid);
+                                        }
+                                    },
+                                );
                             });
                         });
 
@@ -637,79 +633,83 @@ pub fn render_comment_thread_list(
                                             &mut toast_msg,
                                         );
                                         ui.add_space(2.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 3.0;
-                                            if m3_icon_text_button(
-                                                ui,
-                                                tokens,
-                                                M3Icon::ThumbUp,
-                                                &format!("{}", sub.like_count),
-                                                sub.is_liked,
-                                                "点赞回复",
-                                            )
-                                            .clicked()
-                                            {
-                                                toggle_like_rpid = Some(sub.rpid);
-                                            }
-                                            if m3_icon_button(
-                                                ui,
-                                                tokens,
-                                                M3Icon::ThumbDown,
-                                                sub.is_disliked,
-                                                24.0,
-                                                "点踩",
-                                            )
-                                            .clicked()
-                                            {
-                                                toggle_dislike_rpid = Some(sub.rpid);
-                                            }
-                                            let sub_rep_active = match target {
-                                                CommentTarget::Player => state
-                                                    .player
-                                                    .inline_reply_target
-                                                    .as_ref()
-                                                    .is_some_and(|(r, p, _)| {
-                                                        *r == c.rpid && *p == sub.rpid
-                                                    }),
-                                                CommentTarget::Dynamic => state
-                                                    .dyn_comments
-                                                    .inline_reply_target
-                                                    .as_ref()
-                                                    .is_some_and(|(r, p, _)| {
-                                                        *r == c.rpid && *p == sub.rpid
-                                                    }),
-                                            };
-                                            if m3_icon_button(
-                                                ui,
-                                                tokens,
-                                                M3Icon::ChatBubble,
-                                                sub_rep_active,
-                                                24.0,
-                                                "回复这条评论",
-                                            )
-                                            .clicked()
-                                            {
-                                                toggle_inline_reply(
-                                                    state,
-                                                    target,
-                                                    sub_rep_active,
-                                                    (c.rpid, sub.rpid, sub.uname.clone()),
-                                                );
-                                            }
-                                            if can_delete_sub
-                                                && m3_icon_button(
+                                        ui.allocate_ui_with_layout(
+                                            vec2(ui.available_width(), 32.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                if m3_icon_text_button(
                                                     ui,
                                                     tokens,
-                                                    M3Icon::Trash,
-                                                    false,
-                                                    24.0,
-                                                    "删除评论",
+                                                    M3Icon::ThumbUp,
+                                                    &format!("{}", sub.like_count),
+                                                    sub.is_liked,
+                                                    "点赞回复",
                                                 )
                                                 .clicked()
-                                            {
-                                                delete_rpid = Some(sub.rpid);
-                                            }
-                                        });
+                                                {
+                                                    toggle_like_rpid = Some(sub.rpid);
+                                                }
+                                                if m3_icon_button(
+                                                    ui,
+                                                    tokens,
+                                                    M3Icon::ThumbDown,
+                                                    sub.is_disliked,
+                                                    28.0,
+                                                    "点踩",
+                                                )
+                                                .clicked()
+                                                {
+                                                    toggle_dislike_rpid = Some(sub.rpid);
+                                                }
+                                                let sub_rep_active = match target {
+                                                    CommentTarget::Player => state
+                                                        .player
+                                                        .inline_reply_target
+                                                        .as_ref()
+                                                        .is_some_and(|(r, p, _)| {
+                                                            *r == c.rpid && *p == sub.rpid
+                                                        }),
+                                                    CommentTarget::Dynamic => state
+                                                        .dyn_comments
+                                                        .inline_reply_target
+                                                        .as_ref()
+                                                        .is_some_and(|(r, p, _)| {
+                                                            *r == c.rpid && *p == sub.rpid
+                                                        }),
+                                                };
+                                                if m3_icon_button(
+                                                    ui,
+                                                    tokens,
+                                                    M3Icon::ChatBubble,
+                                                    sub_rep_active,
+                                                    28.0,
+                                                    "回复这条评论",
+                                                )
+                                                .clicked()
+                                                {
+                                                    toggle_inline_reply(
+                                                        state,
+                                                        target,
+                                                        sub_rep_active,
+                                                        (c.rpid, sub.rpid, sub.uname.clone()),
+                                                    );
+                                                }
+                                                if can_delete_sub
+                                                    && m3_icon_button(
+                                                        ui,
+                                                        tokens,
+                                                        M3Icon::Trash,
+                                                        false,
+                                                        28.0,
+                                                        "删除评论",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    delete_rpid = Some(sub.rpid);
+                                                }
+                                            },
+                                        );
                                     });
                                 });
 
