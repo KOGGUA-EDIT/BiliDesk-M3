@@ -518,8 +518,10 @@ pub fn render_player_viewport(
         }
 
         // Modals (Coin / Fav / Download — anchored near their trigger buttons!)
+        // and native in-app Lightbox Image Viewer when triggered from Player comments
         if !state.player.closing {
             render_player_modals(state, vp_ctx, tokens);
+            crate::ui::render_image_viewer_overlay(state, vp_ctx, tokens, true);
         }
 
         // Drive high-rate repaint ONLY when danmaku is actively scrolling; otherwise let
@@ -3434,6 +3436,13 @@ fn handle_player_shortcuts(state: &mut AppState, ctx: &egui::Context) {
             )
         });
 
+    if state.image_viewer.open && state.image_viewer.in_player_viewport {
+        if esc {
+            state.image_viewer.open = false;
+        }
+        return;
+    }
+
     if esc {
         if state.player.fullscreen {
             state.player.fullscreen = false;
@@ -3677,6 +3686,9 @@ fn toggle_play_or_replay(mpv: &bili_mpv::MpvPlayer) {
 fn begin_close_player_window(state: &mut AppState) {
     if state.player.closing {
         return;
+    }
+    if state.image_viewer.in_player_viewport {
+        state.image_viewer.open = false;
     }
     state.player.closing = true;
     state.player.close_started = Some(Instant::now());

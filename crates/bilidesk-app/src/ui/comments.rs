@@ -12,9 +12,21 @@ use crate::theme::{
     m3_icon_button, m3_icon_text_button, render_extracted_highlights,
 };
 use crate::ui::{
-    dimmed_hint_text, paint_circle_avatar, paint_top_scroll_fade_alpha, render_comment_rich_body,
-    render_emote_picker_grid,
+    dimmed_hint_text, format_relative_time, paint_circle_avatar, paint_top_scroll_fade_alpha,
+    render_comment_rich_body, render_emote_picker_grid,
 };
+
+fn format_exact_local_time(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
 
 pub struct CommentThreadConfig {
     pub target: CommentTarget,
@@ -264,12 +276,23 @@ pub fn render_comment_thread_list(
                                                 );
                                             });
                                     }
-                                    if !c.location.is_empty() {
-                                        ui.label(
-                                            RichText::new(&c.location)
+                                    let time_txt = format_relative_time(c.ctime);
+                                    let meta_txt = match (time_txt.is_empty(), c.location.is_empty()) {
+                                        (false, false) => format!("{} · {}", time_txt, c.location),
+                                        (false, true) => time_txt,
+                                        (true, false) => c.location.clone(),
+                                        (true, true) => String::new(),
+                                    };
+                                    if !meta_txt.is_empty() {
+                                        let resp = ui.label(
+                                            RichText::new(meta_txt)
                                                 .size(tokens.fs(11.0))
                                                 .color(tokens.on_surface_variant),
                                         );
+                                        let exact = format_exact_local_time(c.ctime);
+                                        if !exact.is_empty() {
+                                            resp.on_hover_text(exact);
+                                        }
                                     }
                                 });
                                 ui.add_space(2.0);
@@ -359,7 +382,11 @@ pub fn render_comment_thread_list(
                                                 tokens.surface_container_high,
                                             );
                                             if presp.on_hover_text("查看大图").clicked() {
-                                                state.open_image_viewer(urls.clone(), pi);
+                                                state.open_image_viewer_in(
+                                                    urls.clone(),
+                                                    pi,
+                                                    target == CommentTarget::Player,
+                                                );
                                             }
                                         }
                                     });
@@ -540,6 +567,27 @@ pub fn render_comment_thread_list(
                                                                 .color(tokens.on_primary_container),
                                                         );
                                                     });
+                                            }
+                                            let sub_time = format_relative_time(sub.ctime);
+                                            let sub_meta =
+                                                match (sub_time.is_empty(), sub.location.is_empty()) {
+                                                    (false, false) => {
+                                                        format!("{} · {}", sub_time, sub.location)
+                                                    }
+                                                    (false, true) => sub_time,
+                                                    (true, false) => sub.location.clone(),
+                                                    (true, true) => String::new(),
+                                                };
+                                            if !sub_meta.is_empty() {
+                                                let resp = ui.label(
+                                                    RichText::new(sub_meta)
+                                                        .size(tokens.fs(10.5))
+                                                        .color(tokens.on_surface_variant),
+                                                );
+                                                let exact = format_exact_local_time(sub.ctime);
+                                                if !exact.is_empty() {
+                                                    resp.on_hover_text(exact);
+                                                }
                                             }
                                         });
 

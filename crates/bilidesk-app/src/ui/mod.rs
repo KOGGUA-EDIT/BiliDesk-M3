@@ -86,7 +86,7 @@ pub fn render_main_window(
         refresh_current_page(state);
     }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if state.image_viewer.open {
+        if state.image_viewer.open && !state.image_viewer.in_player_viewport {
             state.image_viewer.open = false;
         } else if state.dyn_comments.open {
             state.dyn_comments.open = false;
@@ -468,7 +468,7 @@ pub fn render_main_window(
 
     // Native in-app Dynamic Comments Drawer & Lightbox Image Viewer overlays
     browse::render_dynamic_comments_drawer(state, ctx, tokens);
-    render_image_viewer_overlay(state, ctx, tokens);
+    render_image_viewer_overlay(state, ctx, tokens, false);
 
     // Search History & Trending Dropdown anchored right below the expanded top search bar
     if state.search_expanded {
@@ -1726,11 +1726,12 @@ pub fn render_video_grid_hl(
     let mut hovered_card_now: Option<(i64, String, i64)> = None;
     let mut menu_video_item: Option<(VideoItem, String)> = None;
 
-    for row in filtered.chunks(cols) {
+    for (row_idx, row) in filtered.chunks(cols).enumerate() {
         ui.horizontal_top(|ui| {
             ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
-            for v in row {
+            for (col_idx, v) in row.iter().enumerate() {
+                let item_idx = row_idx * cols + col_idx;
                 let resolved_bvid = if !v.bvid.is_empty() {
                     v.bvid.clone()
                 } else if v.aid > 0 {
@@ -1760,7 +1761,7 @@ pub fn render_video_grid_hl(
                 // Allocate full card slot so we can paint YouTube's ambient tinted backdrop behind the ENTIRE card!
                 let (card_rect, card_bg_sense) =
                     ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::hover());
-                let card_id = Id::new(("yt-card", &fade_key));
+                let card_id = ui.make_persistent_id(("yt-card", item_idx, &fade_key));
                 let ptr_in_card = ui
                     .ctx()
                     .pointer_latest_pos()
@@ -1791,7 +1792,7 @@ pub fn render_video_grid_hl(
 
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .id_salt(("yt-card-body", &fade_key))
+                        .id_salt(("yt-card-body", item_idx, &fade_key))
                         .max_rect(card_rect),
                     |ui| {
                         if card_alpha < 0.999 {
@@ -2573,17 +2574,18 @@ pub fn render_live_grid_hl(
     let hl_col = search_highlight_color(tokens);
     let mut open_room = None;
 
-    for row in rooms.chunks(cols) {
+    for (row_idx, row) in rooms.chunks(cols).enumerate() {
         ui.horizontal_top(|ui| {
             ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
-            for r in row {
+            for (col_idx, r) in row.iter().enumerate() {
+                let item_idx = row_idx * cols + col_idx;
                 let card_alpha = state.card_fade_alpha(&format!("l:{}", r.room_id), ui.ctx());
                 let tex = state.request_image(&r.cover, ui.ctx());
                 let face_tex = state.request_image(&r.face, ui.ctx());
                 let (card_rect, card_resp) =
                     ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::click());
-                let card_id = Id::new(("yt-live-card", r.room_id));
+                let card_id = ui.make_persistent_id(("yt-live-card", item_idx, r.room_id));
                 let hov_t = spring(
                     ui.ctx(),
                     card_id.with("hov"),
@@ -2714,16 +2716,17 @@ pub fn render_bangumi_grid_hl(
     let hl_col = search_highlight_color(tokens);
     let mut open_sid = None;
 
-    for row in items.chunks(cols) {
+    for (row_idx, row) in items.chunks(cols).enumerate() {
         ui.horizontal_top(|ui| {
             ui.add_space(edge_pad);
             ui.spacing_mut().item_spacing.x = spacing;
-            for b in row {
+            for (col_idx, b) in row.iter().enumerate() {
+                let item_idx = row_idx * cols + col_idx;
                 let card_alpha = state.card_fade_alpha(&format!("b:{}", b.season_id), ui.ctx());
                 let tex = state.request_image(&b.cover, ui.ctx());
                 let (card_rect, card_resp) =
                     ui.allocate_exact_size(vec2(card_w, card_total_h), Sense::click());
-                let card_id = Id::new(("yt-bangumi-card", b.season_id));
+                let card_id = ui.make_persistent_id(("yt-bangumi-card", item_idx, b.season_id));
                 let hov_t = spring(
                     ui.ctx(),
                     card_id.with("hov"),
@@ -2826,11 +2829,14 @@ pub fn render_image_viewer_overlay(
     state: &mut AppState,
     ctx: &egui::Context,
     tokens: &Md3Tokens,
+    is_player_vp: bool,
 ) {
-    let want_open = state.image_viewer.open && !state.image_viewer.urls.is_empty();
+    let want_open = state.image_viewer.open
+        && !state.image_viewer.urls.is_empty()
+        && state.image_viewer.in_player_viewport == is_player_vp;
     let open_t = spring(
         ctx,
-        Id::new("bili-img-lightbox-open"),
+        Id::new(("bili-img-lightbox-open", is_player_vp)),
         if want_open { 1.0 } else { 0.0 },
         SpringSpec { damping: 0.92, stiffness: 300.0 },
     )
@@ -2876,7 +2882,7 @@ pub fn render_image_viewer_overlay(
     let alpha_u8 = (open_t * 255.0).round().clamp(0.0, 255.0) as u8;
     let scrim_a = (open_t * 214.0).round().clamp(0.0, 255.0) as u8;
 
-    Area::new(Id::new("bili_image_lightbox_overlay"))
+    Area::new(Id::new(("bili_image_lightbox_overlay", is_player_vp)))
         .order(Order::Tooltip)
         .constrain(false)
         .interactable(want_open)
@@ -2936,7 +2942,7 @@ pub fn render_image_viewer_overlay(
                 crate::theme::draw_m3_polygon_loader(
                     ctx,
                     ui.painter(),
-                    Id::new("lightbox-loader"),
+                    Id::new(("lightbox-loader", is_player_vp)),
                     screen.center(),
                     16.0,
                     ctx.input(|i| i.time as f32),
@@ -2973,7 +2979,7 @@ pub fn render_image_viewer_overlay(
             // Left / Right Prev & Next circular arrows for multi-image galleries
             if total > 1 {
                 let left_r = Rect::from_center_size(pos2(screen.left() + 44.0, screen.center().y), vec2(44.0, 44.0));
-                let l_resp = ui.interact(left_r, Id::new("lightbox_prev"), Sense::click());
+                let l_resp = ui.interact(left_r, Id::new(("lightbox_prev", is_player_vp)), Sense::click());
                 let l_bg_a = ((if l_resp.hovered() { 195.0 } else { 135.0 }) * open_t).round() as u8;
                 ui.painter().circle_filled(left_r.center(), 22.0, Color32::from_black_alpha(l_bg_a));
                 draw_m3_icon(ui.painter(), left_r.center(), M3Icon::Prev, Color32::from_white_alpha(alpha_u8), 18.0);
@@ -2982,7 +2988,7 @@ pub fn render_image_viewer_overlay(
                 }
 
                 let right_r = Rect::from_center_size(pos2(screen.right() - 44.0, screen.center().y), vec2(44.0, 44.0));
-                let r_resp = ui.interact(right_r, Id::new("lightbox_next"), Sense::click());
+                let r_resp = ui.interact(right_r, Id::new(("lightbox_next", is_player_vp)), Sense::click());
                 let r_bg_a = ((if r_resp.hovered() { 195.0 } else { 135.0 }) * open_t).round() as u8;
                 ui.painter().circle_filled(right_r.center(), 22.0, Color32::from_black_alpha(r_bg_a));
                 draw_m3_icon(ui.painter(), right_r.center(), M3Icon::Next, Color32::from_white_alpha(alpha_u8), 18.0);

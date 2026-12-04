@@ -135,6 +135,8 @@ pub struct ImageViewerState {
     pub index: usize,
     pub zoom: f32,
     pub pan: egui::Vec2,
+    /// Whether this lightbox belongs to the independent Player viewport (`true`) or Main window (`false`).
+    pub in_player_viewport: bool,
 }
 
 impl Default for ImageViewerState {
@@ -145,7 +147,68 @@ impl Default for ImageViewerState {
             index: 0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
+            in_player_viewport: false,
         }
+    }
+}
+
+fn merge_dedup_videos(target: &mut Vec<VideoItem>, incoming: Vec<VideoItem>, reset: bool) {
+    if reset {
+        target.clear();
+    }
+    let mut seen_aids: HashSet<i64> = target.iter().map(|v| v.aid).filter(|&a| a > 0).collect();
+    let mut seen_bvids: HashSet<String> = target
+        .iter()
+        .filter(|v| !v.bvid.is_empty())
+        .map(|v| v.bvid.clone())
+        .collect();
+    for it in incoming {
+        if it.aid > 0 && !seen_aids.insert(it.aid) {
+            continue;
+        }
+        if !it.bvid.is_empty() && !seen_bvids.insert(it.bvid.clone()) {
+            continue;
+        }
+        target.push(it);
+    }
+}
+
+fn merge_dedup_live_rooms(target: &mut Vec<LiveRoomItem>, incoming: Vec<LiveRoomItem>, reset: bool) {
+    if reset {
+        target.clear();
+    }
+    let mut seen: HashSet<i64> = target.iter().map(|r| r.room_id).filter(|&id| id > 0).collect();
+    for r in incoming {
+        if r.room_id > 0 && !seen.insert(r.room_id) {
+            continue;
+        }
+        target.push(r);
+    }
+}
+
+fn merge_dedup_bangumis(target: &mut Vec<BangumiItem>, incoming: Vec<BangumiItem>, reset: bool) {
+    if reset {
+        target.clear();
+    }
+    let mut seen: HashSet<i64> = target.iter().map(|b| b.season_id).filter(|&id| id > 0).collect();
+    for b in incoming {
+        if b.season_id > 0 && !seen.insert(b.season_id) {
+            continue;
+        }
+        target.push(b);
+    }
+}
+
+fn merge_dedup_comments(target: &mut Vec<CommentItem>, incoming: Vec<CommentItem>, reset: bool) {
+    if reset {
+        target.clear();
+    }
+    let mut seen: HashSet<i64> = target.iter().map(|c| c.rpid).filter(|&id| id > 0).collect();
+    for c in incoming {
+        if c.rpid > 0 && !seen.insert(c.rpid) {
+            continue;
+        }
+        target.push(c);
     }
 }
 
@@ -1359,8 +1422,19 @@ impl AppState {
         });
     }
 
-    /// Open the native in-app Lightbox Image Viewer on a gallery of image URLs.
+    /// Open the native in-app Lightbox Image Viewer on a gallery of image URLs (Main window).
     pub fn open_image_viewer(&mut self, urls: Vec<String>, index: usize) {
+        self.open_image_viewer_in(urls, index, false);
+    }
+
+    /// Open the native in-app Lightbox Image Viewer inside the triggering viewport
+    /// (`in_player_viewport = true` for Player window, `false` for Main window).
+    pub fn open_image_viewer_in(
+        &mut self,
+        urls: Vec<String>,
+        index: usize,
+        in_player_viewport: bool,
+    ) {
         if urls.is_empty() {
             return;
         }
@@ -1371,6 +1445,7 @@ impl AppState {
             index: idx,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
+            in_player_viewport,
         };
     }
 
@@ -1857,21 +1932,7 @@ impl AppState {
                 },
                 AppEvt::RecommendLoaded { items, reset, app_idx } => {
                     self.loading_more_recommend = false;
-                    if reset {
-                        self.recommend_items = items;
-                    } else {
-                        let existing: HashSet<i64> = self
-                            .recommend_items
-                            .iter()
-                            .map(|v| v.aid)
-                            .filter(|&a| a > 0)
-                            .collect();
-                        for it in items {
-                            if it.aid <= 0 || !existing.contains(&it.aid) {
-                                self.recommend_items.push(it);
-                            }
-                        }
-                    }
+                    merge_dedup_videos(&mut self.recommend_items, items, reset);
                     self.recommend_fresh_idx += 1;
                     if app_idx > 0 {
                         self.recommend_app_idx = app_idx;
@@ -1879,54 +1940,41 @@ impl AppState {
                 }
                 AppEvt::PopularLoaded { items, reset } => {
                     self.loading_more_popular = false;
+                    merge_dedup_videos(&mut self.popular_items, items, reset);
                     if reset {
-                        self.popular_items = items;
                         self.popular_page = 2;
                     } else {
-                        let existing: HashSet<i64> = self.popular_items.iter().map(|v| v.aid).collect();
-                        for it in items {
-                            if it.aid <= 0 || !existing.contains(&it.aid) {
-                                self.popular_items.push(it);
-                            }
-                        }
                         self.popular_page += 1;
                     }
                 }
                 AppEvt::LiveHomeLoaded { rooms, following, reset } => {
                     self.loading_more_live = false;
                     if !following.is_empty() || reset {
-                        self.live_following_rooms = following;
+                        merge_dedup_live_rooms(&mut self.live_following_rooms, following, true);
                     }
+                    merge_dedup_live_rooms(&mut self.live_rooms, rooms, reset);
                     if reset {
-                        self.live_rooms = rooms;
                         self.live_page = 2;
                     } else {
-                        let existing: HashSet<i64> = self.live_rooms.iter().map(|r| r.room_id).collect();
-                        for r in rooms {
-                            if !existing.contains(&r.room_id) {
-                                self.live_rooms.push(r);
-                            }
-                        }
                         self.live_page += 1;
                     }
                 }
                 AppEvt::LiveAreasLoaded(areas) => self.live_areas = areas,
                 AppEvt::CinemaLoaded { movies, tv, doc, variety } => {
-                    self.cinema_movies = movies;
-                    self.cinema_tv = tv;
-                    self.cinema_doc = doc;
-                    self.cinema_variety = variety;
+                    merge_dedup_bangumis(&mut self.cinema_movies, movies, true);
+                    merge_dedup_bangumis(&mut self.cinema_tv, tv, true);
+                    merge_dedup_bangumis(&mut self.cinema_doc, doc, true);
+                    merge_dedup_bangumis(&mut self.cinema_variety, variety, true);
                 }
                 AppEvt::BangumiHomeLoaded { followed, index } => {
-                    self.bangumi_followed = followed;
-                    self.bangumi_index = index;
+                    merge_dedup_bangumis(&mut self.bangumi_followed, followed, true);
+                    merge_dedup_bangumis(&mut self.bangumi_index, index, true);
                 }
                 AppEvt::RegionLoaded { items, reset } => {
+                    merge_dedup_videos(&mut self.region_items, items, reset);
                     if reset {
-                        self.region_items = items;
                         self.region_display_id = 2;
                     } else {
-                        self.region_items.extend(items);
                         self.region_display_id += 1;
                     }
                 }
@@ -2007,32 +2055,29 @@ impl AppState {
                 AppEvt::SearchVideoLoaded { items, total, reset } => {
                     self.loading_more_search = false;
                     self.search_total = total;
+                    merge_dedup_videos(&mut self.search_videos, items, reset);
                     if reset {
-                        self.search_videos = items;
                         self.search_page = 2;
                     } else {
-                        self.search_videos.extend(items);
                         self.search_page += 1;
                     }
                 }
                 AppEvt::SearchLiveLoaded { items, total, reset } => {
                     self.loading_more_search = false;
                     self.search_total = total;
+                    merge_dedup_live_rooms(&mut self.search_lives, items, reset);
                     if reset {
-                        self.search_lives = items;
                         self.search_page = 2;
                     } else {
-                        self.search_lives.extend(items);
                         self.search_page += 1;
                     }
                 }
                 AppEvt::SearchBangumiLoaded { items, reset } => {
                     self.loading_more_search = false;
+                    merge_dedup_bangumis(&mut self.search_bangumis, items, reset);
                     if reset {
-                        self.search_bangumis = items;
                         self.search_page = 2;
                     } else {
-                        self.search_bangumis.extend(items);
                         self.search_page += 1;
                     }
                 }
@@ -2368,7 +2413,7 @@ impl AppState {
                         if reset {
                             let mut all = page.top_comments;
                             all.extend(page.replies);
-                            self.player.comments = all;
+                            merge_dedup_comments(&mut self.player.comments, all, true);
                             self.player.expanded_replies.clear();
                             self.player.expanded_comment_texts.clear();
                             self.player.loading_replies.clear();
@@ -2377,13 +2422,7 @@ impl AppState {
                             self.player.inline_reply_target = None;
                             self.player.inline_reply_input.clear();
                         } else {
-                            let existing: HashSet<i64> =
-                                self.player.comments.iter().map(|c| c.rpid).collect();
-                            for r in page.replies {
-                                if !existing.contains(&r.rpid) {
-                                    self.player.comments.push(r);
-                                }
-                            }
+                            merge_dedup_comments(&mut self.player.comments, page.replies, false);
                         }
                     }
                     CommentTarget::Dynamic => {
@@ -2400,7 +2439,7 @@ impl AppState {
                         if reset {
                             let mut all = page.top_comments;
                             all.extend(page.replies);
-                            self.dyn_comments.comments = all;
+                            merge_dedup_comments(&mut self.dyn_comments.comments, all, true);
                             self.dyn_comments.expanded_replies.clear();
                             self.dyn_comments.expanded_comment_texts.clear();
                             self.dyn_comments.loading_replies.clear();
@@ -2409,13 +2448,7 @@ impl AppState {
                             self.dyn_comments.inline_reply_target = None;
                             self.dyn_comments.inline_reply_input.clear();
                         } else {
-                            let existing: HashSet<i64> =
-                                self.dyn_comments.comments.iter().map(|c| c.rpid).collect();
-                            for r in page.replies {
-                                if !existing.contains(&r.rpid) {
-                                    self.dyn_comments.comments.push(r);
-                                }
-                            }
+                            merge_dedup_comments(&mut self.dyn_comments.comments, page.replies, false);
                         }
                     }
                 },
