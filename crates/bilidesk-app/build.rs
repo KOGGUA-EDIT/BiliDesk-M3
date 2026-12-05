@@ -5,6 +5,32 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=../../libs/libmpv-2.dll");
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/shaders");
+
+    // Ship the bundled shader plugin seeds next to the executable (handy as a template for
+    // hand-written plugins). The app itself seeds them from embedded copies on first run.
+    if let Ok(out_dir) = env::var("OUT_DIR") {
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+        let src_dir = manifest_dir.join("assets").join("shaders");
+        if src_dir.is_dir() {
+            if let Some(target_profile_dir) = PathBuf::from(out_dir)
+                .ancestors()
+                .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+                .and_then(|p| p.parent())
+            {
+                let dst_dir = target_profile_dir.join("plugins-seed");
+                let _ = fs::create_dir_all(&dst_dir);
+                if let Ok(rd) = fs::read_dir(&src_dir) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_file() {
+                            let _ = fs::copy(&p, dst_dir.join(e.file_name()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[cfg(windows)]
     {

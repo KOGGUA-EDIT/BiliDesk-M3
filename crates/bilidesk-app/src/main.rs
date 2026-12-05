@@ -258,11 +258,17 @@ impl eframe::App for BiliDeskApp {
             handle_frameless_resize(ctx, win_rect, is_maximized);
         }
 
+        // 单窗口模式下播放器占满主窗口，跳过主界面渲染以避免重复 CentralPanel / 侧栏冲突
+        let inline_player_active =
+            self.state.settings.single_window_mode && self.state.player.window_open;
+
         if !reveal_ui {
             // Keep outside of the 216x216 expanding splash card 100% transparent over desktop!
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |_ui| {});
+        } else if inline_player_active {
+            // 播放器会在下方 render_player_inline 中自行绘制 CentralPanel
         } else {
             let hide_rail_logo = !self.splash_done;
             ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
@@ -333,8 +339,12 @@ impl eframe::App for BiliDeskApp {
             }
         }
 
-        // Independent player viewport
-        ui::player::render_player_viewport(&mut self.state, ctx, &tokens, &self.video_renderer);
+        // Independent player viewport (or in-main-window player when single-window mode is on)
+        if self.state.settings.single_window_mode {
+            ui::player::render_player_inline(&mut self.state, ctx, &tokens, &self.video_renderer);
+        } else {
+            ui::player::render_player_viewport(&mut self.state, ctx, &tokens, &self.video_renderer);
+        }
     }
 
     fn on_exit(&mut self) {

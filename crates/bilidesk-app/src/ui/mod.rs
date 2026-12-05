@@ -111,7 +111,7 @@ pub fn render_main_window(
     egui::SidePanel::left("bili_nav_rail")
         .resizable(false)
         .show_separator_line(false)
-        .exact_width(76.0)
+        .exact_width(68.0)
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface_container_low)
@@ -140,7 +140,8 @@ pub fn render_main_window(
                 }
 
                 // Push the 4 core nav items down to match original BiliDesk centered-left rhythm
-                let spacer = ((total_h - 44.0 - 240.0) * 0.42).max(28.0);
+                // (4 icon-only items: 4 * 48 + 3 * 8 = 216)
+                let spacer = ((total_h - 44.0 - 216.0) * 0.42).max(28.0);
                 ui.add_space(spacer);
 
                 let mut rail_cur = match state.page {
@@ -154,6 +155,7 @@ pub fn render_main_window(
                     PageKey::Settings => RailDest::Settings,
                     _ => RailDest::Home,
                 };
+                // 导航栏为图标-only：第三项文字只作为悬停 Tooltip 使用
                 let rail_items = [
                     (RailDest::Home, RailIcon::Home, "首页"),
                     (RailDest::Dynamic, RailIcon::Dynamic, "动态"),

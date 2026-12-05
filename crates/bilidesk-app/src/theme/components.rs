@@ -12,8 +12,7 @@ use egui::{
 use super::motion::{SpringSpec, lerp_color, spring, spring_with_velocity};
 use super::tokens::{
     Md3Tokens, SHAPE_MD, SHAPE_SM, SPACE_2, STATE_FOCUS, STATE_HOVER, STATE_PRESS,
-    TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_LABEL_LARGE, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
-    font_medium,
+    TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_LABEL_LARGE, TYPE_LABEL_MEDIUM, font_medium,
 };
 
 /// Material Design 3 expanding circular click ripple (expands outward while fading opacity to 0).
@@ -1179,7 +1178,13 @@ pub fn draw_search_icon(painter: &Painter, center: Pos2, color: Color32) {
     painter.line_segment([pos2(c.x + 3.9, c.y + 3.9), pos2(c.x + 7.6, c.y + 7.6)], s);
 }
 
+/// Icon-only nav rail item geometry (no text labels -> narrower rail).
+const RAIL_ITEM: f32 = 48.0;
+const RAIL_GAP: f32 = 8.0;
+const RAIL_RADIUS: u8 = 16;
+
 /// M3 Navigation Rail with a single bouncy vertical sliding pill indicator (4-layer paint order).
+/// Items are icon-only; the third tuple element (label) is used as the hover Tooltip text.
 pub fn m3_nav_rail<T: Copy + PartialEq>(
     ui: &mut Ui,
     tokens: &Md3Tokens,
@@ -1191,8 +1196,10 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
     let mut responses = Vec::with_capacity(items.len());
     let mut changed = false;
 
-    for (i, &(val, _, _)) in items.iter().enumerate() {
-        let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 62.0), Sense::click());
+    for &(val, _, label) in items.iter() {
+        // 图标-only 导航项：48x48 圆角胶囊，文字标签改为悬停 Tooltip
+        let (rect, resp) = ui.allocate_exact_size(vec2(RAIL_ITEM, RAIL_ITEM), Sense::click());
+        let resp = resp.on_hover_text(label);
         if resp.clicked() {
             if *current != val {
                 *current = val;
@@ -1201,7 +1208,7 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
         }
         rects.push(rect);
         responses.push(resp);
-        ui.add_space(6.0);
+        ui.add_space(RAIL_GAP);
     }
 
     if rects.is_empty() {
@@ -1237,7 +1244,7 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
                 tokens.on_surface.b(),
                 (hov * 255.0).round() as u8,
             );
-            painter.rect_filled(*rect, CornerRadius::same(14), col);
+            painter.rect_filled(*rect, CornerRadius::same(RAIL_RADIUS), col);
         }
     }
 
@@ -1245,12 +1252,16 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
     let stretch = (vel_y.abs() * 0.012).clamp(0.0, 8.0);
     let pill_rect = Rect::from_center_size(
         pos2(rects[selected_idx].center().x, pill_y),
-        vec2((56.0 - stretch * 0.25).max(48.0), 60.0 + stretch),
+        vec2(
+            (RAIL_ITEM - stretch * 0.25).max(RAIL_ITEM - 8.0),
+            RAIL_ITEM + stretch,
+        ),
     );
-    painter.rect_filled(pill_rect, CornerRadius::same(14), tokens.primary_container);
+    painter.rect_filled(pill_rect, CornerRadius::same(RAIL_RADIUS), tokens.primary_container);
 
-    // Layer 4: crisp icons & labels + rounded ripple (symmetrical top/bottom breathing margin!)
-    for (i, (&(val, icon, label), rect)) in items.iter().zip(rects.iter()).enumerate() {
+    // Layer 4: crisp icons (no text labels — names are shown via hover Tooltip)
+    // + rounded ripple (symmetrical top/bottom breathing margin!)
+    for (i, (&(val, icon, _), rect)) in items.iter().zip(rects.iter()).enumerate() {
         let selected = val == *current;
         let sel_fx = spring(
             &ctx,
@@ -1260,14 +1271,7 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
         );
         let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
         let cutout = lerp_color(tokens.surface_container_low, tokens.primary_container, sel_fx);
-        draw_rail_icon(painter, pos2(rect.center().x, rect.center().y - 9.5), icon, fg, cutout, selected);
-        painter.text(
-            pos2(rect.center().x, rect.center().y + 15.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::new(TYPE_LABEL_SMALL, font_medium()),
-            fg,
-        );
+        draw_rail_icon(painter, rect.center(), icon, fg, cutout, selected);
     }
 
     changed
@@ -2653,6 +2657,72 @@ pub struct ExtractedHighlight {
     pub payload: String,
 }
 
+/// 清洗候选标题：去掉首尾空白与前导符号，长度必须短且不含 URL。
+fn clean_link_caption(raw: &str) -> Option<String> {
+    let mut t = raw.trim();
+    // 循环剥掉前导符号与空白（处理 "- 【官网】" 这类多层前缀）
+    loop {
+        let t2 = t
+            .trim_start_matches(|c: char| {
+                matches!(c, '-' | '•' | '*' | '·' | '【' | '[' | '「' | '>' | '#' | '~' | '+' | '|' | '(' | '（')
+            })
+            .trim();
+        if t2 == t {
+            break;
+        }
+        t = t2;
+    }
+    let t = t
+        .trim_end_matches(|c: char| matches!(c, '】' | ']' | '」' | ':' | '：' | '-' | ' '))
+        .trim();
+    if t.is_empty() {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("http") || lower.contains("www.") || lower.contains("b23.tv")
+    {
+        return None;
+    }
+    if t.chars().count() > 20 {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+/// 回溯提取 URL 之前同一行（或紧邻上一行）冒号前的短标题，作为链接胶囊的前置标签。
+/// 规则保守：同一行取最后一个冒号前的片段（冒号与 URL 之间只能是空白或极短连接词），
+/// 取不到则看紧邻上一行（该行不得含 URL、长度需合理）；都取不到则不加标签。
+fn extract_link_caption(text: &str, url_start: usize) -> Option<String> {
+    let prefix = &text[..url_start.min(text.len())];
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let same_line = &prefix[line_start..];
+
+    if let Some(ci) = same_line.rfind(|c: char| c == ':' || c == '：') {
+        let colon_len = same_line[ci..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let head = &same_line[..ci];
+        let between = same_line[ci + colon_len..].trim();
+        // 冒号后到 URL 之间只允许空白或极短连接词，避免误取远处的冒号
+        if between.chars().count() <= 4 {
+            if let Some(cap) = clean_link_caption(head) {
+                return Some(cap);
+            }
+        }
+    }
+
+    if line_start == 0 {
+        return None;
+    }
+    let prev_end = line_start - 1;
+    let prev_start = text[..prev_end].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prev_line = &text[prev_start..prev_end];
+    let lower = prev_line.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("http") || lower.contains("www.") || lower.contains("b23.tv")
+    {
+        return None;
+    }
+    clean_link_caption(prev_line)
+}
+
 /// Extract URLs, BV video IDs, phone numbers, emails/WeChat/QQ contacts, and `【重点】` callouts
 /// from video descriptions or comments so they can be shown in dedicated callout boxes.
 pub fn extract_text_highlights(text: &str) -> Vec<ExtractedHighlight> {
@@ -2693,11 +2763,22 @@ pub fn extract_text_highlights(text: &str) -> Vec<ExtractedHighlight> {
         } else {
             format!("https://{}", raw)
         };
-        if seen.insert(full.clone()) {
+        // 回溯提取「标题：链接」结构里的前置标题，显示在链接胶囊最前面
+        let caption = extract_link_caption(text, m.start());
+        let display = match &caption {
+            Some(cap) => format!("{} \u{00B7} {}", cap, raw),
+            None => raw.to_string(),
+        };
+        // 同一个链接重复出现时标签各自独立提取 -> 以 (URL, 标签) 组合去重
+        let dedup_key = match &caption {
+            Some(cap) => format!("{}|{}", full, cap),
+            None => full.clone(),
+        };
+        if seen.insert(dedup_key) {
             out.push(ExtractedHighlight {
                 kind: HighlightKind::Link,
                 label: "链接",
-                display: raw.to_string(),
+                display,
                 payload: full,
             });
         }
@@ -2770,7 +2851,8 @@ pub fn extract_text_highlights(text: &str) -> Vec<ExtractedHighlight> {
         }
     }
 
-    out.truncate(6);
+    // 上限从 6 提到 12：简介里链接常常很多，截断会让后面的「标题 · 链接」标签丢失
+    out.truncate(12);
     out
 }
 

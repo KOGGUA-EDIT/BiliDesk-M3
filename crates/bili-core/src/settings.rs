@@ -146,6 +146,9 @@ pub struct AppSettings {
     pub show_related_videos: bool,
     pub auto_play_next: bool,
     pub remember_player_window_size: bool,
+    /// 在主窗口内播放视频，不弹出独立播放器窗口（默认 false，保持现有独立双窗口行为）
+    #[serde(default)]
+    pub single_window_mode: bool,
     pub subtitle_enabled: bool,
     pub subtitle_lan: String,
     pub subtitle_font_percent: u32,
@@ -219,6 +222,7 @@ impl Default for AppSettings {
             show_related_videos: true,
             auto_play_next: true,
             remember_player_window_size: true,
+            single_window_mode: false,
             subtitle_enabled: false,
             subtitle_lan: String::new(),
             subtitle_font_percent: 100,

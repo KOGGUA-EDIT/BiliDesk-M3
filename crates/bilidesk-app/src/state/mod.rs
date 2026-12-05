@@ -813,7 +813,7 @@ pub struct AppState {
     pub center_follow_kw: String,
 
     // Settings
-    pub settings_tab: usize, // 0=通用, 1=播放, 2=快捷键, 3=数据管理, 4=关于
+    pub settings_tab: usize, // 0=外观, 1=播放, 2=弹幕, 3=字幕, 4=网络, 5=快捷键, 6=插件, 7=通用, 8=关于
     pub settings_search: String,
     pub new_block_up_input: String,
     pub new_block_title_input: String,

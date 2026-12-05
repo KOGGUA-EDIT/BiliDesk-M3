@@ -141,17 +141,35 @@ pub fn render_player_viewport(
             }
         }
 
-        let vp_maximized =
-            crate::platform::is_player_window_maximized()
-                || vp_ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let screen_rect = vp_ctx.screen_rect();
-        handle_frameless_resize(vp_ctx, screen_rect, vp_maximized || state.player.fullscreen);
+        player_window_body(vp_ctx, state, tokens, &vr_ref, window_alpha, false);
+    });
+}
 
-        // Paint synchronized rounded surface + multi-layer MD3 drop shadow on transparent Vulkan canvas
-        // (Windows DWM delayed drop shadow is disabled via DWMNCRP_DISABLED, so shadow & content move in 100% lockstep!)
-        let win_r: u8 = if vp_maximized || state.player.fullscreen { 0 } else { 14 };
-        let bg_painter = vp_ctx.layer_painter(LayerId::background());
-        if win_r > 0 {
+/// 播放器窗口主体（独立副窗口与「单窗口模式」主窗口内嵌渲染共用）。
+/// `inline == true` 时不绘制窗口阴影/圆角、不做无边框缩放、全屏改走主窗口 ViewportCommand，
+/// 并把标题栏换成主窗口内的简化顶栏（无窗口控制键、无拖拽）。
+fn player_window_body(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    tokens: &Md3Tokens,
+    vr_ref: &Arc<Mutex<VideoTextureRenderer>>,
+    window_alpha: f32,
+    inline: bool,
+) {
+    let vp_ctx = ctx;
+    let vp_maximized = !inline
+        && (crate::platform::is_player_window_maximized()
+            || ctx.input(|i| i.viewport().maximized.unwrap_or(false)));
+    let screen_rect = ctx.screen_rect();
+    if !inline {
+        handle_frameless_resize(ctx, screen_rect, vp_maximized || state.player.fullscreen);
+    }
+
+    // Paint synchronized rounded surface + multi-layer MD3 drop shadow on transparent Vulkan canvas
+    // (Windows DWM delayed drop shadow is disabled via DWMNCRP_DISABLED, so shadow & content move in 100% lockstep!)
+    let win_r: u8 = if inline || vp_maximized || state.player.fullscreen { 0 } else { 14 };
+    let bg_painter = ctx.layer_painter(LayerId::background());
+    if win_r > 0 && !inline {
             let base_a = if tokens.is_dark { 42.0 } else { 24.0 } * window_alpha.clamp(0.0, 1.0);
             for (i, expand) in [8.0_f32, 5.0, 2.5].iter().enumerate() {
                 let a = (base_a * (0.30 + i as f32 * 0.25)).round().clamp(0.0, 255.0) as u8;
@@ -197,10 +215,18 @@ pub fn render_player_viewport(
         }
 
         // Sync true borderless fullscreen (Win32 native on Windows, ViewportCommand on macOS/Linux)
-        #[cfg(target_os = "windows")]
-        crate::platform::set_player_window_fullscreen(state.player.fullscreen, tokens.is_dark);
-        #[cfg(not(target_os = "windows"))]
-        vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
+        // Inline (single-window) mode drives the MAIN window instead, so it always uses ViewportCommand.
+        if inline {
+            let want_fs = state.player.fullscreen;
+            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) != want_fs {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(want_fs));
+            }
+        } else {
+            #[cfg(target_os = "windows")]
+            crate::platform::set_player_window_fullscreen(state.player.fullscreen, tokens.is_dark);
+            #[cfg(not(target_os = "windows"))]
+            vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
+        }
 
         // Keyboard shortcuts inside player viewport
         if !state.player.closing {
@@ -228,7 +254,146 @@ pub fn render_player_viewport(
         };
 
         // Custom Frameless M3 Player Title Bar (Monet cat logo + Home button + history + window controls)
-        if !state.player.fullscreen && !state.player.mini_window {
+        if inline {
+            if !state.player.fullscreen {
+                let bar_fill = Color32::from_rgba_unmultiplied(
+                    tokens.surface_container_low.r(),
+                    tokens.surface_container_low.g(),
+                    tokens.surface_container_low.b(),
+                    (window_alpha * 255.0).round() as u8,
+                );
+                egui::TopBottomPanel::top("player_inline_top_bar")
+                    .show_separator_line(false)
+                    .exact_height(48.0)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(bar_fill)
+                            .inner_margin(egui::Margin::symmetric(12, 5)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.set_opacity(window_alpha);
+                        let bar_rect = ui.max_rect();
+                        // 主窗口无边框标题栏：整条可拖拽，双击最大化
+                        let drag_rect = Rect::from_min_max(
+                            bar_rect.min,
+                            Pos2::new((bar_rect.right() - 260.0).max(bar_rect.left()), bar_rect.bottom()),
+                        );
+                        let drag_resp = ui.interact(
+                            drag_rect,
+                            egui::Id::new("player-inline-title-drag"),
+                            Sense::click_and_drag(),
+                        );
+                        let main_maximized = crate::platform::is_main_window_maximized()
+                            || ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        if drag_resp.double_clicked() {
+                            #[cfg(target_os = "windows")]
+                            crate::platform::toggle_main_window_maximize(tokens.is_dark);
+                            #[cfg(not(target_os = "windows"))]
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!main_maximized));
+                        } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+
+                        ui.horizontal_centered(|ui| {
+                            // 返回按钮：关闭播放并回到主窗口原页面
+                            if m3_icon_button(ui, tokens, M3Icon::Prev, false, 30.0, "返回 (Esc)").clicked()
+                            {
+                                begin_close_player_window(state);
+                            }
+                            ui.add_space(6.0);
+
+                            // Prev / Next history vector icon buttons (Alt+Left / Alt+Right)
+                            ui.add_enabled_ui(state.player.history_stack.can_back(), |ui| {
+                                if m3_icon_button(ui, tokens, M3Icon::Prev, false, 30.0, "上一部 (Alt+←)").clicked()
+                                {
+                                    if let Some(t) = state.player.history_stack.back() {
+                                        navigate_player_target(state, t);
+                                    }
+                                }
+                            });
+                            ui.add_enabled_ui(state.player.history_stack.can_forward(), |ui| {
+                                if m3_icon_button(ui, tokens, M3Icon::Next, false, 30.0, "下一部 (Alt+→)").clicked()
+                                {
+                                    if let Some(t) = state.player.history_stack.forward() {
+                                        navigate_player_target(state, t);
+                                    }
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            let cur_title = match state.player.kind {
+                                PlayerKind::Video => state
+                                    .player
+                                    .detail
+                                    .as_ref()
+                                    .map(|d| d.title.as_str())
+                                    .unwrap_or("加载中..."),
+                                PlayerKind::Live => state
+                                    .player
+                                    .live_room
+                                    .as_ref()
+                                    .map(|r| r.title.as_str())
+                                    .unwrap_or("直播间"),
+                                _ => "本地视频",
+                            };
+                            let short: String = cur_title.chars().take(42).collect();
+                            ui.label(
+                                RichText::new(short)
+                                    .font(FontId::new(14.0, font_medium()))
+                                    .color(tokens.on_surface),
+                            );
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // 主窗口窗口控制键（单窗口模式下播放器占据主窗口）
+                                match draw_window_controls(ui, tokens, main_maximized, "main-inline") {
+                                    WindowChromeAction::Minimize => {
+                                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                    }
+                                    WindowChromeAction::ToggleMaximize => {
+                                        #[cfg(target_os = "windows")]
+                                        crate::platform::toggle_main_window_maximize(tokens.is_dark);
+                                        #[cfg(not(target_os = "windows"))]
+                                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!main_maximized));
+                                    }
+                                    WindowChromeAction::Close => {
+                                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                                    }
+                                    WindowChromeAction::None => {}
+                                }
+                                ui.add_space(6.0);
+                                if m3_icon_button(
+                                    ui,
+                                    tokens,
+                                    M3Icon::FillWindow,
+                                    state.player.fill_window,
+                                    32.0,
+                                    "铺满窗口 (右键画面)",
+                                )
+                                .clicked()
+                                {
+                                    state.player.fill_window = !state.player.fill_window;
+                                }
+                                if state.player.kind == PlayerKind::Video
+                                    && m3_icon_button(
+                                        ui,
+                                        tokens,
+                                        M3Icon::Headphones,
+                                        state.player.listen_mode,
+                                        32.0,
+                                        "听视频模式",
+                                    )
+                                    .clicked()
+                                {
+                                    state.player.listen_mode = !state.player.listen_mode;
+                                    if let Some(mpv) = &state.mpv {
+                                        let _ = mpv.set_audio_only(state.player.listen_mode);
+                                    }
+                                }
+                            });
+                        });
+                    });
+            }
+        } else if !state.player.fullscreen && !state.player.mini_window {
             let bar_fill = Color32::from_rgba_unmultiplied(
                 tokens.surface_container_low.r(),
                 tokens.surface_container_low.g(),
@@ -440,9 +605,9 @@ pub fn render_player_viewport(
                         se: bottom_right_r,
                     }),
             )
-            .show(vp_ctx, |ui| {
+            .show(ctx, |ui| {
                 ui.set_opacity(window_alpha);
-                render_video_stage(state, ui, tokens, &vr_ref, window_alpha, win_r, bottom_right_r);
+                render_video_stage(state, ui, tokens, vr_ref, window_alpha, win_r, bottom_right_r);
             });
 
         // Interactive draggable vertical splitter between Video Stage and Info/Comments Panel!
@@ -535,7 +700,64 @@ pub fn render_player_viewport(
                 vp_ctx.request_repaint();
             }
         }
-    });
+}
+
+/// 「单窗口模式」：不创建独立副窗口，直接把播放器渲染进主窗口（覆盖主窗口内容区）。
+pub fn render_player_inline(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    tokens: &Md3Tokens,
+    video_renderer: &Arc<Mutex<VideoTextureRenderer>>,
+) {
+    if !state.player.window_open {
+        // 离开单窗口模式后确保主窗口已退出全屏
+        if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        return;
+    }
+
+    // 单窗口模式下小窗置顶没有意义，强制关闭
+    if state.player.mini_window {
+        state.player.mini_window = false;
+    }
+
+    tokens.apply(ctx);
+    crate::theme::sanitize_ime_events(ctx);
+
+    // 复用与独立窗口一致的开合动画 alpha
+    let mut window_alpha = 1.0_f32;
+    if state.player.closing {
+        let elapsed = state
+            .player
+            .close_started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.2);
+        let dur = 0.18_f32;
+        if elapsed >= dur {
+            finalize_close_player_window(state);
+            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            }
+            return;
+        }
+        let p = (elapsed / dur).clamp(0.0, 1.0);
+        window_alpha = (1.0 - p).powf(1.5);
+        ctx.request_repaint();
+    } else if let Some(opened_at) = state.player.open_started {
+        let elapsed = opened_at.elapsed().as_secs_f32();
+        let dur = 0.20_f32;
+        if elapsed < dur {
+            let p = (elapsed / dur).clamp(0.0, 1.0);
+            window_alpha = 1.0 - (1.0 - p).powi(3);
+            ctx.request_repaint();
+        } else {
+            state.player.open_started = None;
+        }
+    }
+
+    // 快捷键与播放策略 tick 已在 player_window_body 内统一处理，此处不重复调用
+    player_window_body(ctx, state, tokens, video_renderer, window_alpha, true);
 }
 
 fn render_video_stage(
@@ -953,32 +1175,8 @@ fn render_video_stage(
         }
     }
 
-    // Bottom-center Subtitle Overlay
-    if state.settings.subtitle_enabled && !state.player.subtitle_cues.is_empty() {
-        let t = mpv_state.position + state.player.subtitle_delay_sec;
-        if let Some(cue) = state
-            .player
-            .subtitle_cues
-            .iter()
-            .find(|c| t >= c.from_sec && t <= c.to_sec)
-        {
-            let font_sz = (20.0 * (state.settings.subtitle_font_percent as f32 / 100.0)).clamp(14.0, 42.0);
-            let painter = ui.painter().with_clip_rect(video_rect);
-            let galley = painter.layout(
-                cue.content.clone(),
-                FontId::proportional(font_sz),
-                Color32::WHITE,
-                video_rect.width() * 0.85,
-            );
-            let pos = Pos2::new(
-                video_rect.center().x - galley.size().x * 0.5,
-                video_rect.max.y - galley.size().y - 18.0,
-            );
-            let bg = Rect::from_min_size(pos - Vec2::new(10.0, 4.0), galley.size() + Vec2::new(20.0, 8.0));
-            painter.rect_filled(bg, 8.0, Color32::from_black_alpha(175));
-            painter.galley(pos, galley, Color32::WHITE);
-        }
-    }
+    // NOTE: Subtitle overlay is drawn later (after the control-bar alpha spring is known),
+    // so that in fullscreen it can lift above the floating control bar instead of hiding behind it.
 
     // SponsorBlock Undo Toast
     if let Some((seg, until)) = state.player.undo_sponsor_toast.clone() {
@@ -1113,6 +1311,42 @@ fn render_video_stage(
     }
 
     let eff_ctrl_alpha = (ctrl_alpha * window_alpha).clamp(0.0, 1.0);
+
+    // Bottom-center Subtitle Overlay
+    // In fullscreen the control bar floats over the bottom of the video, so the subtitle
+    // baseline lifts by the control bar height (scaled by the same alpha spring) to stay visible.
+    if state.settings.subtitle_enabled && !state.player.subtitle_cues.is_empty() {
+        let t = mpv_state.position + state.player.subtitle_delay_sec;
+        if let Some(cue) = state
+            .player
+            .subtitle_cues
+            .iter()
+            .find(|c| t >= c.from_sec && t <= c.to_sec)
+        {
+            let font_sz = (20.0 * (state.settings.subtitle_font_percent as f32 / 100.0)).clamp(14.0, 42.0);
+            let painter = ui.painter().with_clip_rect(video_rect);
+            let galley = painter.layout(
+                cue.content.clone(),
+                FontId::proportional(font_sz),
+                Color32::WHITE,
+                video_rect.width() * 0.85,
+            );
+            let lift = if state.player.fullscreen {
+                ctrl_alpha.clamp(0.0, 1.0) * (ctrl_h + 14.0)
+            } else {
+                0.0
+            };
+            let base_y = video_rect.max.y - galley.size().y - 18.0 - lift;
+            let pos = Pos2::new(
+                video_rect.center().x - galley.size().x * 0.5,
+                base_y.max(video_rect.min.y + 8.0),
+            );
+            let bg = Rect::from_min_size(pos - Vec2::new(10.0, 4.0), galley.size() + Vec2::new(20.0, 8.0));
+            painter.rect_filled(bg, 8.0, Color32::from_black_alpha(175));
+            painter.galley(pos, galley, Color32::WHITE);
+        }
+    }
+
     if eff_ctrl_alpha > 0.01 {
         let base_a = if state.player.fullscreen { 215.0 } else { 255.0 };
         let bg_a = (eff_ctrl_alpha * base_a).round().clamp(0.0, 255.0) as u8;
@@ -1661,6 +1895,15 @@ fn render_control_popups(
                     .color(tokens.primary),
             );
             ui.add_space(3.0);
+            // 只有磁盘上真实存在且启用的 AI 插件档位才显示（插件化后可被用户删除/禁用）
+            let ai_modes = crate::video::super_res::available_ai_modes();
+            // 当前选中的 AI 档位若插件已被删除/禁用，自动回退到关闭
+            if state.settings.super_resolution_mode.is_ai()
+                && !ai_modes.contains(&state.settings.super_resolution_mode)
+            {
+                state.settings.super_resolution_mode = SuperResolutionMode::Off;
+                sr_changed = true;
+            }
             for (mode, title, desc) in [
                 (
                     SuperResolutionMode::AiFsrcnnx,
@@ -1673,6 +1916,9 @@ fn render_control_popups(
                     "9层真实训练 DenseNet-CReLU CNN + Depth-to-Space 2x (番剧/二次元强烈推荐)",
                 ),
             ] {
+                if !ai_modes.contains(&mode) {
+                    continue;
+                }
                 let active = state.settings.super_resolution_mode == mode;
                 let resp = m3_button(
                     ui,
@@ -1685,6 +1931,14 @@ fn render_control_popups(
                     state.settings.super_resolution_mode = mode;
                     sr_changed = true;
                 }
+                ui.add_space(3.0);
+            }
+            if ai_modes.is_empty() {
+                ui.label(
+                    RichText::new("未安装 AI 超分插件 · 可在「设置 → 插件」中添加或恢复")
+                        .size(tokens.fs(11.5))
+                        .color(tokens.on_surface_variant),
+                );
                 ui.add_space(3.0);
             }
 

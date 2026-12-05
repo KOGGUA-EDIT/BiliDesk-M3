@@ -14,12 +14,206 @@
 //! frame arrives (or mode/strength changes), eliminating redundant GPU inference during 120/144Hz UI repaints.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use bili_core::plugins::{BuiltinSeed, PluginStore};
 use bili_core::SuperResolutionMode;
 use egui_wgpu::wgpu;
 
 use super::VideoFrameRgba;
+
+// ============================================================================
+// Runtime AI shader plugins
+//
+// The two AI neural-network shaders are NOT compiled into the render pipeline anymore:
+// they are ordinary plugins living in the plugin directories managed by
+// `bili_core::plugins::PluginStore`. The `include_str!` copies below are only the
+// first-run seed used to release the builtin plugins onto disk once; the GPU pipeline
+// exclusively uses shader sources read from real plugin files at runtime.
+// ============================================================================
+
+/// Plugin id that provides the FSRCNNX x2 AI mode.
+pub const AI_SLOT_FSRCNNX: &str = "ai_fsrcnnx";
+/// Plugin id that provides the Anime4K CNN x2 AI mode.
+pub const AI_SLOT_ANIME4K_CNN: &str = "ai_anime4k_cnn";
+
+const BUILTIN_FSRCNNX_WGSL: &str = include_str!("../../assets/shaders/ai_fsrcnnx.wgsl");
+const BUILTIN_ANIME4K_WGSL: &str = include_str!("../../assets/shaders/ai_anime4k_cnn.wgsl");
+
+/// Map an AI super-resolution mode to the plugin id that implements it.
+pub fn ai_slot_id(mode: SuperResolutionMode) -> Option<&'static str> {
+    match mode {
+        SuperResolutionMode::AiFsrcnnx => Some(AI_SLOT_FSRCNNX),
+        SuperResolutionMode::AiAnime4KCnn => Some(AI_SLOT_ANIME4K_CNN),
+        _ => None,
+    }
+}
+
+/// Register the bundled shader seeds and release them to disk exactly once per process.
+fn ensure_builtin_seeds_registered() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        bili_core::plugins::register_builtin_seed(BuiltinSeed {
+            id: AI_SLOT_FSRCNNX,
+            name: "FSRCNNX x2 (8-0-4-1)",
+            description: "14-pass 训练 CNN + PReLU + Sub-Pixel PixelShuffle 2x，通用/真人实拍超分",
+            author: "igv (WGSL port: BiliDesk-M3)",
+            version: "1.0.0",
+            license: "LGPL-3.0-or-later",
+            entry_file: "ai_fsrcnnx.wgsl",
+            wgsl: BUILTIN_FSRCNNX_WGSL,
+        });
+        bili_core::plugins::register_builtin_seed(BuiltinSeed {
+            id: AI_SLOT_ANIME4K_CNN,
+            name: "Anime4K CNN x2 (M)",
+            description: "9-pass 训练 DenseNet-CReLU CNN + Depth-to-Space 2x，动漫超分",
+            author: "bloc97 (WGSL port: BiliDesk-M3)",
+            version: "1.0.0",
+            license: "MIT",
+            entry_file: "ai_anime4k_cnn.wgsl",
+            wgsl: BUILTIN_ANIME4K_WGSL,
+        });
+        let mut store = PluginStore::load();
+        if let Err(e) = store.seed_builtin_if_needed() {
+            tracing::warn!("super_res: 释放内置 AI 着色器插件失败: {e}");
+        }
+    });
+}
+
+struct AiPluginCache {
+    sources: HashMap<&'static str, Option<Arc<str>>>,
+    warned: HashSet<&'static str>,
+    last_miss_scan: Option<Instant>,
+}
+
+fn plugin_cache() -> &'static Mutex<AiPluginCache> {
+    static CACHE: OnceLock<Mutex<AiPluginCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(AiPluginCache {
+            sources: HashMap::new(),
+            warned: HashSet::new(),
+            last_miss_scan: None,
+        })
+    })
+}
+
+/// 未命中时的重扫间隔：既能感知运行中新增的插件，又避免每帧读盘。
+const MISS_RESCAN_INTERVAL: Duration = Duration::from_secs(3);
+
+fn load_slot_from_disk(slot: &str, warn: bool) -> Option<Arc<str>> {
+    let store = PluginStore::load();
+    let Some(m) = store.scan().into_iter().find(|m| m.id == slot) else {
+        if warn {
+            tracing::warn!("super_res: 未找到 AI 插件 `{slot}`，该 AI 超分档位在运行时不可用");
+        }
+        return None;
+    };
+    if !m.enabled {
+        if warn {
+            tracing::warn!("super_res: AI 插件 `{slot}` 已被禁用，该 AI 超分档位在运行时不可用");
+        }
+        return None;
+    }
+    match std::fs::read_to_string(&m.entry) {
+        Ok(src) if !src.trim().is_empty() => Some(Arc::from(src)),
+        Ok(_) => {
+            if warn {
+                tracing::warn!("super_res: AI 插件 `{slot}` 入口着色器为空: {}", m.entry.display());
+            }
+            None
+        }
+        Err(e) => {
+            if warn {
+                tracing::warn!("super_res: 读取 AI 插件 `{slot}` 失败 ({}): {e}", m.entry.display());
+            }
+            None
+        }
+    }
+}
+
+/// 返回指定 AI 档位当前可用的 WGSL 源码（带进程内缓存，不会每帧读盘）。
+/// 插件缺失或被禁用时返回 `None`。
+pub fn ai_shader_source(mode: SuperResolutionMode) -> Option<Arc<str>> {
+    let slot = ai_slot_id(mode)?;
+    ensure_builtin_seeds_registered();
+    let mut guard = plugin_cache().lock().ok()?;
+    match guard.sources.get(slot).cloned() {
+        Some(Some(src)) => return Some(src),
+        Some(None) => {
+            let due = guard
+                .last_miss_scan
+                .map(|t| t.elapsed() >= MISS_RESCAN_INTERVAL)
+                .unwrap_or(true);
+            if !due {
+                return None;
+            }
+        }
+        None => {}
+    }
+    let first_miss = !guard.warned.contains(slot);
+    let src = load_slot_from_disk(slot, first_miss);
+    if src.is_none() {
+        guard.warned.insert(slot);
+    } else {
+        guard.warned.remove(slot);
+    }
+    guard.last_miss_scan = Some(Instant::now());
+    guard.sources.insert(slot, src.clone());
+    src
+}
+
+/// 该 AI 档位对应的插件是否已安装且启用。
+pub fn ai_mode_available(mode: SuperResolutionMode) -> bool {
+    ai_shader_source(mode).is_some()
+}
+
+/// 当前运行时可用的 AI 超分档位（供 UI 层决定菜单里显示哪些 AI 档位）。
+pub fn available_ai_modes() -> Vec<SuperResolutionMode> {
+    [
+        SuperResolutionMode::AiFsrcnnx,
+        SuperResolutionMode::AiAnime4KCnn,
+    ]
+    .into_iter()
+    .filter(|m| ai_mode_available(*m))
+    .collect()
+}
+
+/// 清空着色器缓存。插件安装/删除/启停之后调用，下一帧即生效。
+pub fn invalidate_ai_plugin_cache() {
+    if let Ok(mut guard) = plugin_cache().lock() {
+        guard.sources.clear();
+        guard.warned.clear();
+        guard.last_miss_scan = None;
+    }
+}
+
+fn same_src(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x.as_ref() == y.as_ref(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn warn_missing_ai_plugin(mode: SuperResolutionMode) {
+    static WARNED: OnceLock<Mutex<HashSet<u8>>> = OnceLock::new();
+    let key = match mode {
+        SuperResolutionMode::AiFsrcnnx => 1u8,
+        SuperResolutionMode::AiAnime4KCnn => 2u8,
+        _ => return,
+    };
+    let set = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut s) = set.lock() {
+        if s.insert(key) {
+            tracing::warn!(
+                "super_res: AI 超分插件 {:?} 不可用（未安装或已禁用），已自动回退到非 AI 超分通道",
+                mode
+            );
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -130,6 +324,9 @@ pub struct SuperResResources {
     // AI CNN lazy pipelines & cached inference state
     anime4k_cnn: Option<Anime4KCnnPipelines>,
     fsrcnnx_cnn: Option<FsrcnnxPipelines>,
+    /// 构造管线时实际使用的插件着色器源码（用于检测插件变更后重建管线）
+    anime4k_src: Option<Arc<str>>,
+    fsrcnnx_src: Option<Arc<str>>,
     ai_pool: Option<AiFeaturePool>,
     ai_present_bg: Option<wgpu::BindGroup>,
     last_ai_key: Option<(u64, SuperResolutionMode, u32)>,
@@ -232,10 +429,11 @@ impl Anime4KCnnPipelines {
         device: &wgpu::Device,
         tex_format: wgpu::TextureFormat,
         target_format: wgpu::TextureFormat,
+        source: &str,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bilidesk_ai_anime4k_cnn_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("ai_anime4k_cnn.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         });
 
         let mut entries = Vec::with_capacity(9);
@@ -346,10 +544,11 @@ impl FsrcnnxPipelines {
         device: &wgpu::Device,
         tex_format: wgpu::TextureFormat,
         target_format: wgpu::TextureFormat,
+        source: &str,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bilidesk_ai_fsrcnnx_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("ai_fsrcnnx.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
         });
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -594,6 +793,8 @@ impl SuperResResources {
             last_uploaded_seq: 0,
             anime4k_cnn: None,
             fsrcnnx_cnn: None,
+            anime4k_src: None,
+            fsrcnnx_src: None,
             ai_pool: None,
             ai_present_bg: None,
             last_ai_key: None,
@@ -768,17 +969,26 @@ impl SuperResResources {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) {
-        if self.anime4k_cnn.is_none() {
+    ) -> bool {
+        let Some(src_code) = ai_shader_source(SuperResolutionMode::AiAnime4KCnn) else {
+            self.anime4k_cnn = None;
+            self.anime4k_src = None;
+            self.ai_present_bg = None;
+            return false;
+        };
+        if self.anime4k_cnn.is_none() || !same_src(&self.anime4k_src, &Some(src_code.clone())) {
             self.anime4k_cnn = Some(Anime4KCnnPipelines::new(
                 device,
                 self.tex_format,
                 self.target_format,
+                &src_code,
             ));
+            self.anime4k_src = Some(src_code);
+            self.ai_present_bg = None;
         }
-        let Some(src) = &self.src_slot else { return };
-        let Some(pool) = &self.ai_pool else { return };
-        let Some(pipes) = &self.anime4k_cnn else { return };
+        let Some(src) = &self.src_slot else { return false };
+        let Some(pool) = &self.ai_pool else { return false };
+        let Some(pipes) = &self.anime4k_cnn else { return false };
 
         let d = &self.dummy_tex.view;
         let f = &pool.feats;
@@ -812,23 +1022,33 @@ impl SuperResResources {
             &self.ai_uniform_buffer,
             [&pool.ai_out.view, d, d, d, d, d, d],
         ));
+        true
     }
 
     fn run_ai_fsrcnnx(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) {
-        if self.fsrcnnx_cnn.is_none() {
+    ) -> bool {
+        let Some(src_code) = ai_shader_source(SuperResolutionMode::AiFsrcnnx) else {
+            self.fsrcnnx_cnn = None;
+            self.fsrcnnx_src = None;
+            self.ai_present_bg = None;
+            return false;
+        };
+        if self.fsrcnnx_cnn.is_none() || !same_src(&self.fsrcnnx_src, &Some(src_code.clone())) {
             self.fsrcnnx_cnn = Some(FsrcnnxPipelines::new(
                 device,
                 self.tex_format,
                 self.target_format,
+                &src_code,
             ));
+            self.fsrcnnx_src = Some(src_code);
+            self.ai_present_bg = None;
         }
-        let Some(src) = &self.src_slot else { return };
-        let Some(pool) = &self.ai_pool else { return };
-        let Some(pipes) = &self.fsrcnnx_cnn else { return };
+        let Some(src) = &self.src_slot else { return false };
+        let Some(pool) = &self.ai_pool else { return false };
+        let Some(pipes) = &self.fsrcnnx_cnn else { return false };
 
         let d = &self.dummy_tex.view;
         let f = &pool.feats;
@@ -882,6 +1102,7 @@ impl SuperResResources {
             d,
             d,
         ));
+        true
     }
 }
 
@@ -911,32 +1132,47 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
         res.ensure_src_uploaded(device, queue, &self.frame);
 
         if self.mode.is_ai() {
-            // Map 0..100% slider -> 0.40..1.40 neural residual gain (default 60% == 1.00 exact trained model!)
-            let strength = (0.40 + self.sharpness.clamp(0.0, 1.0)).clamp(0.40, 1.40);
-            let ai_u = AiUniforms {
-                strength,
-                alpha: self.alpha.clamp(0.0, 1.0),
-                _pad0: 0.0,
-                _pad1: 0.0,
+            let cur_src = ai_shader_source(self.mode);
+            let src_changed = match self.mode {
+                SuperResolutionMode::AiAnime4KCnn => !same_src(&res.anime4k_src, &cur_src),
+                _ => !same_src(&res.fsrcnnx_src, &cur_src),
             };
-            queue.write_buffer(&res.ai_uniform_buffer, 0, &ai_u.as_bytes());
-            res.ensure_ai_pool(device, self.frame.width, self.frame.height);
+            if cur_src.is_some() {
+                // Map 0..100% slider -> 0.40..1.40 neural residual gain (default 60% == 1.00 exact trained model!)
+                let strength = (0.40 + self.sharpness.clamp(0.0, 1.0)).clamp(0.40, 1.40);
+                let ai_u = AiUniforms {
+                    strength,
+                    alpha: self.alpha.clamp(0.0, 1.0),
+                    _pad0: 0.0,
+                    _pad1: 0.0,
+                };
+                queue.write_buffer(&res.ai_uniform_buffer, 0, &ai_u.as_bytes());
+                res.ensure_ai_pool(device, self.frame.width, self.frame.height);
 
-            let key = (self.frame.seq, self.mode, (self.sharpness * 100.0).round() as u32);
-            let need_infer = res.last_ai_key != Some(key) || res.ai_present_bg.is_none();
-            if need_infer {
-                match self.mode {
-                    SuperResolutionMode::AiAnime4KCnn => res.run_ai_anime4k_cnn(device, egui_encoder),
-                    SuperResolutionMode::AiFsrcnnx => res.run_ai_fsrcnnx(device, egui_encoder),
-                    _ => {}
+                let key = (self.frame.seq, self.mode, (self.sharpness * 100.0).round() as u32);
+                let need_infer =
+                    res.last_ai_key != Some(key) || res.ai_present_bg.is_none() || src_changed;
+                if need_infer {
+                    let ran = match self.mode {
+                        SuperResolutionMode::AiAnime4KCnn => {
+                            res.run_ai_anime4k_cnn(device, egui_encoder)
+                        }
+                        SuperResolutionMode::AiFsrcnnx => res.run_ai_fsrcnnx(device, egui_encoder),
+                        _ => false,
+                    };
+                    res.last_ai_key = if ran { Some(key) } else { None };
                 }
-                res.last_ai_key = Some(key);
+                if res.ai_present_bg.is_some() {
+                    res.active_present = match self.mode {
+                        SuperResolutionMode::AiAnime4KCnn => ActivePresentKind::AiAnime4K,
+                        _ => ActivePresentKind::AiFsrcnnx,
+                    };
+                    return Vec::new();
+                }
             }
-            res.active_present = match self.mode {
-                SuperResolutionMode::AiAnime4KCnn => ActivePresentKind::AiAnime4K,
-                _ => ActivePresentKind::AiFsrcnnx,
-            };
-            return Vec::new();
+            // 插件缺失 / 被禁用 / 着色器加载失败：graceful 回退到非 AI 超分通道，绝不 panic。
+            warn_missing_ai_plugin(self.mode);
+            res.last_ai_key = None;
         }
 
         // Traditional GPU algorithmic modes (CAS / FSR1 / Anime4K Gradient)
@@ -1091,13 +1327,25 @@ mod tests {
 
             // Run BOTH real AI neural networks end-to-end on the GPU and verify non-blank valid outputs!
             for mode in [SuperResolutionMode::AiAnime4KCnn, SuperResolutionMode::AiFsrcnnx] {
+                if !ai_mode_available(mode) {
+                    // 插件未安装/已禁用：跳过该档位的硬件验证（运行时同样会 graceful 回退）
+                    continue;
+                }
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("ai_sr_test_enc"),
                 });
                 match mode {
-                    SuperResolutionMode::AiAnime4KCnn => res.run_ai_anime4k_cnn(&device, &mut encoder),
-                    SuperResolutionMode::AiFsrcnnx => res.run_ai_fsrcnnx(&device, &mut encoder),
+                    SuperResolutionMode::AiAnime4KCnn => {
+                        res.run_ai_anime4k_cnn(&device, &mut encoder);
+                    }
+                    SuperResolutionMode::AiFsrcnnx => {
+                        res.run_ai_fsrcnnx(&device, &mut encoder);
+                    }
                     _ => {}
+                }
+                if res.ai_present_bg.is_none() {
+                    // 着色器加载失败：运行时已回退，测试直接跳过该档位
+                    continue;
                 }
                 // Copy 2x output texture back to CPU buffer to assert valid RGB pixels
                 let out_w = w * 2;

@@ -3,6 +3,7 @@
 
 pub mod danmaku;
 pub mod paths;
+pub mod plugins;
 pub mod policies;
 pub mod session;
 pub mod settings;
@@ -10,6 +11,7 @@ pub mod shortcuts;
 
 pub use danmaku::{DanmakuEngine, RenderDanmaku};
 pub use paths::AppPaths;
+pub use plugins::{BuiltinSeed, PluginKind, PluginManifest, PluginStore};
 pub use policies::*;
 pub use session::SessionStore;
 pub use settings::*;
