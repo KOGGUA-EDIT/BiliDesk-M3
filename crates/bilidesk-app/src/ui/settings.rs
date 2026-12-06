@@ -41,6 +41,9 @@ const CAT_GENERAL: usize = 7;
 const CAT_ABOUT: usize = 8;
 
 /// 左栏导航宽度 / 右侧内容区最大宽度 (dp)
+/// NAV_W 与下面的 SetIcon / draw_set_icon / render_category_nav 仅在「左栏竖排分类」版式下使用;
+/// 当前改回顶部横向 tab, 先保留备用 (带图标的 tab 版式可以直接复用这套手绘图标)。
+#[allow(dead_code)]
 const NAV_W: f32 = 212.0;
 const CONTENT_MAX_W: f32 = 820.0;
 /// 条目右侧控件的预留宽度, 左侧标题 + 副标题在此宽度内换行
@@ -53,6 +56,7 @@ const ITEM_GAP: f32 = 2.0;
 const GROUP_GAP: f32 = 18.0;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 enum SetIcon {
     Appearance,
     Play,
@@ -65,6 +69,7 @@ enum SetIcon {
     Info,
 }
 
+#[allow(dead_code)]
 struct CategorySpec {
     idx: usize,
     name: &'static str,
@@ -83,6 +88,7 @@ const CATEGORIES: &[CategorySpec] = &[
     CategorySpec { idx: CAT_ABOUT, name: "关于", icon: SetIcon::Info },
 ];
 
+#[allow(dead_code)]
 fn ellipse_pts(c: Pos2, rx: f32, ry: f32, n: usize) -> Vec<Pos2> {
     (0..n)
         .map(|i| {
@@ -93,6 +99,7 @@ fn ellipse_pts(c: Pos2, rx: f32, ry: f32, n: usize) -> Vec<Pos2> {
 }
 
 /// 设置页分类图标 (复用 components 里的矢量图标集, 缺的几个在本地画)
+#[allow(dead_code)]
 fn draw_set_icon(painter: &egui::Painter, c: Pos2, icon: SetIcon, color: Color32) {
     let s = Stroke::new(1.6_f32, color);
     match icon {
@@ -133,26 +140,31 @@ fn draw_set_icon(painter: &egui::Painter, c: Pos2, icon: SetIcon, color: Color32
 // ---------------------------------------------------------------- 页面入口
 
 pub fn render_settings_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
-    let avail_h = ui.available_height();
-    ui.horizontal_top(|ui| {
-        // 左栏: 分类导航
-        ui.allocate_ui_with_layout(vec2(NAV_W, avail_h), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(NAV_W);
-            egui::ScrollArea::vertical()
-                .id_salt("settings-nav-scroll")
-                .show(ui, |ui| render_category_nav(state, ui, tokens));
-        });
-        ui.add_space(20.0);
+    let prev_idx = state.settings_tab;
 
-        // 右栏: 限宽内容区 (不铺满窗口)
-        let content_w = ui.available_width().clamp(300.0, CONTENT_MAX_W);
-        ui.allocate_ui_with_layout(vec2(content_w, avail_h), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(content_w);
-            render_content_with_transition(state, ui, tokens);
-        });
+    // 顶部横向滑动分类栏 (与改动前一致, 9 个分类)
+    ui.horizontal(|ui| {
+        let tabs: Vec<(usize, &str)> = CATEGORIES.iter().map(|c| (c.idx, c.name)).collect();
+        if m3_sliding_tabs(ui, tokens, Id::new("settings-tabs"), &tabs, &mut state.settings_tab) {
+            state.prev_settings_tab = Some(prev_idx);
+            state.settings_trans_dir = if state.settings_tab >= prev_idx { 1.0 } else { -1.0 };
+            let now = ui.ctx().input(|i| i.time);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(Id::new("settings-tab-trans-t0"), now));
+        }
+    });
+    ui.add_space(14.0);
+
+    // 内容区: 交给 render_category_body 内部的 ScrollArea 全宽滚动 + 内容限宽居中,
+    // 这样鼠标停在两侧空白处时滚轮依然生效。
+    let avail_w = ui.available_width();
+    let avail_h = ui.available_height();
+    ui.allocate_ui_with_layout(vec2(avail_w, avail_h), Layout::top_down(Align::Min), |ui| {
+        render_content_with_transition(state, ui, tokens);
     });
 }
 
+#[allow(dead_code)]
 fn render_category_nav(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     ui.add_space(2.0);
     ui.label(RichText::new("设置").size(tokens.fs(TYPE_TITLE_LARGE)).color(tokens.on_surface));
@@ -171,7 +183,9 @@ fn render_category_nav(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Toke
                 state.settings_tab = spec.idx;
                 state.prev_settings_tab = Some(prev);
                 state.settings_trans_dir = if spec.idx >= prev { 1.0 } else { -1.0 };
-                spring_reset(ui.ctx(), Id::new("settings-tab-trans"), 0.0, 0.0);
+                let now = ui.ctx().input(|i| i.time);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(Id::new("settings-tab-trans-t0"), now));
             }
         }
 
@@ -214,59 +228,73 @@ fn render_category_nav(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Toke
     }
 }
 
-/// 分类切换过渡: 旧分类淡出左移, 新分类自右侧淡入
+/// 分类切换过渡: Material 3 Shared Axis X 短距离缓动 + 不透明度交叉淡入淡出
 fn render_content_with_transition(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
-    let trans_t = if state.prev_settings_tab.is_some() {
-        let t = spring(
-            ui.ctx(),
-            Id::new("settings-tab-trans"),
-            1.0,
-            SpringSpec::EXPRESSIVE_DEFAULT_SPATIAL,
-        );
-        if t >= 0.992 {
+    const DUR: f64 = 0.22;
+    const SHIFT_PX: f32 = 28.0;
+
+    let p = if state.prev_settings_tab.is_some() {
+        let now = ui.ctx().input(|i| i.time);
+        let t0 = ui
+            .ctx()
+            .data(|d| d.get_temp::<f64>(Id::new("settings-tab-trans-t0")))
+            .unwrap_or(now);
+        let prog = ((now - t0) / DUR).clamp(0.0, 1.0) as f32;
+        if prog >= 1.0 {
             state.prev_settings_tab = None;
             1.0
         } else {
-            t
+            ui.ctx().request_repaint();
+            prog
         }
     } else {
         1.0
     };
 
-    let t = trans_t.clamp(0.0, 1.0);
     let dir = state.settings_trans_dir;
     let area_rect = ui.available_rect_before_wrap();
     let mut changed = false;
     let cur_tab = state.settings_tab;
 
-    if let Some(old_tab) = state.prev_settings_tab {
-        if old_tab != cur_tab {
-            let out_alpha = (1.0 - t * 1.45).clamp(0.0, 1.0);
-            if out_alpha > 0.01 {
-                let out_rect = area_rect.translate(vec2(-36.0 * dir * t, 0.0));
-                ui.scope_builder(
-                    egui::UiBuilder::new().id_salt(("set-out", old_tab)).max_rect(out_rect),
-                    |ui| {
-                        ui.set_clip_rect(area_rect);
-                        ui.set_opacity(out_alpha);
-                        ui.disable();
-                        render_category_body(state, ui, tokens, old_tab, &mut false);
-                    },
-                );
+    if p < 1.0 {
+        if let Some(old_tab) = state.prev_settings_tab {
+            if old_tab != cur_tab {
+                let out_p = (p / 0.40).clamp(0.0, 1.0);
+                let out_ease = 1.0 - (1.0 - out_p).powi(3);
+                let out_alpha = (1.0 - out_ease).clamp(0.0, 1.0);
+                if out_alpha > 0.01 {
+                    let out_rect = area_rect.translate(vec2(-dir * (SHIFT_PX * 0.5) * out_ease, 0.0));
+                    ui.scope_builder(
+                        egui::UiBuilder::new().id_salt(("set-stable", old_tab)).max_rect(out_rect),
+                        |ui| {
+                            ui.set_clip_rect(area_rect);
+                            ui.set_opacity(out_alpha);
+                            ui.disable();
+                            render_category_body(state, ui, tokens, old_tab, &mut false);
+                        },
+                    );
+                }
             }
         }
-    }
 
-    if t < 0.999 {
-        let in_alpha = ((t - 0.06) / 0.94).clamp(0.0, 1.0);
-        let in_rect = area_rect.translate(vec2(36.0 * dir * (1.0 - t), 0.0));
-        ui.scope_builder(egui::UiBuilder::new().id_salt(("set-in", cur_tab)).max_rect(in_rect), |ui| {
-            ui.set_clip_rect(area_rect);
-            ui.set_opacity(in_alpha);
+        let in_p = ((p - 0.15) / 0.85).clamp(0.0, 1.0);
+        let in_ease = 1.0 - (1.0 - in_p).powi(3);
+        let in_rect = area_rect.translate(vec2(dir * SHIFT_PX * (1.0 - in_ease), 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt(("set-stable", cur_tab)).max_rect(in_rect),
+            |ui| {
+                ui.set_clip_rect(area_rect);
+                ui.set_opacity(in_ease);
+                render_category_body(state, ui, tokens, cur_tab, &mut changed);
+            },
+        );
+    } else {
+        // 静止态也必须包在同一个 ("set-stable", tab) 作用域里: 否则动画期间与动画结束后
+        // ScrollArea 的 egui::Id 不一致, 动画中读不到已保存的滚动偏移 (从顶部开始),
+        // 动画一结束 Id 变回原样就会瞬间跳回上次位置 -> 剧烈抖动一下。
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("set-stable", cur_tab)).max_rect(area_rect), |ui| {
             render_category_body(state, ui, tokens, cur_tab, &mut changed);
         });
-    } else {
-        render_category_body(state, ui, tokens, cur_tab, &mut changed);
     }
 
     if changed {
@@ -470,22 +498,33 @@ fn render_category_body(
     out_changed: &mut bool,
 ) {
     let mut changed = false;
+    // ScrollArea 必须覆盖整个可用宽度: 否则鼠标停在内容区两侧空白处时滚轮不生效。
+    // 内容仍在内部限宽居中。
     egui::ScrollArea::vertical()
         .id_salt(("set-scroll", tab))
         .show(ui, |ui| {
             ui.add_space(2.0);
-            match tab {
-                CAT_APPEARANCE => render_appearance(state, ui, tokens, &mut changed),
-                CAT_PLAYBACK => render_playback(state, ui, tokens, &mut changed),
-                CAT_DANMAKU => render_danmaku(state, ui, tokens, &mut changed),
-                CAT_SUBTITLE => render_subtitle(state, ui, tokens, &mut changed),
-                CAT_NETWORK => render_network(state, ui, tokens, &mut changed),
-                CAT_SHORTCUTS => render_shortcuts(state, ui, tokens, &mut changed),
-                CAT_PLUGINS => render_plugins(state, ui, tokens),
-                CAT_GENERAL => render_general(state, ui, tokens, &mut changed),
-                _ => render_about(state, ui, tokens),
-            }
-            ui.add_space(GROUP_GAP);
+            let avail_w = ui.available_width();
+            let content_w = avail_w.clamp(300.0, CONTENT_MAX_W);
+            let side_pad = ((avail_w - content_w) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(side_pad);
+                ui.vertical(|ui| {
+                    ui.set_width(content_w);
+                    match tab {
+                        CAT_APPEARANCE => render_appearance(state, ui, tokens, &mut changed),
+                        CAT_PLAYBACK => render_playback(state, ui, tokens, &mut changed),
+                        CAT_DANMAKU => render_danmaku(state, ui, tokens, &mut changed),
+                        CAT_SUBTITLE => render_subtitle(state, ui, tokens, &mut changed),
+                        CAT_NETWORK => render_network(state, ui, tokens, &mut changed),
+                        CAT_SHORTCUTS => render_shortcuts(state, ui, tokens, &mut changed),
+                        CAT_PLUGINS => render_plugins(state, ui, tokens),
+                        CAT_GENERAL => render_general(state, ui, tokens, &mut changed),
+                        _ => render_about(state, ui, tokens),
+                    }
+                    ui.add_space(GROUP_GAP);
+                });
+            });
         });
 
     if changed {
@@ -728,17 +767,6 @@ fn render_playback(
     // ---- 播放行为
     group_title(ui, tokens, "播放行为");
     group_item(ui, tokens, ItemPos::First, |ui| {
-        if item_switch(
-            ui,
-            tokens,
-            "单窗口模式",
-            "在主窗口内播放视频，不弹出独立播放器窗口",
-            &mut state.settings.single_window_mode,
-        ) {
-            *changed = true;
-        }
-    });
-    group_item(ui, tokens, ItemPos::Middle, |ui| {
         if item_switch(
             ui,
             tokens,

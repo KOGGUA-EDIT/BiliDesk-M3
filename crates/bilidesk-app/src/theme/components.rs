@@ -483,6 +483,8 @@ pub enum M3Icon {
     ZoomIn,
     ZoomOut,
     ExternalLink,
+    SingleWindow,
+    MultiWindow,
 }
 
 pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, size: f32) {
@@ -1049,6 +1051,38 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
                 s,
             ));
         }
+        M3Icon::SingleWindow => {
+            let outer = Rect::from_center_size(c, vec2(12.4 * u, 9.6 * u));
+            painter.rect_stroke(outer, CornerRadius::same(2), s, StrokeKind::Inside);
+            painter.line_segment(
+                [pos2(outer.left() + 0.8 * u, outer.top() + 2.8 * u), pos2(outer.right() - 0.8 * u, outer.top() + 2.8 * u)],
+                Stroke::new((1.25 * u).clamp(1.0, 1.8), color),
+            );
+            let inner = Rect::from_min_max(
+                pos2(outer.left() + 2.2 * u, outer.top() + 4.3 * u),
+                pos2(outer.right() - 2.2 * u, outer.bottom() - 2.0 * u),
+            );
+            painter.rect_filled(
+                inner,
+                CornerRadius::same(1),
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 145),
+            );
+        }
+        M3Icon::MultiWindow => {
+            let back = Rect::from_min_size(pos2(c.x - 2.2 * u, c.y - 5.2 * u), vec2(8.6 * u, 6.8 * u));
+            let front = Rect::from_min_size(pos2(c.x - 6.2 * u, c.y - 1.6 * u), vec2(8.6 * u, 6.8 * u));
+            painter.add(Shape::line(
+                vec![
+                    pos2(back.left(), front.top()),
+                    back.left_top(),
+                    back.right_top(),
+                    back.right_bottom(),
+                    pos2(front.right(), back.bottom()),
+                ],
+                s,
+            ));
+            painter.rect_stroke(front, CornerRadius::same(2), s, StrokeKind::Inside);
+        }
     }
 }
 
@@ -1156,12 +1190,33 @@ pub fn m3_icon_text_button(
     let r = CornerRadius::same(r_f as u8);
     ui.painter().rect_filled(rect, r, bg);
     paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, fg);
+    let mut jump_y = 0.0_f32;
+    let mut icon_scale = 1.0_f32;
+    if icon == M3Icon::ThumbUp {
+        let now = ctx.input(|i| i.time);
+        let prev = ctx.data(|d| d.get_temp::<bool>(resp.id.with("like-prev")));
+        ctx.data_mut(|d| d.insert_temp(resp.id.with("like-prev"), active));
+        if (active && prev == Some(false)) || (resp.clicked() && !active) {
+            ctx.data_mut(|d| d.insert_temp(resp.id.with("like-pop-t"), now));
+        }
+        if let Some(t0) = ctx.data(|d| d.get_temp::<f64>(resp.id.with("like-pop-t"))) {
+            let elapsed = (now - t0) as f32;
+            if (0.0..0.36).contains(&elapsed) {
+                let p = elapsed / 0.36;
+                let wave = (p * std::f32::consts::PI).sin();
+                jump_y = -4.2 * wave * (1.0 - 0.35 * p);
+                icon_scale = 1.0 + 0.34 * wave * (1.0 - 0.30 * p);
+                ctx.request_repaint();
+            }
+        }
+    }
+
     draw_m3_icon(
         ui.painter(),
-        pos2(rect.left() + 15.0, rect.center().y + 0.5),
+        pos2(rect.left() + 15.0, rect.center().y + 0.5 + jump_y),
         icon,
         fg,
-        14.0,
+        14.0 * icon_scale,
     );
     ui.painter().galley(
         pos2(rect.left() + 27.0, rect.center().y - galley.size().y * 0.5 - 0.3),

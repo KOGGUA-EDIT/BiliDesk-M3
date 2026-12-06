@@ -877,12 +877,14 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
             );
             let hist = state.settings.search_history.clone();
             for (idx, kw) in hist.iter().take(12).enumerate() {
-                egui::Frame::NONE
-                    .fill(if state.search_submitted == *kw {
-                        tokens.primary_container
-                    } else {
-                        tokens.surface_container
-                    })
+                let is_sel = state.search_submitted == *kw;
+                let (base_bg, fg) = if is_sel {
+                    (tokens.primary_container, tokens.on_primary_container)
+                } else {
+                    (tokens.surface_container, tokens.on_surface)
+                };
+                let bg_slot = ui.painter().add(egui::Shape::Noop);
+                let frame_resp = egui::Frame::NONE
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
@@ -891,14 +893,9 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
                             if ui
                                 .add(
                                     egui::Label::new(
-                                        RichText::new(kw).size(12.0).color(
-                                            if state.search_submitted == *kw {
-                                                tokens.on_primary_container
-                                            } else {
-                                                tokens.on_surface
-                                            },
-                                        ),
+                                        RichText::new(kw).size(12.0).color(fg),
                                     )
+                                    .selectable(false)
                                     .sense(Sense::click()),
                                 )
                                 .clicked()
@@ -912,6 +909,23 @@ pub fn render_search_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3T
                             }
                         });
                     });
+                let chip_rect = frame_resp.response.rect;
+                let chip_hov = ui.rect_contains_pointer(chip_rect);
+                let hov = crate::theme::spring(
+                    ui.ctx(),
+                    Id::new(("search-page-hist-hov", idx)),
+                    if chip_hov { crate::theme::STATE_HOVER } else { 0.0 },
+                    crate::theme::SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                );
+                let bg = if hov > 0.002 {
+                    Md3Tokens::state_layer(base_bg, fg, hov)
+                } else {
+                    base_bg
+                };
+                ui.painter().set(
+                    bg_slot,
+                    egui::Shape::rect_filled(chip_rect, CornerRadius::same(12), bg),
+                );
             }
             if m3_button(ui, tokens, "清空", M3BtnVariant::Text).clicked() {
                 clear_all = true;

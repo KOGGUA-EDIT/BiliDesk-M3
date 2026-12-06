@@ -295,8 +295,8 @@ fn player_window_body(
                         }
 
                         ui.horizontal_centered(|ui| {
-                            // 返回按钮：关闭播放并回到主窗口原页面
-                            if m3_icon_button(ui, tokens, M3Icon::Prev, false, 30.0, "返回 (Esc)").clicked()
+                            // 返回按钮：关闭播放并回到主窗口原页面（房子图标，保留搜索/动态等当前页面）
+                            if m3_icon_button(ui, tokens, M3Icon::Home, false, 30.0, "回到主窗口").clicked()
                             {
                                 begin_close_player_window(state);
                             }
@@ -440,10 +440,8 @@ fn player_window_body(
                         }
                         ui.add_space(4.0);
 
-                        // Top-left "Back to Home" house icon button!
-                        if m3_icon_button(ui, tokens, M3Icon::Home, false, 30.0, "回到首页").clicked() {
-                            state.page = crate::state::PageKey::Home;
-                            state.embedded_stack.clear();
+                        // Top-left "Back to Main Window" house icon button (preserves current main page such as Search)
+                        if m3_icon_button(ui, tokens, M3Icon::Home, false, 30.0, "回到主窗口").clicked() {
                             crate::platform::focus_main_window();
                         }
 
@@ -725,36 +723,17 @@ pub fn render_player_inline(
     tokens.apply(ctx);
     crate::theme::sanitize_ime_events(ctx);
 
-    // 复用与独立窗口一致的开合动画 alpha
-    let mut window_alpha = 1.0_f32;
+    // 单窗口模式不做淡入淡出: 主界面此时已不再绘制, 半透明的播放器内容会直接透出
+    // 底下的窗口 -> 打开/返回时闪一帧透明。硬切即可。
+    let window_alpha = 1.0_f32;
     if state.player.closing {
-        let elapsed = state
-            .player
-            .close_started
-            .map(|t| t.elapsed().as_secs_f32())
-            .unwrap_or(0.2);
-        let dur = 0.18_f32;
-        if elapsed >= dur {
-            finalize_close_player_window(state);
-            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-            }
-            return;
+        finalize_close_player_window(state);
+        if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
-        let p = (elapsed / dur).clamp(0.0, 1.0);
-        window_alpha = (1.0 - p).powf(1.5);
-        ctx.request_repaint();
-    } else if let Some(opened_at) = state.player.open_started {
-        let elapsed = opened_at.elapsed().as_secs_f32();
-        let dur = 0.20_f32;
-        if elapsed < dur {
-            let p = (elapsed / dur).clamp(0.0, 1.0);
-            window_alpha = 1.0 - (1.0 - p).powi(3);
-            ctx.request_repaint();
-        } else {
-            state.player.open_started = None;
-        }
+        return;
     }
+    state.player.open_started = None;
 
     // 快捷键与播放策略 tick 已在 player_window_body 内统一处理，此处不重复调用
     player_window_body(ctx, state, tokens, video_renderer, window_alpha, true);
@@ -2560,9 +2539,27 @@ fn render_vod_info_tab_body(
                             tokens.primary,
                         );
 
-                        // Compute shake during charge + elastic pop scale during burst!
+                        // Compute shake during charge + elastic pop scale during burst (or single-like jump)!
                         let mut icon_center = pos2(slot.center().x, slot.top() + 20.0);
                         let mut icon_scale = 1.0_f32;
+                        if idx == 0 {
+                            let ctx_t = ui.ctx().input(|i| i.time);
+                            let prev_like = ui.ctx().data(|d| d.get_temp::<bool>(btn_id.with("like-prev")));
+                            ui.ctx().data_mut(|d| d.insert_temp(btn_id.with("like-prev"), *active));
+                            if *active && prev_like == Some(false) && burst_t.is_none() {
+                                ui.ctx().data_mut(|d| d.insert_temp(btn_id.with("like-pop-t"), ctx_t));
+                            }
+                            if let Some(t0) = ui.ctx().data(|d| d.get_temp::<f64>(btn_id.with("like-pop-t"))) {
+                                let elapsed = (ctx_t - t0) as f32;
+                                if (0.0..0.38).contains(&elapsed) && burst_t.is_none() && charge <= 0.01 {
+                                    let p = elapsed / 0.38;
+                                    let wave = (p * std::f32::consts::PI).sin();
+                                    icon_center.y -= 5.0 * wave * (1.0 - 0.35 * p);
+                                    icon_scale *= 1.0 + 0.32 * wave * (1.0 - 0.30 * p);
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                        }
                         if *in_triple && charge > 0.01 && !state.player.triple_triggered_in_hold {
                             let t_sec = ui.ctx().input(|i| i.time as f32);
                             let amp = 1.2 + 2.6 * charge;

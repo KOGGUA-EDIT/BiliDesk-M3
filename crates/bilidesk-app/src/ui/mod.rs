@@ -318,6 +318,30 @@ pub fn render_main_window(
 
                     ui.add_space(6.0);
 
+                    // Single-window / multi-window playback toggle button
+                    let sw_on = state.settings.single_window_mode;
+                    let sw_icon = if sw_on {
+                        M3Icon::SingleWindow
+                    } else {
+                        M3Icon::MultiWindow
+                    };
+                    let sw_tip = if sw_on {
+                        "当前：单窗口模式（点击切换为独立播放窗口）"
+                    } else {
+                        "当前：独立窗口模式（点击切换为单窗口内嵌播放）"
+                    };
+                    if m3_icon_button(ui, tokens, sw_icon, sw_on, 34.0, sw_tip).clicked() {
+                        state.settings.single_window_mode = !sw_on;
+                        state.save_settings();
+                        state.show_toast(if state.settings.single_window_mode {
+                            "已切换为单窗口播放模式"
+                        } else {
+                            "已切换为独立播放窗口模式"
+                        });
+                    }
+
+                    ui.add_space(6.0);
+
                     // Collapsible border-expanding search bar (magnifying glass pinned on FAR RIGHT)
                     let keep_rect = state.search_dropdown_rect;
                     let (submitted_kw, bar_rect) = m3_expandable_search_bar_anchored(
@@ -509,8 +533,10 @@ pub fn render_main_window(
                                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                                     let hist = state.settings.search_history.clone();
                                     for (idx, kw) in hist.iter().take(12).enumerate() {
-                                        egui::Frame::NONE
-                                            .fill(tokens.surface_container)
+                                        let base_bg = tokens.surface_container;
+                                        let fg = tokens.on_surface;
+                                        let bg_slot = ui.painter().add(egui::Shape::Noop);
+                                        let frame_resp = egui::Frame::NONE
                                             .corner_radius(CornerRadius::same(12))
                                             .inner_margin(egui::Margin::symmetric(8, 4))
                                             .show(ui, |ui| {
@@ -521,8 +547,9 @@ pub fn render_main_window(
                                                             egui::Label::new(
                                                                 RichText::new(kw)
                                                                     .size(12.0)
-                                                                    .color(tokens.on_surface),
+                                                                    .color(fg),
                                                             )
+                                                            .selectable(false)
                                                             .sense(Sense::click()),
                                                         )
                                                         .clicked()
@@ -536,6 +563,23 @@ pub fn render_main_window(
                                                     }
                                                 });
                                             });
+                                        let chip_rect = frame_resp.response.rect;
+                                        let chip_hov = ui.rect_contains_pointer(chip_rect);
+                                        let hov = spring(
+                                            ctx,
+                                            Id::new(("search-drop-hist-hov", idx)),
+                                            if chip_hov { STATE_HOVER } else { 0.0 },
+                                            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                                        );
+                                        let bg = if hov > 0.002 {
+                                            Md3Tokens::state_layer(base_bg, fg, hov)
+                                        } else {
+                                            base_bg
+                                        };
+                                        ui.painter().set(
+                                            bg_slot,
+                                            egui::Shape::rect_filled(chip_rect, CornerRadius::same(12), bg),
+                                        );
                                     }
                                 });
                                 ui.add_space(10.0);
@@ -1174,12 +1218,13 @@ fn current_page_title(state: &AppState) -> String {
 
 fn greeting_kaomoji() -> &'static str {
     let hour = chrono::Local::now().format("%H").to_string().parse::<u32>().unwrap_or(12);
+    // 纯 ASCII 颜文字: 原先用的泰文/韩文/阿拉伯文字形在项目字体里缺失, 会渲染成方框
     match hour {
-        5..=11 => "早上好 (｡･ω･｡)ﾉ",
-        12..=13 => "中午好 (o´ω`o)ﾉ",
-        14..=17 => "下午好 (´▽`ʃ♡ƪ)",
-        18..=22 => "晚上好 (๑•̀ㅂ•́)و✧",
-        _ => "夜深了 (。-ω-)zzz",
+        5..=11 => "早上好 (^_^)/",
+        12..=13 => "中午好 (o^_~)/",
+        14..=17 => "下午好 (^o^)/",
+        18..=22 => "晚上好 (^v^)/",
+        _ => "夜深了 (-_-)zzz",
     }
 }
 
