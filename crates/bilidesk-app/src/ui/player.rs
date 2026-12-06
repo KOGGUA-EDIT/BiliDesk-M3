@@ -3184,53 +3184,94 @@ fn render_vod_info_tab_body(
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let my_face = state.nav_user.face.clone();
-                    let my_name = if state.nav_user.uname.is_empty() {
-                        "我".to_string()
-                    } else {
-                        state.nav_user.uname.clone()
-                    };
-                    let my_tex = state.request_image(&my_face, ui.ctx());
-                    let _ = paint_circle_avatar(ui, tokens, my_tex, 28.0, &my_name);
-                    ui.add_space(4.0);
-                    let edit_resp = ui.add_sized(
-                        [(ui.available_width() - 74.0).max(100.0), 30.0],
-                        egui::TextEdit::singleline(&mut state.player.comment_input)
-                            .hint_text(crate::ui::dimmed_hint_text(tokens, "发一条友善的评论...")),
-                    );
-                    if m3_icon_button(
-                        ui,
-                        tokens,
-                        M3Icon::Emote,
-                        state.player.show_emote_panel,
-                        30.0,
-                        "选择表情",
-                    )
-                    .clicked()
-                    {
-                        state.player.show_emote_panel = !state.player.show_emote_panel;
-                        if state.player.show_emote_panel && state.player.emotes.is_empty() {
-                            state.send(AppCmd::LoadEmotes);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let my_face = state.nav_user.face.clone();
+                        let my_name = if state.nav_user.uname.is_empty() {
+                            "我".to_string()
+                        } else {
+                            state.nav_user.uname.clone()
+                        };
+                        let my_tex = state.request_image(&my_face, ui.ctx());
+                        let _ = paint_circle_avatar(ui, tokens, my_tex, 28.0, &my_name);
+                        ui.add_space(4.0);
+                        let edit_resp = ui.add_sized(
+                            [(ui.available_width() - 108.0).max(90.0), 30.0],
+                            egui::TextEdit::singleline(&mut state.player.comment_input)
+                                .vertical_align(egui::Align::Center)
+                                .hint_text(crate::ui::dimmed_hint_text(tokens, "发一条友善的评论...")),
+                        );
+                        if m3_icon_button(
+                            ui,
+                            tokens,
+                            M3Icon::Emote,
+                            state.player.show_emote_panel,
+                            30.0,
+                            "选择表情",
+                        )
+                        .clicked()
+                        {
+                            state.player.show_emote_panel = !state.player.show_emote_panel;
+                            if state.player.show_emote_panel && state.player.emotes.is_empty() {
+                                state.send(AppCmd::LoadEmotes);
+                            }
                         }
+                        if m3_icon_button(
+                            ui,
+                            tokens,
+                            M3Icon::Image,
+                            !state.player.comment_pending_images.is_empty(),
+                            30.0,
+                            "添加图片 (最多3张)",
+                        )
+                        .clicked()
+                        {
+                            crate::ui::comments::pick_comment_images(
+                                &mut state.player.comment_pending_images,
+                            );
+                        }
+                        let enter_send = (edit_resp.lost_focus() || edit_resp.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let can_send = !state.player.comment_input.trim().is_empty()
+                            || !state.player.comment_pending_images.is_empty();
+                        if (enter_send
+                            || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论")
+                                .clicked())
+                            && can_send
+                            && oid > 0
+                        {
+                            let msg = state.player.comment_input.trim().to_string();
+                            let pictures = std::mem::take(&mut state.player.comment_pending_images);
+                            state.player.comment_input.clear();
+                            state.send(AppCmd::PostComment {
+                                target: crate::state::CommentTarget::Player,
+                                oid,
+                                comment_type: 1,
+                                message: msg,
+                                root: None,
+                                parent: None,
+                                pictures,
+                            });
+                        }
+                    });
+                    let preview = state.player.comment_input.clone();
+                    if preview.contains('[') && preview.contains(']') {
+                        ui.add_space(6.0);
+                        crate::ui::comments::render_composer_emote_preview(
+                            state, ui, tokens, &preview,
+                        );
                     }
-                    let enter_send = (edit_resp.lost_focus() || edit_resp.has_focus())
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (enter_send
-                        || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论").clicked())
-                        && !state.player.comment_input.trim().is_empty()
-                        && oid > 0
-                    {
-                        let msg = state.player.comment_input.trim().to_string();
-                        state.player.comment_input.clear();
-                        state.send(AppCmd::PostComment {
-                            target: crate::state::CommentTarget::Player,
-                            oid,
-                            comment_type: 1,
-                            message: msg,
-                            root: None,
-                            parent: None,
-                        });
+                    if !state.player.comment_pending_images.is_empty() {
+                        ui.add_space(6.0);
+                        let mut imgs = std::mem::take(&mut state.player.comment_pending_images);
+                        crate::ui::comments::render_pending_images_strip(
+                            state,
+                            ui,
+                            tokens,
+                            &mut imgs,
+                            "player_top",
+                        );
+                        state.player.comment_pending_images = imgs;
                     }
                 });
             });

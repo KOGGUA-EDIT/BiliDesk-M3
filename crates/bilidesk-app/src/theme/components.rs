@@ -485,6 +485,7 @@ pub enum M3Icon {
     ExternalLink,
     SingleWindow,
     MultiWindow,
+    Image,
 }
 
 pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, size: f32) {
@@ -1082,6 +1083,21 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
                 s,
             ));
             painter.rect_stroke(front, CornerRadius::same(2), s, StrokeKind::Inside);
+        }
+        M3Icon::Image => {
+            let bx = Rect::from_center_size(c, vec2(12.4 * u, 10.4 * u));
+            painter.rect_stroke(bx, CornerRadius::same(2), s, StrokeKind::Inside);
+            painter.circle_filled(pos2(bx.left() + 3.6 * u, bx.top() + 3.4 * u), 1.15 * u, color);
+            painter.add(Shape::line(
+                vec![
+                    pos2(bx.left() + 1.6 * u, bx.bottom() - 2.0 * u),
+                    pos2(bx.left() + 4.8 * u, bx.center().y + 0.2 * u),
+                    pos2(bx.center().x + 0.6 * u, bx.bottom() - 2.6 * u),
+                    pos2(bx.right() - 3.6 * u, bx.center().y - 1.2 * u),
+                    pos2(bx.right() - 1.4 * u, bx.bottom() - 2.0 * u),
+                ],
+                Stroke::new((1.35 * u).clamp(1.0, 1.8), color),
+            ));
         }
     }
 }
@@ -2203,8 +2219,8 @@ pub fn draw_m3_polygon_loader(
     let step = spring(ctx, id, target_step, SpringSpec { damping: 0.6, stiffness: 200.0 });
     let base_idx = step.floor();
     let local_t = (step - base_idx).clamp(-0.25, 1.25);
-    let idx0 = (base_idx.rem_euclid(7.0) as usize) % 7;
-    let idx1 = (idx0 + 1) % 7;
+    let idx0 = (base_idx.rem_euclid(5.0) as usize) % 5;
+    let idx1 = (idx0 + 1) % 5;
     let rot = rel * 0.45 + step * (PI * 0.5);
 
     let steps = 96usize;
@@ -2229,18 +2245,19 @@ pub fn draw_m3_polygon_loader(
     painter.add(Shape::closed_line(outline, Stroke::new(1.3_f32, color)));
 }
 
+/// 清爽低瓣数 5 形态极坐标半径（4 瓣四叶草 ↔ 圆润五边形 ↔ 胶囊 ↔ 6 瓣软花 ↔ 柔和椭圆）
 fn preset_radius(idx: usize, theta: f32) -> f32 {
     match idx {
-        0 => 0.96 + 0.16 * (theta * 10.0).cos(),
-        1 => 0.98 + 0.11 * (theta * 9.0).cos(),
-        2 => 0.96 + 0.10 * (theta * 5.0).cos(),
-        3 => {
+        0 => 0.94 + 0.20 * (theta * 4.0).cos(), // 4 瓣四叶草
+        1 => 0.96 + 0.09 * (theta * 5.0).cos(), // 圆润五边形
+        2 => {
+            // 胶囊 Pill
             let (c, s) = (theta.cos(), theta.sin());
             1.0 / (c * c / 1.39 + s * s / 0.52).sqrt().max(0.2)
         }
-        4 => 0.94 + 0.19 * (theta * 8.0).cos(),
-        5 => 0.94 + 0.22 * (theta * 4.0).cos(),
+        3 => 0.95 + 0.14 * (theta * 6.0).cos(), // 6 瓣软花
         _ => {
+            // 柔和斜椭圆 Oval
             let a = theta - 0.45;
             1.0 / (a.cos().powi(2) / 1.25 + a.sin().powi(2) / 0.67).sqrt().max(0.2)
         }

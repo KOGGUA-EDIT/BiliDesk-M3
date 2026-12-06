@@ -8,6 +8,14 @@ use crate::models::{
     VideoItem,
 };
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UploadedCommentImage {
+    pub img_src: String,
+    pub img_width: u32,
+    pub img_height: u32,
+    pub img_size: f64,
+}
+
 pub(crate) fn parse_comment_item(v: &Value, up_mid: i64, is_top: bool) -> CommentItem {
     let member = v.get("member").cloned().unwrap_or(Value::Null);
     let content = v.get("content").cloned().unwrap_or(Value::Null);
@@ -735,6 +743,50 @@ impl BiliClient {
         Ok(())
     }
 
+    pub async fn upload_comment_image(&self, path: &std::path::Path) -> Result<UploadedCommentImage> {
+        let bytes = tokio::fs::read(path).await?;
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let img_size = (bytes.len() as f64) / 1024.0;
+        let part = reqwest::multipart::Part::bytes(bytes).file_name(fname);
+        let form = reqwest::multipart::Form::new()
+            .part("file_up", part)
+            .text("biz", "new_dyn")
+            .text("category", "daily")
+            .text("csrf", self.csrf());
+        let resp = self
+            .http
+            .post("https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs")
+            .header(reqwest::header::REFERER, "https://www.bilibili.com/")
+            .header(reqwest::header::ORIGIN, "https://www.bilibili.com")
+            .multipart(form)
+            .send()
+            .await?;
+        let v: Value = resp.json().await?;
+        let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+        if code != 0 {
+            let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("图片上传失败");
+            return Err(crate::error::BiliError::Api {
+                code,
+                message: msg.to_string(),
+            });
+        }
+        let d = v.get("data").cloned().unwrap_or(Value::Null);
+        let img_src = val_str(&d, "image_url");
+        if img_src.is_empty() {
+            return Err(crate::error::BiliError::Other("上传成功但未返回 image_url".into()));
+        }
+        Ok(UploadedCommentImage {
+            img_src,
+            img_width: val_i64(&d, "image_width").max(1) as u32,
+            img_height: val_i64(&d, "image_height").max(1) as u32,
+            img_size,
+        })
+    }
+
     pub async fn post_comment(
         &self,
         oid: i64,
@@ -742,6 +794,7 @@ impl BiliClient {
         message: &str,
         root: Option<i64>,
         parent: Option<i64>,
+        pictures: &[UploadedCommentImage],
     ) -> Result<()> {
         let mut form = vec![
             ("oid".into(), oid.to_string()),
@@ -756,6 +809,11 @@ impl BiliClient {
         }
         if let Some(p) = parent {
             form.push(("parent".into(), p.to_string()));
+        }
+        if !pictures.is_empty() {
+            if let Ok(json) = serde_json::to_string(pictures) {
+                form.push(("pictures".into(), json));
+            }
         }
         self.post_form(
             "https://api.bilibili.com/x/v2/reply/add",

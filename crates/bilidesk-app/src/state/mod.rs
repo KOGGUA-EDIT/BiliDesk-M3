@@ -121,6 +121,7 @@ pub struct DynamicCommentsState {
     pub inline_reply_target: Option<(i64, i64, String)>,
     pub inline_reply_input: String,
     pub show_inline_emote: bool,
+    pub inline_pending_images: Vec<PathBuf>,
     pub expanded_comment_texts: HashSet<i64>,
     pub expanded_replies: HashMap<i64, Vec<CommentItem>>,
     pub loading_replies: HashSet<i64>,
@@ -282,7 +283,7 @@ pub enum AppCmd {
     PlayLocal { path: PathBuf, record_history: bool },
     LoadComments { target: CommentTarget, oid: i64, comment_type: i32, mode: i32, next_cursor: Option<i64>, reset: bool },
     LoadSubReplies { target: CommentTarget, oid: i64, comment_type: i32, root_rpid: i64, page: i32 },
-    PostComment { target: CommentTarget, oid: i64, comment_type: i32, message: String, root: Option<i64>, parent: Option<i64> },
+    PostComment { target: CommentTarget, oid: i64, comment_type: i32, message: String, root: Option<i64>, parent: Option<i64>, pictures: Vec<PathBuf> },
     LikeComment { target: CommentTarget, oid: i64, comment_type: i32, rpid: i64, like: bool },
     DislikeComment { target: CommentTarget, oid: i64, comment_type: i32, rpid: i64, dislike: bool },
     DeleteComment { target: CommentTarget, oid: i64, comment_type: i32, rpid: i64 },
@@ -440,6 +441,8 @@ pub struct PlayerViewState {
     pub inline_reply_target: Option<(i64, i64, String)>,
     pub inline_reply_input: String,
     pub show_inline_emote: bool,
+    pub inline_pending_images: Vec<PathBuf>,
+    pub comment_pending_images: Vec<PathBuf>,
     pub expanded_comment_texts: HashSet<i64>,
     pub expanded_replies: HashMap<i64, Vec<CommentItem>>,
     pub loading_replies: HashSet<i64>,
@@ -583,6 +586,8 @@ impl Default for PlayerViewState {
             inline_reply_target: None,
             inline_reply_input: String::new(),
             show_inline_emote: false,
+            inline_pending_images: Vec::new(),
+            comment_pending_images: Vec::new(),
             expanded_comment_texts: HashSet::new(),
             expanded_replies: HashMap::new(),
             loading_replies: HashSet::new(),
@@ -1742,6 +1747,36 @@ impl AppState {
 
     pub fn request_image(&mut self, url: &str, ctx: &egui::Context) -> Option<egui::TextureId> {
         self.request_image_sized(url, 480, ctx)
+    }
+
+    /// Load & decode a local image file once into the egui texture cache (for comment attachment previews).
+    pub fn request_local_image(
+        &mut self,
+        path: &std::path::Path,
+        ctx: &egui::Context,
+    ) -> Option<egui::TextureId> {
+        let cache_key = format!("local:{}", path.display());
+        if let Some(handle) = self.textures.get(&cache_key) {
+            return Some(handle.id());
+        }
+        if self.failed_images.contains(&cache_key) {
+            return None;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            self.failed_images.insert(cache_key);
+            return None;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            self.failed_images.insert(cache_key);
+            return None;
+        };
+        let thumb = img.thumbnail(256, 256).to_rgba8();
+        let (w, h) = (thumb.width() as usize, thumb.height() as usize);
+        let color_img = egui::ColorImage::from_rgba_unmultiplied([w, h], thumb.as_raw());
+        let tex = ctx.load_texture(cache_key.clone(), color_img, egui::TextureOptions::LINEAR);
+        let tid = tex.id();
+        self.textures.insert(cache_key, tex);
+        Some(tid)
     }
 
     /// High-resolution variant for large dynamic cover cards & expanded previews (`max_w = 800`).
@@ -3451,35 +3486,53 @@ async fn handle_cmd(
             message,
             root,
             parent,
-        } => match client
-            .post_comment(oid, comment_type, &message, root, parent)
-            .await
-        {
-            Ok(_) => {
-                send(AppEvt::Toast("评论已发送".into()));
-                if let Some(root_rpid) = root {
-                    if let Ok(replies) = client
-                        .get_comment_replies(oid, comment_type, root_rpid, 1)
-                        .await
-                    {
-                        send(AppEvt::SubRepliesLoaded {
-                            target,
-                            root_rpid,
-                            page: 1,
-                            replies,
-                        });
+            pictures,
+        } => {
+            let mut uploaded = Vec::with_capacity(pictures.len());
+            let mut upload_err: Option<String> = None;
+            for p in &pictures {
+                match client.upload_comment_image(p).await {
+                    Ok(info) => uploaded.push(info),
+                    Err(e) => {
+                        upload_err = Some(format!("图片上传失败: {}", e));
+                        break;
                     }
-                } else if let Ok(page) = client.get_comments(oid, comment_type, 2, None).await {
-                    send(AppEvt::CommentsLoaded {
-                        target,
-                        oid,
-                        page,
-                        reset: true,
-                    });
                 }
             }
-            Err(e) => send(AppEvt::Toast(format!("发送评论失败: {}", e))),
-        },
+            if let Some(err) = upload_err {
+                send(AppEvt::Toast(err));
+                return;
+            }
+            match client
+                .post_comment(oid, comment_type, &message, root, parent, &uploaded)
+                .await
+            {
+                Ok(_) => {
+                    send(AppEvt::Toast("评论已发送".into()));
+                    if let Some(root_rpid) = root {
+                        if let Ok(replies) = client
+                            .get_comment_replies(oid, comment_type, root_rpid, 1)
+                            .await
+                        {
+                            send(AppEvt::SubRepliesLoaded {
+                                target,
+                                root_rpid,
+                                page: 1,
+                                replies,
+                            });
+                        }
+                    } else if let Ok(page) = client.get_comments(oid, comment_type, 2, None).await {
+                        send(AppEvt::CommentsLoaded {
+                            target,
+                            oid,
+                            page,
+                            reset: true,
+                        });
+                    }
+                }
+                Err(e) => send(AppEvt::Toast(format!("发送评论失败: {}", e))),
+            }
+        }
         AppCmd::LikeComment {
             target,
             oid,

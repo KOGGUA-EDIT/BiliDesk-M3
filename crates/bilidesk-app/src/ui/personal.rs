@@ -1206,6 +1206,7 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                     message: txt,
                                                     root: Some(root),
                                                     parent: Some(it.source_id),
+                                                    pictures: Vec::new(),
                                                 });
                                                 state.msg_reply_input.clear();
                                                 state.msg_reply_target_id = None;

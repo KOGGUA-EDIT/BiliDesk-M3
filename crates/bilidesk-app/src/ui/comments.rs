@@ -4,12 +4,16 @@
 //! and the Dynamic Comments Drawer (`CommentTarget::Dynamic`) so every visual or
 //! interaction update applies everywhere simultaneously.
 
-use egui::{CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, pos2, vec2};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use crate::state::{AppCmd, AppState, CommentTarget};
 use crate::theme::{
-    M3BtnVariant, M3Icon, Md3Tokens, SPACE_2, draw_m3_polygon_loader, font_medium, m3_button,
-    m3_icon_button, m3_icon_text_button, render_extracted_highlights,
+    M3BtnVariant, M3Icon, Md3Tokens, SPACE_2, SpringSpec, draw_m3_icon, draw_m3_polygon_loader,
+    font_medium, lerp_color, m3_button, m3_icon_button, m3_icon_text_button,
+    render_extracted_highlights, spring,
 };
 use crate::ui::{
     dimmed_hint_text, format_relative_time, paint_circle_avatar, paint_top_scroll_fade_alpha,
@@ -37,6 +41,121 @@ pub struct CommentThreadConfig {
     pub top_spacer: f32,
     pub fade_alpha: Option<f32>,
     pub close_drawer_on_open_up: bool,
+}
+
+fn comment_expand_toggle(
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    label: &str,
+    fs: f32,
+) -> bool {
+    let font = FontId::new(tokens.fs(fs), font_medium());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, tokens.primary);
+    let size = galley.size() + vec2(10.0, 4.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hov = spring(
+        ui.ctx(),
+        id,
+        if resp.hovered() { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    )
+    .clamp(0.0, 1.0);
+    if hov > 0.01 {
+        let bg = Color32::from_rgba_unmultiplied(
+            tokens.primary.r(),
+            tokens.primary.g(),
+            tokens.primary.b(),
+            (hov * 32.0).round() as u8,
+        );
+        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    }
+    let fg = lerp_color(tokens.primary, tokens.on_primary_container, hov * 0.35);
+    ui.painter()
+        .galley(pos2(rect.left() + 5.0, rect.center().y - galley.size().y * 0.5), galley, fg);
+    resp.clicked()
+}
+
+pub(crate) fn render_composer_emote_preview(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    text: &str,
+) {
+    if !text.contains('[') || !text.contains(']') {
+        return;
+    }
+    egui::Frame::NONE
+        .fill(tokens.surface_container)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            render_comment_rich_body(state, ui, tokens, text, &HashMap::new(), 12.5);
+        });
+}
+
+pub(crate) fn render_pending_images_strip(
+    state: &mut AppState,
+    ui: &mut egui::Ui,
+    tokens: &Md3Tokens,
+    paths: &mut Vec<PathBuf>,
+    id_scope: &str,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut remove_idx: Option<usize> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (idx, p) in paths.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+            let tex = state.request_local_image(p, ui.ctx());
+            crate::ui::paint_cover_image(
+                state,
+                ui,
+                rect,
+                CornerRadius::same(8),
+                tex,
+                tokens.surface_container_highest,
+            );
+            let del_rect = Rect::from_min_size(pos2(rect.right() - 18.0, rect.top() + 2.0), vec2(16.0, 16.0));
+            let del_resp = ui.interact(del_rect, Id::new((id_scope, "rm_img", idx)), Sense::click());
+            let bg_a = if del_resp.hovered() { 225 } else { 170 };
+            ui.painter()
+                .circle_filled(del_rect.center(), 8.0, Color32::from_black_alpha(bg_a));
+            draw_m3_icon(ui.painter(), del_rect.center(), M3Icon::Close, Color32::WHITE, 10.0);
+            if del_resp.on_hover_text("移除图片").clicked() {
+                remove_idx = Some(idx);
+            } else {
+                let _ = resp.on_hover_text(p.file_name().and_then(|n| n.to_str()).unwrap_or("图片"));
+            }
+        }
+    });
+    if let Some(idx) = remove_idx {
+        paths.remove(idx);
+    }
+}
+
+pub(crate) fn pick_comment_images(paths: &mut Vec<PathBuf>) {
+    if paths.len() >= 3 {
+        return;
+    }
+    if let Some(picked) = rfd::FileDialog::new()
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
+        .pick_files()
+    {
+        for p in picked {
+            if paths.len() >= 3 {
+                break;
+            }
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
 }
 
 fn draw_thread_trunk_and_branches(
@@ -315,17 +434,13 @@ pub fn render_comment_thread_list(
                                     render_comment_rich_body(
                                         state, ui, tokens, &preview, &c.emotes, 13.0,
                                     );
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new("展开")
-                                                    .size(tokens.fs(12.0))
-                                                    .color(tokens.primary),
-                                            )
-                                            .sense(Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
+                                    if comment_expand_toggle(
+                                        ui,
+                                        tokens,
+                                        Id::new(("cmt-exp", c.rpid)),
+                                        "展开",
+                                        12.0,
+                                    ) {
                                         match target {
                                             CommentTarget::Player => {
                                                 state.player.expanded_comment_texts.insert(c.rpid);
@@ -340,16 +455,13 @@ pub fn render_comment_thread_list(
                                         state, ui, tokens, &c.message, &c.emotes, 13.0,
                                     );
                                     if char_len > 40
-                                        && ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new("收起")
-                                                        .size(tokens.fs(12.0))
-                                                        .color(tokens.primary),
-                                                )
-                                                .sense(Sense::click()),
-                                            )
-                                            .clicked()
+                                        && comment_expand_toggle(
+                                            ui,
+                                            tokens,
+                                            Id::new(("cmt-col", c.rpid)),
+                                            "收起",
+                                            12.0,
+                                        )
                                     {
                                         match target {
                                             CommentTarget::Player => {
@@ -609,17 +721,13 @@ pub fn render_comment_thread_list(
                                             render_comment_rich_body(
                                                 state, ui, tokens, &prev, &sub.emotes, 12.5,
                                             );
-                                            if ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new("展开")
-                                                            .size(tokens.fs(11.5))
-                                                            .color(tokens.primary),
-                                                    )
-                                                    .sense(Sense::click()),
-                                                )
-                                                .clicked()
-                                            {
+                                            if comment_expand_toggle(
+                                                ui,
+                                                tokens,
+                                                Id::new(("sub-exp", sub.rpid)),
+                                                "展开",
+                                                11.5,
+                                            ) {
                                                 match target {
                                                     CommentTarget::Player => {
                                                         state
@@ -645,16 +753,13 @@ pub fn render_comment_thread_list(
                                                 12.5,
                                             );
                                             if sub_chars > 40
-                                                && ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new("收起")
-                                                                .size(tokens.fs(11.5))
-                                                                .color(tokens.primary),
-                                                        )
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .clicked()
+                                                && comment_expand_toggle(
+                                                    ui,
+                                                    tokens,
+                                                    Id::new(("sub-col", sub.rpid)),
+                                                    "收起",
+                                                    11.5,
+                                                )
                                             {
                                                 match target {
                                                     CommentTarget::Player => {
@@ -883,17 +988,60 @@ pub fn render_comment_thread_list(
                                                         };
                                                         ui.add(
                                                             egui::TextEdit::multiline(buf)
-                                                                .desired_rows(2)
+                                                                .desired_rows(1)
+                                                                .min_size(vec2(inner_w, 38.0))
                                                                 .desired_width(inner_w)
+                                                                .margin(egui::Margin::symmetric(10, 9))
+                                                                .vertical_align(egui::Align::Center)
                                                                 .hint_text(dimmed_hint_text(
                                                                     tokens,
-                                                                    format!(
-                                                                        "回复 @{}... (Ctrl+Enter 发送)",
-                                                                        target_name
-                                                                    ),
+                                                                    "输入回复内容... (Ctrl+Enter 发送)",
                                                                 )),
                                                         )
                                                     };
+
+                                                    let preview_text = match target {
+                                                        CommentTarget::Player => {
+                                                            state.player.inline_reply_input.clone()
+                                                        }
+                                                        CommentTarget::Dynamic => {
+                                                            state.dyn_comments.inline_reply_input.clone()
+                                                        }
+                                                    };
+                                                    render_composer_emote_preview(
+                                                        state,
+                                                        ui,
+                                                        tokens,
+                                                        &preview_text,
+                                                    );
+
+                                                    let mut pending_imgs = match target {
+                                                        CommentTarget::Player => std::mem::take(
+                                                            &mut state.player.inline_pending_images,
+                                                        ),
+                                                        CommentTarget::Dynamic => std::mem::take(
+                                                            &mut state
+                                                                .dyn_comments
+                                                                .inline_pending_images,
+                                                        ),
+                                                    };
+                                                    render_pending_images_strip(
+                                                        state,
+                                                        ui,
+                                                        tokens,
+                                                        &mut pending_imgs,
+                                                        "inline_rep",
+                                                    );
+                                                    match target {
+                                                        CommentTarget::Player => {
+                                                            state.player.inline_pending_images =
+                                                                pending_imgs;
+                                                        }
+                                                        CommentTarget::Dynamic => {
+                                                            state.dyn_comments.inline_pending_images =
+                                                                pending_imgs;
+                                                        }
+                                                    }
 
                                                     let action_row_h =
                                                         (36.0 * tokens.font_scale.max(1.0)).round();
@@ -942,6 +1090,35 @@ pub fn render_comment_thread_list(
                                                                     state.send(AppCmd::LoadEmotes);
                                                                 }
                                                             }
+                                                            let img_cnt = match target {
+                                                                CommentTarget::Player => state
+                                                                    .player
+                                                                    .inline_pending_images
+                                                                    .len(),
+                                                                CommentTarget::Dynamic => state
+                                                                    .dyn_comments
+                                                                    .inline_pending_images
+                                                                    .len(),
+                                                            };
+                                                            if m3_icon_button(
+                                                                ui,
+                                                                tokens,
+                                                                M3Icon::Image,
+                                                                img_cnt > 0,
+                                                                action_row_h,
+                                                                "添加图片 (最多3张)",
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                match target {
+                                                                    CommentTarget::Player => {
+                                                                        pick_comment_images(&mut state.player.inline_pending_images);
+                                                                    }
+                                                                    CommentTarget::Dynamic => {
+                                                                        pick_comment_images(&mut state.dyn_comments.inline_pending_images);
+                                                                    }
+                                                                }
+                                                            }
                                                             ui.with_layout(
                                                                 egui::Layout::right_to_left(
                                                                     egui::Align::Center,
@@ -961,6 +1138,10 @@ pub fn render_comment_thread_list(
                                                                                 .inline_reply_input
                                                                                 .trim()
                                                                                 .is_empty()
+                                                                                || !state
+                                                                                    .player
+                                                                                    .inline_pending_images
+                                                                                    .is_empty()
                                                                         }
                                                                         CommentTarget::Dynamic => {
                                                                             !state
@@ -968,6 +1149,10 @@ pub fn render_comment_thread_list(
                                                                                 .inline_reply_input
                                                                                 .trim()
                                                                                 .is_empty()
+                                                                                || !state
+                                                                                    .dyn_comments
+                                                                                    .inline_pending_images
+                                                                                    .is_empty()
                                                                         }
                                                                     };
                                                                     if (ctrl_enter
@@ -981,17 +1166,29 @@ pub fn render_comment_thread_list(
                                                                         && can_send
                                                                         && oid > 0
                                                                     {
-                                                                        let raw = match target {
-                                                                            CommentTarget::Player => state
-                                                                                .player
-                                                                                .inline_reply_input
-                                                                                .trim()
-                                                                                .to_string(),
-                                                                            CommentTarget::Dynamic => state
-                                                                                .dyn_comments
-                                                                                .inline_reply_input
-                                                                                .trim()
-                                                                                .to_string(),
+                                                                        let (raw, pictures) = match target {
+                                                                            CommentTarget::Player => (
+                                                                                state
+                                                                                    .player
+                                                                                    .inline_reply_input
+                                                                                    .trim()
+                                                                                    .to_string(),
+                                                                                state
+                                                                                    .player
+                                                                                    .inline_pending_images
+                                                                                    .clone(),
+                                                                            ),
+                                                                            CommentTarget::Dynamic => (
+                                                                                state
+                                                                                    .dyn_comments
+                                                                                    .inline_reply_input
+                                                                                    .trim()
+                                                                                    .to_string(),
+                                                                                state
+                                                                                    .dyn_comments
+                                                                                    .inline_pending_images
+                                                                                    .clone(),
+                                                                            ),
                                                                         };
                                                                         let msg = if parent_id
                                                                             != root_id
@@ -1019,6 +1216,7 @@ pub fn render_comment_thread_list(
                                                                                 parent: Some(
                                                                                     parent_id,
                                                                                 ),
+                                                                                pictures,
                                                                             },
                                                                         );
                                                                     }
@@ -1321,11 +1519,13 @@ fn toggle_inline_reply(
                 state.player.inline_reply_target = Some(new_target);
                 state.player.inline_reply_input.clear();
                 state.player.show_inline_emote = false;
+                state.player.inline_pending_images.clear();
             }
             CommentTarget::Dynamic => {
                 state.dyn_comments.inline_reply_target = Some(new_target);
                 state.dyn_comments.inline_reply_input.clear();
                 state.dyn_comments.show_inline_emote = false;
+                state.dyn_comments.inline_pending_images.clear();
             }
         }
     }
@@ -1337,11 +1537,13 @@ fn clear_inline_reply(state: &mut AppState, target: CommentTarget) {
             state.player.inline_reply_target = None;
             state.player.inline_reply_input.clear();
             state.player.show_inline_emote = false;
+            state.player.inline_pending_images.clear();
         }
         CommentTarget::Dynamic => {
             state.dyn_comments.inline_reply_target = None;
             state.dyn_comments.inline_reply_input.clear();
             state.dyn_comments.show_inline_emote = false;
+            state.dyn_comments.inline_pending_images.clear();
         }
     }
 }

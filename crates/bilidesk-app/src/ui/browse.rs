@@ -1351,6 +1351,7 @@ pub fn render_dynamic_comments_drawer(
                                         message: msg,
                                         root: None,
                                         parent: None,
+                                        pictures: Vec::new(),
                                     });
                                 }
                             });
