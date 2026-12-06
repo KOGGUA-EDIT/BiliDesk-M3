@@ -493,13 +493,48 @@ pub fn render_comment_thread_list(
                                                 pic_tex,
                                                 tokens.surface_container_high,
                                             );
-                                            if presp.on_hover_text("查看大图").clicked() {
+                                            let presp = presp.on_hover_text("左键查看大图 · 右键复制/另存为/下载");
+                                            if presp.clicked() {
                                                 state.open_image_viewer_in(
                                                     urls.clone(),
                                                     pi,
                                                     target == CommentTarget::Player,
                                                 );
                                             }
+                                            let u_ctx = u.clone();
+                                            presp.context_menu(|ui| {
+                                                if ui.button("复制图片").clicked() {
+                                                    state.send(AppCmd::CopyImageToClipboard {
+                                                        url: u_ctx.clone(),
+                                                    });
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("另存为...").clicked() {
+                                                    let default_name = u_ctx
+                                                        .split('?')
+                                                        .next()
+                                                        .and_then(|s| s.rsplit('/').next())
+                                                        .filter(|s| !s.is_empty())
+                                                        .unwrap_or("comment_image.jpg")
+                                                        .to_string();
+                                                    if let Some(dest) = rfd::FileDialog::new()
+                                                        .set_file_name(&default_name)
+                                                        .save_file()
+                                                    {
+                                                        state.send(AppCmd::SaveImageAs {
+                                                            url: u_ctx.clone(),
+                                                            dest,
+                                                        });
+                                                    }
+                                                    ui.close_menu();
+                                                }
+                                                if ui.button("下载图片").clicked() {
+                                                    state.send(AppCmd::DownloadImageToDefault {
+                                                        url: u_ctx.clone(),
+                                                    });
+                                                    ui.close_menu();
+                                                }
+                                            });
                                         }
                                     });
                                 }

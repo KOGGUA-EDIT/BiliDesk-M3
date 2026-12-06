@@ -397,6 +397,7 @@ impl BiliClient {
                     .map(|l| val_str(l, "text"))
                     .unwrap_or_default(),
                 is_followed: d.get("is_followed").and_then(|x| x.as_bool()).unwrap_or(false),
+                top_photo: norm_url(&val_str(&d, "top_photo")),
                 ..Default::default()
             },
             Err(_) => {
@@ -424,6 +425,12 @@ impl BiliClient {
                     following: val_i64(&c, "attention"),
                     videos: val_i64(&d, "archive_count"),
                     is_followed: d.get("following").and_then(|x| x.as_bool()).unwrap_or(false),
+                    top_photo: d
+                        .get("space")
+                        .and_then(|s| s.get("l_img").or_else(|| s.get("s_img")))
+                        .and_then(|v| v.as_str())
+                        .map(norm_url)
+                        .unwrap_or_default(),
                     ..Default::default()
                 }
             }

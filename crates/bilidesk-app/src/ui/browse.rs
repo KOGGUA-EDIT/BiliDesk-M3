@@ -1311,13 +1311,17 @@ pub fn render_dynamic_comments_drawer(
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                                 let my_tex = state.request_image(&my_face, ui.ctx());
                                 let _ = paint_circle_avatar(ui, tokens, my_tex, 28.0, &my_uname);
                                 ui.add_space(4.0);
-                                let edit_resp = ui.add_sized(
-                                    [(ui.available_width() - 74.0).max(110.0), 30.0],
-                                    egui::TextEdit::singleline(&mut state.dyn_comments.input)
+                                let input_w = (ui.available_width() - 74.0).max(110.0);
+                                let edit_resp = ui.add(
+                                    egui::TextEdit::multiline(&mut state.dyn_comments.input)
+                                        .desired_rows(1)
+                                        .desired_width(input_w)
+                                        .min_size(vec2(input_w, 30.0))
+                                        .vertical_align(egui::Align::Center)
                                         .hint_text(crate::ui::dimmed_hint_text(tokens, "发一条友善的评论...")),
                                 );
                                 if m3_icon_button(
@@ -1336,9 +1340,9 @@ pub fn render_dynamic_comments_drawer(
                                     }
                                 }
                                 let enter_send = (edit_resp.lost_focus() || edit_resp.has_focus())
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl);
                                 if (enter_send
-                                    || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论").clicked())
+                                    || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论 (Ctrl+Enter)").clicked())
                                     && !state.dyn_comments.input.trim().is_empty()
                                     && oid > 0
                                 {

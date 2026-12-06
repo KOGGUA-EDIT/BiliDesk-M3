@@ -70,6 +70,43 @@ impl SuperResolutionMode {
     }
 }
 
+/// Real-time GPU video denoising mode (open-source WGSL shaders on `egui-wgpu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DenoiseMode {
+    /// Disabled (original video frames)
+    Off,
+    /// Edge-preserving Bilateral Filter (Gaussian spatial × luma range)
+    Bilateral,
+    /// Non-Local Means (patch-based texture-preserving denoiser)
+    NlMeans,
+    /// Edge-Avoiding À-Trous Wavelet (Dammertz et al. / SVGF style)
+    ATrous,
+    /// Fast 3x3 luminance-ordered Median Filter (impulse / mosquito noise)
+    Median,
+}
+
+impl DenoiseMode {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "降噪",
+            Self::Bilateral => "双边",
+            Self::NlMeans => "NLM",
+            Self::ATrous => "小波",
+            Self::Median => "中值",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "关闭 (原画)",
+            Self::Bilateral => "双边滤波 Bilateral (边缘保持)",
+            Self::NlMeans => "非局部均值 NLMeans (纹理保真)",
+            Self::ATrous => "À-Trous 小波降噪 (动漫/去块)",
+            Self::Median => "3×3 中值滤波 (去噪点/蚊式噪声)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CdnPreset {
     pub id: &'static str,
@@ -118,6 +155,14 @@ pub const AUDIO_TIER_OPTIONS: &[(i32, &str)] = &[
     (30216, "64K 省流"),
 ];
 
+fn default_denoise_mode() -> DenoiseMode {
+    DenoiseMode::Off
+}
+
+fn default_denoise_strength() -> u32 {
+    50
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -158,6 +203,10 @@ pub struct AppSettings {
     pub hardware_decoding_enabled: bool,
     pub super_resolution_mode: SuperResolutionMode,
     pub super_resolution_sharpness: u32, // 0..=200
+    #[serde(default = "default_denoise_mode")]
+    pub denoise_mode: DenoiseMode,
+    #[serde(default = "default_denoise_strength")]
+    pub denoise_strength: u32, // 0..=100
 
     // Danmaku
     pub danmaku_enabled: bool,
@@ -178,6 +227,8 @@ pub struct AppSettings {
 
     // Data & About
     pub download_dir: String,
+    #[serde(default)]
+    pub image_download_dir: String,
     pub auto_check_update: bool,
 
     // Persisted UX state
@@ -232,6 +283,8 @@ impl Default for AppSettings {
             hardware_decoding_enabled: true,
             super_resolution_mode: SuperResolutionMode::Off,
             super_resolution_sharpness: 60,
+            denoise_mode: DenoiseMode::Off,
+            denoise_strength: 50,
 
             danmaku_enabled: true,
             danmaku_smart_filter: true,
@@ -249,6 +302,7 @@ impl Default for AppSettings {
             shortcuts: HashMap::new(),
 
             download_dir: String::new(),
+            image_download_dir: String::new(),
             auto_check_update: true,
 
             follow_card_wall: false,
@@ -297,6 +351,7 @@ impl AppSettings {
         self.player_volume = self.player_volume.clamp(0.0, 100.0);
         self.player_side_panel_width = self.player_side_panel_width.clamp(260.0, 760.0);
         self.super_resolution_sharpness = self.super_resolution_sharpness.min(200);
+        self.denoise_strength = self.denoise_strength.min(100);
         self.filter_blocked_ups.truncate(500);
         self.filter_blocked_titles.truncate(500);
         self.search_history.truncate(30);
@@ -307,6 +362,14 @@ impl AppSettings {
             paths.default_download_dir.clone()
         } else {
             Path::new(&self.download_dir).to_path_buf()
+        }
+    }
+
+    pub fn effective_image_download_dir(&self, paths: &AppPaths) -> PathBuf {
+        if self.image_download_dir.trim().is_empty() {
+            paths.default_image_download_dir.clone()
+        } else {
+            Path::new(&self.image_download_dir).to_path_buf()
         }
     }
 

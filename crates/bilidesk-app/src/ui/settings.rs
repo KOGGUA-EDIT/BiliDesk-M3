@@ -917,6 +917,52 @@ fn render_playback(
         });
     }
 
+    // ---- 实时 GPU 降噪
+    let dn_off = state.settings.denoise_mode == bili_core::DenoiseMode::Off;
+    let dn_items = if dn_off { 1 } else { 2 };
+    group_title(ui, tokens, "实时 GPU 降噪");
+    group_item(ui, tokens, pos_of(0, dn_items), |ui| {
+        item_stack(
+            ui,
+            tokens,
+            "降噪算法 (开源 WGSL 着色器)",
+            "内置 4 套实时 GPU 降噪算法（双边滤波 Bilateral / 非局部均值 NLMeans / À-Trous 小波 / 3×3 中值），可与超分管线串联，先降噪再放大。",
+            |ui| {
+                let opts = [
+                    (bili_core::DenoiseMode::Off, "关闭"),
+                    (bili_core::DenoiseMode::Bilateral, "双边滤波 Bilateral"),
+                    (bili_core::DenoiseMode::NlMeans, "非局部均值 NLMeans"),
+                    (bili_core::DenoiseMode::ATrous, "À-Trous 小波"),
+                    (bili_core::DenoiseMode::Median, "3×3 中值滤波"),
+                ];
+                if m3_expressive_toggle_group(
+                    ui,
+                    tokens,
+                    Id::new("set-dn-mode"),
+                    &opts,
+                    &mut state.settings.denoise_mode,
+                ) {
+                    *changed = true;
+                }
+            },
+        );
+    });
+    if !dn_off {
+        group_item(ui, tokens, pos_of(1, dn_items), |ui| {
+            if item_slider(
+                ui,
+                tokens,
+                "降噪强度",
+                "调节滤波平滑度与细节保留之间的平衡",
+                &mut state.settings.denoise_strength,
+                0..=100,
+                "%",
+            ) {
+                *changed = true;
+            }
+        });
+    }
+
     // ---- SponsorBlock
     group_title(ui, tokens, "SponsorBlock 跳过赞助片段");
     group_item(ui, tokens, ItemPos::First, |ui| {
@@ -1621,13 +1667,41 @@ fn render_general(
     group_title(ui, tokens, "下载与缓存");
     group_item(ui, tokens, ItemPos::First, |ui| {
         let dir = state.settings.effective_download_dir(&state.paths);
-        item_row(ui, tokens, "下载目录", &dir.display().to_string(), |ui| {
+        item_row(ui, tokens, "视频下载目录", &dir.display().to_string(), |ui| {
+            if !state.settings.download_dir.trim().is_empty()
+                && m3_button(ui, tokens, "恢复默认", M3BtnVariant::Text).clicked()
+            {
+                state.settings.download_dir.clear();
+                *changed = true;
+            }
             if m3_button(ui, tokens, "打开目录", M3BtnVariant::Text).clicked() {
+                let _ = std::fs::create_dir_all(&dir);
                 let _ = open::that(&dir);
             }
             if m3_button(ui, tokens, "更改目录...", M3BtnVariant::Tonal).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
                     state.settings.download_dir = p.to_string_lossy().into_owned();
+                    *changed = true;
+                }
+            }
+        });
+    });
+    group_item(ui, tokens, ItemPos::Middle, |ui| {
+        let img_dir = state.settings.effective_image_download_dir(&state.paths);
+        item_row(ui, tokens, "图片 / 文件下载目录", &img_dir.display().to_string(), |ui| {
+            if !state.settings.image_download_dir.trim().is_empty()
+                && m3_button(ui, tokens, "恢复默认", M3BtnVariant::Text).clicked()
+            {
+                state.settings.image_download_dir.clear();
+                *changed = true;
+            }
+            if m3_button(ui, tokens, "打开目录", M3BtnVariant::Text).clicked() {
+                let _ = std::fs::create_dir_all(&img_dir);
+                let _ = open::that(&img_dir);
+            }
+            if m3_button(ui, tokens, "更改目录...", M3BtnVariant::Tonal).clicked() {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    state.settings.image_download_dir = p.to_string_lossy().into_owned();
                     *changed = true;
                 }
             }

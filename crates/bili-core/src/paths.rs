@@ -8,6 +8,7 @@ pub struct AppPaths {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub default_download_dir: PathBuf,
+    pub default_image_download_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -21,13 +22,26 @@ impl AppPaths {
             .as_ref()
             .map(|p| p.cache_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("./cache"));
-        let default_download_dir = directories::UserDirs::new()
-            .and_then(|u| u.download_dir().map(|d| d.join("BiliDesk-M3")))
-            .unwrap_or_else(|| data_dir.join("downloads"));
+
+        let app_root = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| data_dir.clone());
+        let exe_dl_root = app_root.join("Download");
+        let dl_root = if fs::create_dir_all(&exe_dl_root).is_ok() {
+            exe_dl_root
+        } else {
+            let fallback = data_dir.join("Download");
+            let _ = fs::create_dir_all(&fallback);
+            fallback
+        };
+        let default_download_dir = dl_root.join("视频");
+        let default_image_download_dir = dl_root.join("图片");
 
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&cache_dir);
         let _ = fs::create_dir_all(&default_download_dir);
+        let _ = fs::create_dir_all(&default_image_download_dir);
 
         // One-time seamless migration from legacy `BiliDesk-Q` data directory (if present)
         if let Some(legacy) = ProjectDirs::from("com", "BiliDeskQ", "BiliDesk-Q") {
@@ -47,6 +61,7 @@ impl AppPaths {
             data_dir,
             cache_dir,
             default_download_dir,
+            default_image_download_dir,
         }
     }
 

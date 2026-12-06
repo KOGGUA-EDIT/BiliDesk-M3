@@ -1238,11 +1238,18 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
 
 pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens, mid: i64) {
     if let Some(u) = state.space_user.clone() {
-        egui::Frame::NONE
-            .fill(tokens.surface_container_low)
+        let top_tex = if !u.top_photo.is_empty() {
+            state.request_image(&u.top_photo, ui.ctx())
+        } else {
+            None
+        };
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let card_resp = egui::Frame::NONE
+            .fill(Color32::TRANSPARENT)
             .corner_radius(CornerRadius::same(14))
-            .inner_margin(12.0)
+            .inner_margin(14.0)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let tex = state.request_image(&u.face, ui.ctx());
                     let _ = paint_circle_avatar(ui, tokens, tex, 56.0, &u.uname);
@@ -1274,9 +1281,82 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                     });
                 });
             });
+
+        let card_rect = card_resp.response.rect;
+        let mut bg_shapes = vec![egui::Shape::rect_filled(
+            card_rect,
+            CornerRadius::same(14),
+            tokens.surface_container_low,
+        )];
+        if let Some(tid) = top_tex {
+            let img_sz = ui
+                .ctx()
+                .tex_manager()
+                .read()
+                .meta(tid)
+                .map(|m| m.size)
+                .unwrap_or([16, 9]);
+            let banner_left = (card_rect.left() + card_rect.width() * 0.34).min(card_rect.right());
+            let banner_rect = Rect::from_min_max(pos2(banner_left, card_rect.top()), card_rect.max);
+            if banner_rect.width() > 24.0 && banner_rect.height() > 16.0 {
+                let tw = img_sz[0].max(1) as f32;
+                let th = img_sz[1].max(1) as f32;
+                let tex_aspect = tw / th;
+                let box_aspect = banner_rect.width() / banner_rect.height();
+                let uv = if box_aspect > tex_aspect {
+                    let vh = (tex_aspect / box_aspect).clamp(0.0, 1.0);
+                    let y0 = (1.0 - vh) * 0.5;
+                    Rect::from_min_max(pos2(0.0, y0), pos2(1.0, y0 + vh))
+                } else {
+                    let vw = (box_aspect / tex_aspect).clamp(0.0, 1.0);
+                    let x0 = (1.0 - vw) * 0.5;
+                    Rect::from_min_max(pos2(x0, 0.0), pos2(x0 + vw, 1.0))
+                };
+                let fade = state.texture_fade_alpha(tid, ui.ctx());
+                let alpha_u8 = (fade * 230.0).round().clamp(0.0, 255.0) as u8;
+                bg_shapes.push(egui::Shape::Rect(
+                    egui::epaint::RectShape::filled(
+                        banner_rect,
+                        CornerRadius {
+                            nw: 0,
+                            sw: 0,
+                            ne: 14,
+                            se: 14,
+                        },
+                        Color32::from_white_alpha(alpha_u8),
+                    )
+                    .with_texture(tid, uv),
+                ));
+
+                // Smooth horizontal gradient scrim from left card color into right-side banner
+                let base = tokens.surface_container_low;
+                let c0 = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 255);
+                let c1 = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 195);
+                let c2 = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 70);
+                let c3 = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 20);
+                let x0 = banner_rect.left();
+                let x1 = banner_rect.left() + banner_rect.width() * 0.30;
+                let x2 = banner_rect.left() + banner_rect.width() * 0.65;
+                let x3 = banner_rect.right();
+                let yt = banner_rect.top();
+                let yb = banner_rect.bottom();
+                let mut mesh = egui::Mesh::default();
+                for &(x, col) in &[(x0, c0), (x1, c1), (x2, c2), (x3, c3)] {
+                    mesh.colored_vertex(pos2(x, yt), col);
+                    mesh.colored_vertex(pos2(x, yb), col);
+                }
+                for seg in 0..3u32 {
+                    let i = seg * 2;
+                    mesh.add_triangle(i, i + 2, i + 1);
+                    mesh.add_triangle(i + 1, i + 2, i + 3);
+                }
+                bg_shapes.push(egui::Shape::mesh(mesh));
+            }
+        }
+        ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));
     }
 
-    ui.add_space(6.0);
+    ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         if m3_sliding_tabs(
             ui,
@@ -1350,7 +1430,10 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
         .map(|u| u.uname.clone())
         .unwrap_or_default();
 
-    let scroll_out = egui::ScrollArea::vertical().id_salt(("space_scroll", mid, state.space_tab)).show(ui, |ui| match state.space_tab {
+    let content_rect = ui.available_rect_before_wrap();
+    let scroll_out = egui::ScrollArea::vertical().id_salt(("space_scroll", mid, state.space_tab)).show(ui, |ui| {
+        ui.add_space(6.0);
+        match state.space_tab {
         0 => {
             let mut vids = state.space_videos.clone();
             for v in &mut vids {
@@ -1441,7 +1524,9 @@ pub fn render_user_space(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3To
                 ui.add_space(6.0);
             }
         }
+        }
     });
+    crate::ui::paint_top_scroll_fade(ui.painter(), content_rect, tokens.surface);
     if state.space_tab == 1 {
         let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
         if max_scroll > 40.0

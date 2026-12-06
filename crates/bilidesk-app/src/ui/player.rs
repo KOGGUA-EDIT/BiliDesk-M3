@@ -691,6 +691,9 @@ fn player_window_body(
         if !state.player.closing {
             render_player_modals(state, vp_ctx, tokens);
             crate::ui::render_image_viewer_overlay(state, vp_ctx, tokens, true);
+            if !inline {
+                crate::ui::render_toast_overlay(state, vp_ctx, tokens);
+            }
         }
 
         // Drive high-rate repaint ONLY when danmaku is actively scrolling; otherwise let
@@ -981,7 +984,9 @@ fn render_video_stage(
                 state.player.fullscreen,
                 state.settings.super_resolution_mode.is_ai(),
             );
-            let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off {
+            let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off
+                || state.settings.denoise_mode != bili_core::DenoiseMode::Off
+            {
                 vr.latest_rgba_frame()
             } else {
                 None
@@ -1008,7 +1013,8 @@ fn render_video_stage(
                 video_rect
             };
             let sr_mode = state.settings.super_resolution_mode;
-            if sr_mode != SuperResolutionMode::Off {
+            let dn_mode = state.settings.denoise_mode;
+            if sr_mode != SuperResolutionMode::Off || dn_mode != bili_core::DenoiseMode::Off {
                 if let (Some(frame), Some(target_format)) = (sr_frame, state.wgpu_target_format) {
                     let ppp = ui.ctx().pixels_per_point().max(1.0);
                     let dst_w = (draw_rect.width() * ppp).round().clamp(64.0, 3840.0) as u32;
@@ -1020,6 +1026,9 @@ fn render_video_stage(
                             mode: sr_mode,
                             sharpness: (state.settings.super_resolution_sharpness as f32 / 100.0)
                                 .clamp(0.0, 2.0),
+                            denoise_mode: dn_mode,
+                            denoise_strength: (state.settings.denoise_strength as f32 / 100.0)
+                                .clamp(0.0, 1.0),
                             alpha: window_alpha.clamp(0.0, 1.0),
                             dst_px: [dst_w, dst_h],
                             target_format,
@@ -1251,6 +1260,7 @@ fn render_video_stage(
     let any_popup_open = state.player.show_danmaku_popup
         || state.player.show_quality_popup
         || state.player.show_sr_popup
+        || state.player.show_denoise_popup
         || state.player.show_speed_popup
         || state.player.show_subtitle_popup
         || state.player.show_chapter_popup;
@@ -1556,6 +1566,30 @@ fn render_video_stage(
                             }
                         }
 
+                        // Real-time GPU Video Denoise quick toggle button + anchor
+                        {
+                            let dn_mode = state.settings.denoise_mode;
+                            let dn_active = dn_mode != bili_core::DenoiseMode::Off
+                                || state.player.show_denoise_popup;
+                            let dn_resp = m3_button(
+                                ui,
+                                tokens,
+                                dn_mode.short_label(),
+                                if dn_active {
+                                    M3BtnVariant::Filled
+                                } else {
+                                    M3BtnVariant::Tonal
+                                },
+                            )
+                            .on_hover_text(format!("实时 GPU 降噪: {}", dn_mode.display_name()));
+                            state.player.anchor_denoise = Some(dn_resp.rect);
+                            if dn_resp.clicked() {
+                                let next = !state.player.show_denoise_popup;
+                                close_all_control_popups(state);
+                                state.player.show_denoise_popup = next;
+                            }
+                        }
+
                         // Real-time GPU Super-Resolution quick toggle button + anchor
                         {
                             let sr_mode = state.settings.super_resolution_mode;
@@ -1653,6 +1687,7 @@ fn close_all_control_popups(state: &mut AppState) {
     state.player.show_danmaku_popup = false;
     state.player.show_quality_popup = false;
     state.player.show_sr_popup = false;
+    state.player.show_denoise_popup = false;
     state.player.show_speed_popup = false;
     state.player.show_subtitle_popup = false;
     state.player.show_chapter_popup = false;
@@ -1976,6 +2011,88 @@ fn render_control_popups(
     );
     state.player.show_sr_popup = show_sr;
     if sr_changed {
+        state.save_settings();
+    }
+
+    // 1.6 Real-Time GPU Video Denoising Popup
+    let mut show_dn = state.player.show_denoise_popup;
+    let anchor_dn = state.player.anchor_denoise;
+    let mut dn_changed = false;
+    let dn_h = if state.settings.denoise_mode == bili_core::DenoiseMode::Off {
+        260.0
+    } else {
+        320.0
+    };
+    render_morph_popup(
+        ctx,
+        tokens,
+        Id::new("player-popup-denoise"),
+        &mut show_dn,
+        anchor_dn,
+        bounds,
+        ctrl_top_y,
+        292.0,
+        dn_h,
+        "实时 GPU 降噪 (开源算法)",
+        |ui, _close| {
+            for (mode, title, desc) in [
+                (
+                    bili_core::DenoiseMode::Bilateral,
+                    "双边滤波 Bilateral (边缘保持)",
+                    "空间高斯 × 亮度范围高斯 · 平滑噪点同时保留锐利边缘",
+                ),
+                (
+                    bili_core::DenoiseMode::NlMeans,
+                    "非局部均值 NLMeans (纹理保真)",
+                    "5×5 搜索窗口 + 3×3 块相似度 · 高保真去除压缩噪点与颗粒",
+                ),
+                (
+                    bili_core::DenoiseMode::ATrous,
+                    "À-Trous 小波降噪 (动漫/去块)",
+                    "边缘感知 B3 样条稀疏小波 · 适合番剧/低码率去色块",
+                ),
+                (
+                    bili_core::DenoiseMode::Median,
+                    "3×3 中值滤波 (去噪点/蚊式噪声)",
+                    "9 邻域亮度排序中值 · 专治脉冲噪点与字幕边缘蚊式噪点",
+                ),
+                (
+                    bili_core::DenoiseMode::Off,
+                    "关闭 (原画)",
+                    "直接输出原始视频帧",
+                ),
+            ] {
+                let active = state.settings.denoise_mode == mode;
+                let resp = m3_button(
+                    ui,
+                    tokens,
+                    title,
+                    if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
+                )
+                .on_hover_text(desc);
+                if resp.clicked() {
+                    state.settings.denoise_mode = mode;
+                    dn_changed = true;
+                }
+                ui.add_space(3.0);
+            }
+            if state.settings.denoise_mode != bili_core::DenoiseMode::Off {
+                ui.add_space(5.0);
+                if m3_slider_u32(
+                    ui,
+                    tokens,
+                    "降噪强度",
+                    &mut state.settings.denoise_strength,
+                    0..=100,
+                    "%",
+                ) {
+                    dn_changed = true;
+                }
+            }
+        },
+    );
+    state.player.show_denoise_popup = show_dn;
+    if dn_changed {
         state.save_settings();
     }
 
@@ -2444,16 +2561,21 @@ fn render_vod_info_tab_body(
                 let like_cnt = format_count(detail.like);
                 let coin_cnt = format_count(detail.coin);
                 let fav_cnt = format_count(detail.favorite);
-                let items: [(BiliActionIcon, &str, bool, bool, &str); 5] = [
+                let items: [(BiliActionIcon, &str, bool, bool, &str); 4] = [
                     (BiliActionIcon::Like, &like_cnt, detail.is_liked, true, "单击点赞 · 长按一键三连"),
                     (BiliActionIcon::Coin, &coin_cnt, detail.user_coins > 0, true, "投币"),
                     (BiliActionIcon::Favorite, &fav_cnt, detail.is_favored, true, "收藏"),
-                    (BiliActionIcon::Cache, "缓存", false, false, "下载缓存 (DASH)"),
-                    (BiliActionIcon::Share, "分享", false, false, "复制视频链接"),
+                    (
+                        BiliActionIcon::MoreMenu,
+                        "更多",
+                        state.player.show_more_action_popup || state.player.show_download_modal,
+                        false,
+                        "下载视频与分享",
+                    ),
                 ];
 
-                let avail_w = ui.available_width().max(260.0);
-                let col_w = (avail_w / 5.0).floor();
+                let avail_w = ui.available_width().max(240.0);
+                let col_w = (avail_w / 4.0).floor();
                 let mut action_to_run: Option<usize> = None;
 
                 ui.horizontal(|ui| {
@@ -2466,6 +2588,7 @@ fn render_vod_info_tab_body(
                         } else if idx == 2 {
                             state.player.anchor_fav = Some(slot);
                         } else if idx == 3 {
+                            state.player.anchor_more_action = Some(slot);
                             state.player.anchor_download = Some(slot);
                         }
                         let btn_id = Id::new(("bili-act-btn", idx));
@@ -2650,6 +2773,7 @@ fn render_vod_info_tab_body(
                         let next = !state.player.show_coin_modal;
                         state.player.show_fav_modal = false;
                         state.player.show_download_modal = false;
+                        state.player.show_more_action_popup = false;
                         state.player.show_coin_modal = next;
                         if next {
                             state.player.coin_selected_count = 1;
@@ -2660,6 +2784,7 @@ fn render_vod_info_tab_body(
                         let next = !state.player.show_fav_modal;
                         state.player.show_coin_modal = false;
                         state.player.show_download_modal = false;
+                        state.player.show_more_action_popup = false;
                         state.player.show_fav_modal = next;
                         if next {
                             state.player.fav_modal_synced = false;
@@ -2667,15 +2792,11 @@ fn render_vod_info_tab_body(
                         }
                     }
                     Some(3) => {
-                        let next = !state.player.show_download_modal;
+                        let next = !state.player.show_more_action_popup;
                         state.player.show_coin_modal = false;
                         state.player.show_fav_modal = false;
-                        state.player.show_download_modal = next;
-                    }
-                    Some(4) => {
-                        ui.ctx()
-                            .copy_text(format!("https://www.bilibili.com/video/{}", detail.bvid));
-                        state.show_toast("已复制视频链接");
+                        state.player.show_download_modal = false;
+                        state.player.show_more_action_popup = next;
                     }
                     _ => {}
                 }
@@ -3185,7 +3306,7 @@ fn render_vod_info_tab_body(
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                         let my_face = state.nav_user.face.clone();
                         let my_name = if state.nav_user.uname.is_empty() {
                             "我".to_string()
@@ -3195,9 +3316,12 @@ fn render_vod_info_tab_body(
                         let my_tex = state.request_image(&my_face, ui.ctx());
                         let _ = paint_circle_avatar(ui, tokens, my_tex, 28.0, &my_name);
                         ui.add_space(4.0);
-                        let edit_resp = ui.add_sized(
-                            [(ui.available_width() - 108.0).max(90.0), 30.0],
-                            egui::TextEdit::singleline(&mut state.player.comment_input)
+                        let input_w = (ui.available_width() - 108.0).max(90.0);
+                        let edit_resp = ui.add(
+                            egui::TextEdit::multiline(&mut state.player.comment_input)
+                                .desired_rows(1)
+                                .desired_width(input_w)
+                                .min_size(vec2(input_w, 30.0))
                                 .vertical_align(egui::Align::Center)
                                 .hint_text(crate::ui::dimmed_hint_text(tokens, "发一条友善的评论...")),
                         );
@@ -3231,11 +3355,11 @@ fn render_vod_info_tab_body(
                             );
                         }
                         let enter_send = (edit_resp.lost_focus() || edit_resp.has_focus())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl);
                         let can_send = !state.player.comment_input.trim().is_empty()
                             || !state.player.comment_pending_images.is_empty();
                         if (enter_send
-                            || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论")
+                            || m3_icon_button(ui, tokens, M3Icon::Send, false, 30.0, "发送评论 (Ctrl+Enter)")
                                 .clicked())
                             && can_send
                             && oid > 0
@@ -3704,6 +3828,66 @@ fn render_player_modals(state: &mut AppState, ctx: &egui::Context, tokens: &Md3T
         state.player.show_download_modal = show;
         if let Some((req_qn, d)) = start_dl {
             state.spawn_download_video(req_qn, d);
+        }
+    }
+
+    // 4. Collapsible More Actions Menu (下载视频 / 分享)
+    {
+        let mut show = state.player.show_more_action_popup;
+        let anchor = state.player.anchor_more_action;
+        let mut open_dl = false;
+        let mut copy_share = false;
+        render_morph_popup(
+            ctx,
+            tokens,
+            Id::new("player-popup-more-actions"),
+            &mut show,
+            anchor,
+            bounds,
+            fallback_y,
+            210.0,
+            136.0,
+            "更多操作",
+            |ui, close| {
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::Download,
+                    "下载视频",
+                    false,
+                    "下载缓存 (DASH) 到视频目录",
+                )
+                .clicked()
+                {
+                    open_dl = true;
+                    *close = true;
+                }
+                ui.add_space(6.0);
+                if m3_icon_text_button(
+                    ui,
+                    tokens,
+                    M3Icon::Copy,
+                    "分享（复制链接）",
+                    false,
+                    "复制视频链接并提示",
+                )
+                .clicked()
+                {
+                    copy_share = true;
+                    *close = true;
+                }
+            },
+        );
+        state.player.show_more_action_popup = show;
+        if open_dl {
+            state.player.show_download_modal = true;
+        }
+        if copy_share {
+            if let Some(detail) = state.player.detail.as_ref() {
+                let url = format!("https://www.bilibili.com/video/{}", detail.bvid);
+                ctx.copy_text(url.clone());
+                state.show_toast(format!("已复制：{}", url));
+            }
         }
     }
 }

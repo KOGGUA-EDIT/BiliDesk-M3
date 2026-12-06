@@ -964,21 +964,51 @@ pub fn render_main_window(
     }
 
     // Toast Notification Overlay
+    render_toast_overlay(state, ctx, tokens);
+}
+
+pub fn render_toast_overlay(state: &mut AppState, ctx: &egui::Context, tokens: &Md3Tokens) {
     if let Some(ref toast) = state.toast {
         if Instant::now() < toast.until {
+            let max_w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 560.0);
+            let (fill, fg, stroke) = if tokens.is_dark {
+                (
+                    tokens.surface_container_highest,
+                    tokens.on_surface,
+                    egui::Stroke::new(1.0, tokens.outline_variant.gamma_multiply(0.55)),
+                )
+            } else {
+                (
+                    Color32::from_rgb(49, 48, 51),
+                    Color32::from_rgb(244, 239, 244),
+                    egui::Stroke::NONE,
+                )
+            };
             Area::new(Id::new("md3_toast"))
                 .order(Order::Tooltip)
+                .interactable(false)
                 .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                 .show(ctx, |ui| {
+                    ui.set_max_width(max_w);
                     egui::Frame::NONE
-                        .fill(tokens.on_surface)
+                        .fill(fill)
+                        .stroke(stroke)
+                        .shadow(egui::Shadow {
+                            offset: [0, 4],
+                            blur: 16,
+                            spread: 0,
+                            color: Color32::from_black_alpha(if tokens.is_dark { 120 } else { 70 }),
+                        })
                         .corner_radius(CornerRadius::same(20))
-                        .inner_margin(egui::Margin::symmetric(18, 10))
+                        .inner_margin(egui::Margin::symmetric(20, 10))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(&toast.text)
-                                    .color(tokens.surface)
-                                    .font(FontId::new(TYPE_BODY_MEDIUM, font_medium())),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&toast.text)
+                                        .color(fg)
+                                        .font(FontId::new(TYPE_BODY_MEDIUM, font_medium())),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
                         });
                 });
@@ -1194,7 +1224,7 @@ fn floating_tool_btn(
 fn current_page_title(state: &AppState) -> String {
     if let Some(emb) = state.embedded_stack.last() {
         return match emb {
-            EmbeddedPage::UserSpace(_) => "UP 主主页".into(),
+            EmbeddedPage::UserSpace(_) => "主页".into(),
             EmbeddedPage::Bangumi(_) => "番剧详情".into(),
             EmbeddedPage::SpaceCollection { title, .. } => title.clone(),
             EmbeddedPage::UserCenter { .. } => "个人中心".into(),
@@ -3021,6 +3051,36 @@ pub fn render_image_viewer_overlay(
                         }
                     }
                 }
+                let u_ctx = cur_url.clone();
+                bg_resp.context_menu(|ui| {
+                    if ui.button("复制图片").clicked() {
+                        state.send(AppCmd::CopyImageToClipboard { url: u_ctx.clone() });
+                        ui.close_menu();
+                    }
+                    if ui.button("另存为...").clicked() {
+                        let default_name = u_ctx
+                            .split('?')
+                            .next()
+                            .and_then(|s| s.rsplit('/').next())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("image.jpg")
+                            .to_string();
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name(&default_name)
+                            .save_file()
+                        {
+                            state.send(AppCmd::SaveImageAs {
+                                url: u_ctx.clone(),
+                                dest,
+                            });
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("下载图片").clicked() {
+                        state.send(AppCmd::DownloadImageToDefault { url: u_ctx.clone() });
+                        ui.close_menu();
+                    }
+                });
             }
 
             // Left / Right Prev & Next circular arrows for multi-image galleries
@@ -3044,10 +3104,10 @@ pub fn render_image_viewer_overlay(
                 }
             }
 
-            // Top floating M3E toolbar pill (Zoom, Copy URL, Open in Browser, Close)
-            let bar_pos = pos2(screen.right() - 296.0, screen.top() + 18.0 - (1.0 - open_t) * 14.0);
+            // Top floating M3E toolbar pill (Zoom, Copy URL, Download, Open in Browser, Close)
+            let bar_pos = pos2(screen.right() - 332.0, screen.top() + 18.0 - (1.0 - open_t) * 14.0);
             ui.scope_builder(
-                egui::UiBuilder::new().max_rect(Rect::from_min_size(bar_pos, vec2(280.0, 44.0))),
+                egui::UiBuilder::new().max_rect(Rect::from_min_size(bar_pos, vec2(316.0, 44.0))),
                 |ui| {
                     ui.set_opacity(open_t);
                     egui::Frame::NONE
@@ -3086,6 +3146,11 @@ pub fn render_image_viewer_overlay(
                                 if m3_icon_button(ui, tokens, M3Icon::Copy, false, 30.0, "复制图片链接").clicked() {
                                     ctx.copy_text(cur_url.clone());
                                     state.show_toast("已复制图片链接");
+                                }
+                                if m3_icon_button(ui, tokens, M3Icon::Download, false, 30.0, "下载图片").clicked() {
+                                    state.send(AppCmd::DownloadImageToDefault {
+                                        url: cur_url.clone(),
+                                    });
                                 }
                                 if m3_icon_button(ui, tokens, M3Icon::ExternalLink, false, 30.0, "在浏览器打开原图").clicked() {
                                     let _ = open::that(&cur_url);

@@ -469,6 +469,8 @@ pub struct UserCard {
     pub official_desc: String,
     pub vip_label: String,
     pub is_followed: bool,
+    #[serde(default)]
+    pub top_photo: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

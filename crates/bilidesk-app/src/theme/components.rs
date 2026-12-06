@@ -493,27 +493,27 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
     let s = Stroke::new((1.65 * u).clamp(1.2, 2.2), color);
     match icon {
         M3Icon::Refresh => {
-            // Clockwise 280-degree circular arrow with arrowhead pointing clockwise at the end!
-            let r = 5.6 * u;
-            let start_a = -PI * 0.85;
-            let end_a = start_a + TAU * 0.78;
-            let pts: Vec<Pos2> = (0..=20)
+            // Official Google Material Symbols `refresh` (24x24 viewBox):
+            // 7px radius clockwise arc from ~17° (bottom-right) around bottom/left/top to -45° (top-right),
+            // paired with the crisp filled triangle (20,4)-(20,11)-(13,11).
+            let scale = size / 24.0;
+            let r = 7.0 * scale;
+            let arc_stroke = Stroke::new((2.0 * scale).clamp(1.3, 2.3), color);
+            let start_a = 0.289_f32;
+            let end_a = TAU - PI * 0.25;
+            let pts: Vec<Pos2> = (0..=28)
                 .map(|i| {
-                    let a = start_a + (i as f32 / 20.0) * (end_a - start_a);
+                    let a = start_a + (i as f32 / 28.0) * (end_a - start_a);
                     pos2(c.x + a.cos() * r, c.y + a.sin() * r)
                 })
                 .collect();
-            painter.add(Shape::line(pts, s));
-            // Arrowhead at `end_a` pointing along clockwise tangent (-sin(a), cos(a))
-            let tip = pos2(c.x + end_a.cos() * r, c.y + end_a.sin() * r);
-            let tx = -end_a.sin();
-            let ty = end_a.cos();
-            let nx = end_a.cos();
-            let ny = end_a.sin();
-            let wing1 = pos2(tip.x - tx * 3.8 * u - nx * 1.4 * u, tip.y - ty * 3.8 * u - ny * 1.4 * u);
-            let wing2 = pos2(tip.x - tx * 1.6 * u + nx * 3.4 * u, tip.y - ty * 1.6 * u + ny * 3.4 * u);
-            painter.line_segment([tip, wing1], s);
-            painter.line_segment([tip, wing2], s);
+            painter.add(Shape::line(pts, arc_stroke));
+            let tri = vec![
+                pos2(c.x + 8.0 * scale, c.y - 8.0 * scale),
+                pos2(c.x + 8.0 * scale, c.y - 1.0 * scale),
+                pos2(c.x + 1.0 * scale, c.y - 1.0 * scale),
+            ];
+            painter.add(Shape::convex_polygon(tri, color, Stroke::NONE));
         }
         M3Icon::Sun => {
             painter.circle_stroke(c, 3.4 * u, s);
@@ -2423,6 +2423,7 @@ pub enum BiliActionIcon {
     Favorite,
     Cache,
     Share,
+    MoreMenu,
 }
 
 pub fn draw_bili_action_icon(
@@ -2552,19 +2553,30 @@ pub fn draw_bili_action_icon(
             painter.add(Shape::mesh(mesh));
             painter.add(Shape::closed_line(pts, Stroke::new(1.1 * u, color)));
         }
+        BiliActionIcon::MoreMenu => {
+            // Collapsible hamburger menu (three crisp horizontal rounded bars `≡`)
+            let half_w = 7.2 * u;
+            let h = (2.1 * u).max(1.6);
+            let r = (h * 0.5).round().max(1.0) as u8;
+            for dy in [-5.0 * u, 0.0, 5.0 * u] {
+                let bar = Rect::from_center_size(pos2(c.x, c.y + dy), vec2(half_w * 2.0, h));
+                painter.rect_filled(bar, CornerRadius::same(r), color);
+            }
+        }
     }
 }
 
-/// Compact hollow vector play triangle `▷` (replaces Unicode U+25B7 which renders as `□` in YaHei!).
+/// Crisp filled regular equilateral play triangle (正三角形) for video card view counts.
 pub fn draw_hollow_play_triangle(painter: &Painter, c: Pos2, size: f32, color: Color32) {
-    let h = size * 0.52;
-    let w = size * 0.56;
+    let side = size * 0.90;
+    let half_base = side * 0.5;
+    let alt = side * 0.8660254;
     let pts = vec![
-        pos2(c.x - w * 0.45, c.y - h),
-        pos2(c.x + w * 0.65, c.y),
-        pos2(c.x - w * 0.45, c.y + h),
+        pos2(c.x - alt / 3.0, c.y - half_base),
+        pos2(c.x + alt * 2.0 / 3.0, c.y),
+        pos2(c.x - alt / 3.0, c.y + half_base),
     ];
-    painter.add(Shape::closed_line(pts, Stroke::new(1.15_f32, color)));
+    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
 /// Crisp YouTube-style circular checkmark badge next to followed UP names.

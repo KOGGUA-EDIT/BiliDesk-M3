@@ -300,6 +300,9 @@ pub enum AppCmd {
     SendLiveDanmaku(String),
     DownloadCurrentVideo { qn: i32, dest_dir: PathBuf },
     ReportProgress { aid: i64, cid: i64, sec: i64 },
+    CopyImageToClipboard { url: String },
+    SaveImageAs { url: String, dest: PathBuf },
+    DownloadImageToDefault { url: String },
 }
 
 #[derive(Debug)]
@@ -461,10 +464,12 @@ pub struct PlayerViewState {
     pub show_chapter_popup: bool,
     pub show_quality_popup: bool,
     pub show_sr_popup: bool,
+    pub show_denoise_popup: bool,
     pub show_speed_popup: bool,
     pub show_coin_modal: bool,
     pub show_fav_modal: bool,
     pub show_download_modal: bool,
+    pub show_more_action_popup: bool,
     pub custom_speed_input: String,
 
     // Long-press fast-forward state
@@ -493,12 +498,14 @@ pub struct PlayerViewState {
     pub anchor_danmaku: Option<egui::Rect>,
     pub anchor_quality: Option<egui::Rect>,
     pub anchor_sr: Option<egui::Rect>,
+    pub anchor_denoise: Option<egui::Rect>,
     pub anchor_speed: Option<egui::Rect>,
     pub anchor_subtitle: Option<egui::Rect>,
     pub anchor_chapter: Option<egui::Rect>,
     pub anchor_coin: Option<egui::Rect>,
     pub anchor_fav: Option<egui::Rect>,
     pub anchor_download: Option<egui::Rect>,
+    pub anchor_more_action: Option<egui::Rect>,
 
     // Bilibili web-style coin & fav modal state
     pub coin_selected_count: i32,
@@ -605,10 +612,12 @@ impl Default for PlayerViewState {
             show_chapter_popup: false,
             show_quality_popup: false,
             show_sr_popup: false,
+            show_denoise_popup: false,
             show_speed_popup: false,
             show_coin_modal: false,
             show_fav_modal: false,
             show_download_modal: false,
+            show_more_action_popup: false,
             custom_speed_input: "1.0".to_string(),
 
             ff_active: false,
@@ -626,12 +635,14 @@ impl Default for PlayerViewState {
             anchor_danmaku: None,
             anchor_quality: None,
             anchor_sr: None,
+            anchor_denoise: None,
             anchor_speed: None,
             anchor_subtitle: None,
             anchor_chapter: None,
             anchor_coin: None,
             anchor_fav: None,
             anchor_download: None,
+            anchor_more_action: None,
             coin_selected_count: 1,
             coin_also_like: true,
             fav_checked_ids: HashSet::new(),
@@ -3671,7 +3682,189 @@ async fn handle_cmd(
         AppCmd::ReportProgress { aid, cid, sec } => {
             let _ = client.report_history(aid, cid, sec).await;
         }
+        AppCmd::CopyImageToClipboard { url } => {
+            match client.get_bytes(&url, "https://www.bilibili.com/", false).await {
+                Ok(bytes) => match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        match copy_rgba_to_windows_clipboard(rgba.width(), rgba.height(), rgba.as_raw()) {
+                            Ok(()) => send(AppEvt::Toast("已复制图片到剪贴板".into())),
+                            Err(e) => send(AppEvt::Toast(format!("复制图片失败: {}", e))),
+                        }
+                    }
+                    Err(e) => send(AppEvt::Toast(format!("解析图片失败: {}", e))),
+                },
+                Err(e) => send(AppEvt::Toast(format!("下载图片失败: {}", e))),
+            }
+        }
+        AppCmd::SaveImageAs { url, dest } => {
+            match client.get_bytes(&url, "https://www.bilibili.com/", false).await {
+                Ok(bytes) => {
+                    if let Some(parent) = dest.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&dest, &bytes) {
+                        Ok(()) => send(AppEvt::Toast(format!("图片已保存到 {}", dest.display()))),
+                        Err(e) => send(AppEvt::Toast(format!("保存图片失败: {}", e))),
+                    }
+                }
+                Err(e) => send(AppEvt::Toast(format!("下载图片失败: {}", e))),
+            }
+        }
+        AppCmd::DownloadImageToDefault { url } => {
+            match client.get_bytes(&url, "https://www.bilibili.com/", false).await {
+                Ok(bytes) => {
+                    let dir = settings.effective_image_download_dir(&paths);
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        send(AppEvt::Toast(format!("创建图片下载目录失败: {}", e)));
+                        return;
+                    }
+                    let ext = infer_image_ext(&url, &bytes);
+                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let digest = <md5::Md5 as md5::Digest>::digest(url.as_bytes());
+                    let short = format!("{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2]);
+                    let fname = format!("bili_img_{}_{}.{}", ts, short, ext);
+                    let dest = dir.join(&fname);
+                    match std::fs::write(&dest, &bytes) {
+                        Ok(()) => send(AppEvt::Toast(format!("图片已下载：{}", fname))),
+                        Err(e) => send(AppEvt::Toast(format!("写入图片失败: {}", e))),
+                    }
+                }
+                Err(e) => send(AppEvt::Toast(format!("下载图片失败: {}", e))),
+            }
+        }
     }
+}
+
+fn infer_image_ext(url: &str, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return "png";
+    }
+    if bytes.starts_with(b"GIF8") {
+        return "gif";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "webp";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "jpg";
+    }
+    let clean = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    if clean.ends_with(".png") {
+        "png"
+    } else if clean.ends_with(".webp") {
+        "webp"
+    } else if clean.ends_with(".gif") {
+        "gif"
+    } else if clean.ends_with(".jpeg") {
+        "jpeg"
+    } else {
+        "jpg"
+    }
+}
+
+#[cfg(windows)]
+fn copy_rgba_to_windows_clipboard(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    const CF_DIB: u32 = 8;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+        fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "图片尺寸溢出".to_string())?;
+    if rgba.len() < pixel_bytes {
+        return Err("图片像素数据不完整".into());
+    }
+
+    let hdr_size = std::mem::size_of::<BitmapInfoHeader>();
+    let total_size = hdr_size + pixel_bytes;
+
+    unsafe {
+        let h_mem = GlobalAlloc(GMEM_MOVEABLE, total_size);
+        if h_mem.is_null() {
+            return Err("分配剪贴板内存失败".into());
+        }
+        let ptr = GlobalLock(h_mem) as *mut u8;
+        if ptr.is_null() {
+            GlobalFree(h_mem);
+            return Err("锁定剪贴板内存失败".into());
+        }
+
+        let hdr = BitmapInfoHeader {
+            bi_size: hdr_size as u32,
+            bi_width: width as i32,
+            bi_height: -(height as i32), // top-down DIB
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0, // BI_RGB
+            bi_size_image: pixel_bytes as u32,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        std::ptr::copy_nonoverlapping(&hdr as *const BitmapInfoHeader as *const u8, ptr, hdr_size);
+
+        let dst_pixels = std::slice::from_raw_parts_mut(ptr.add(hdr_size), pixel_bytes);
+        for (src_px, dst_px) in rgba[..pixel_bytes].chunks_exact(4).zip(dst_pixels.chunks_exact_mut(4)) {
+            dst_px[0] = src_px[2]; // B
+            dst_px[1] = src_px[1]; // G
+            dst_px[2] = src_px[0]; // R
+            dst_px[3] = src_px[3]; // A
+        }
+        GlobalUnlock(h_mem);
+
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            GlobalFree(h_mem);
+            return Err("无法打开系统剪贴板".into());
+        }
+        EmptyClipboard();
+        let res = SetClipboardData(CF_DIB, h_mem);
+        CloseClipboard();
+        if res.is_null() {
+            GlobalFree(h_mem);
+            return Err("写入系统剪贴板失败".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_rgba_to_windows_clipboard(_width: u32, _height: u32, _rgba: &[u8]) -> Result<(), String> {
+    Err("仅支持 Windows 图片剪贴板".into())
 }
 
 impl AppState {
@@ -3813,6 +4006,7 @@ impl AppState {
                 }
             };
 
+            let _ = std::fs::create_dir_all(&dest_dir);
             let fname = format!("{}_{}.mp4", sanitize_filename(&d.title), d.bvid);
             let out_path = dest_dir.join(fname);
 

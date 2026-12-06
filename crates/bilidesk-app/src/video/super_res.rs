@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bili_core::plugins::{BuiltinSeed, PluginStore};
-use bili_core::SuperResolutionMode;
+use bili_core::{DenoiseMode, SuperResolutionMode};
 use egui_wgpu::wgpu;
 
 use super::VideoFrameRgba;
@@ -261,6 +261,33 @@ impl AiUniforms {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DenoiseUniforms {
+    src_size: [f32; 2],
+    mode: u32,
+    strength: f32,
+    alpha: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+impl DenoiseUniforms {
+    fn as_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out[0..4].copy_from_slice(&self.src_size[0].to_le_bytes());
+        out[4..8].copy_from_slice(&self.src_size[1].to_le_bytes());
+        out[8..12].copy_from_slice(&self.mode.to_le_bytes());
+        out[12..16].copy_from_slice(&self.strength.to_le_bytes());
+        out[16..20].copy_from_slice(&self.alpha.to_le_bytes());
+        out[20..24].copy_from_slice(&self._pad0.to_le_bytes());
+        out[24..28].copy_from_slice(&self._pad1.to_le_bytes());
+        out[28..32].copy_from_slice(&self._pad2.to_le_bytes());
+        out
+    }
+}
+
 struct GpuTexSlot {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -280,6 +307,7 @@ enum ActivePresentKind {
     AlgInter,
     AiAnime4K,
     AiFsrcnnx,
+    DenoisePresent,
 }
 
 /// Lazy-initialized Anime4K-v3.2-Upscale-CNN-x2-(M) 9-pass GPU pipelines.
@@ -315,10 +343,15 @@ pub struct SuperResResources {
     sampler: wgpu::Sampler,
     uniform_buffer: wgpu::Buffer,
     ai_uniform_buffer: wgpu::Buffer,
+    denoise_uniform_buffer: wgpu::Buffer,
     dummy_tex: SimpleTex,
     pass1_pipeline: wgpu::RenderPipeline,
     pass2_pipeline: wgpu::RenderPipeline,
+    denoise_pipeline: wgpu::RenderPipeline,
+    denoise_present_pipeline: wgpu::RenderPipeline,
     src_slot: Option<GpuTexSlot>,
+    src_denoise_bg: Option<wgpu::BindGroup>,
+    denoise_slot: Option<GpuTexSlot>,
     inter_slot: Option<GpuTexSlot>,
     last_uploaded_seq: u64,
     // AI CNN lazy pipelines & cached inference state
@@ -329,7 +362,7 @@ pub struct SuperResResources {
     fsrcnnx_src: Option<Arc<str>>,
     ai_pool: Option<AiFeaturePool>,
     ai_present_bg: Option<wgpu::BindGroup>,
-    last_ai_key: Option<(u64, SuperResolutionMode, u32)>,
+    last_ai_key: Option<(u64, SuperResolutionMode, u32, DenoiseMode, u32)>,
     active_present: ActivePresentKind,
 }
 
@@ -750,6 +783,18 @@ impl SuperResResources {
             mapped_at_creation: false,
         });
 
+        let denoise_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bilidesk_denoise_uniforms"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let denoise_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bilidesk_denoise_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("denoise.wgsl"))),
+        });
+
         let dummy_tex = create_simple_tex(
             device,
             "bilidesk_sr_dummy_1x1",
@@ -777,6 +822,24 @@ impl SuperResResources {
             target_format,
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
+        let denoise_pipeline = make_fullscreen_pipeline(
+            device,
+            "bilidesk_denoise_offscreen",
+            &pipeline_layout,
+            &denoise_shader,
+            "fs_denoise",
+            tex_format,
+            None,
+        );
+        let denoise_present_pipeline = make_fullscreen_pipeline(
+            device,
+            "bilidesk_denoise_present",
+            &pipeline_layout,
+            &denoise_shader,
+            "fs_denoise_present",
+            target_format,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
 
         Self {
             target_format,
@@ -785,10 +848,15 @@ impl SuperResResources {
             sampler,
             uniform_buffer,
             ai_uniform_buffer,
+            denoise_uniform_buffer,
             dummy_tex,
             pass1_pipeline,
             pass2_pipeline,
+            denoise_pipeline,
+            denoise_present_pipeline,
             src_slot: None,
+            src_denoise_bg: None,
+            denoise_slot: None,
             inter_slot: None,
             last_uploaded_seq: 0,
             anime4k_cnn: None,
@@ -865,13 +933,32 @@ impl SuperResResources {
             .as_ref()
             .is_none_or(|s| s.width != w || s.height != h);
         if need_alloc {
-            self.src_slot = Some(self.create_tex_slot(
+            let slot = self.create_tex_slot(
                 device,
                 "bilidesk_sr_src_tex",
                 w,
                 h,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            ));
+            );
+            self.src_denoise_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bilidesk_src_denoise_bg"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&slot.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.denoise_uniform_buffer.as_entire_binding(),
+                    },
+                ],
+            }));
+            self.src_slot = Some(slot);
             self.last_uploaded_seq = 0;
             self.last_ai_key = None;
         }
@@ -900,6 +987,26 @@ impl SuperResResources {
                     self.last_uploaded_seq = frame.seq;
                 }
             }
+        }
+    }
+
+    fn ensure_denoise_slot(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(2);
+        let h = height.max(2);
+        let need_alloc = self
+            .denoise_slot
+            .as_ref()
+            .is_none_or(|s| s.width != w || s.height != h);
+        if need_alloc {
+            self.denoise_slot = Some(self.create_tex_slot(
+                device,
+                "bilidesk_denoise_tex",
+                w,
+                h,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC,
+            ));
         }
     }
 
@@ -969,6 +1076,7 @@ impl SuperResResources {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        use_denoised: bool,
     ) -> bool {
         let Some(src_code) = ai_shader_source(SuperResolutionMode::AiAnime4KCnn) else {
             self.anime4k_cnn = None;
@@ -986,7 +1094,13 @@ impl SuperResResources {
             self.anime4k_src = Some(src_code);
             self.ai_present_bg = None;
         }
-        let Some(src) = &self.src_slot else { return false };
+        let Some(src) = (if use_denoised {
+            self.denoise_slot.as_ref()
+        } else {
+            self.src_slot.as_ref()
+        }) else {
+            return false;
+        };
         let Some(pool) = &self.ai_pool else { return false };
         let Some(pipes) = &self.anime4k_cnn else { return false };
 
@@ -1029,6 +1143,7 @@ impl SuperResResources {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        use_denoised: bool,
     ) -> bool {
         let Some(src_code) = ai_shader_source(SuperResolutionMode::AiFsrcnnx) else {
             self.fsrcnnx_cnn = None;
@@ -1046,7 +1161,13 @@ impl SuperResResources {
             self.fsrcnnx_src = Some(src_code);
             self.ai_present_bg = None;
         }
-        let Some(src) = &self.src_slot else { return false };
+        let Some(src) = (if use_denoised {
+            self.denoise_slot.as_ref()
+        } else {
+            self.src_slot.as_ref()
+        }) else {
+            return false;
+        };
         let Some(pool) = &self.ai_pool else { return false };
         let Some(pipes) = &self.fsrcnnx_cnn else { return false };
 
@@ -1106,11 +1227,13 @@ impl SuperResResources {
     }
 }
 
-/// Per-frame `egui_wgpu::Callback` payload for real-time GPU video super-resolution & AI CNN inference.
+/// Per-frame `egui_wgpu::Callback` payload for real-time GPU video denoising, super-resolution & AI CNN inference.
 pub struct SuperResCallback {
     pub frame: Arc<VideoFrameRgba>,
     pub mode: SuperResolutionMode,
     pub sharpness: f32,
+    pub denoise_mode: DenoiseMode,
+    pub denoise_strength: f32,
     pub alpha: f32,
     pub dst_px: [u32; 2],
     pub target_format: wgpu::TextureFormat,
@@ -1131,6 +1254,42 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
 
         res.ensure_src_uploaded(device, queue, &self.frame);
 
+        let mut use_denoised = false;
+        if self.denoise_mode != DenoiseMode::Off {
+            let dn_mode_u32 = match self.denoise_mode {
+                DenoiseMode::Bilateral => 1,
+                DenoiseMode::NlMeans => 2,
+                DenoiseMode::ATrous => 3,
+                DenoiseMode::Median => 4,
+                DenoiseMode::Off => 0,
+            };
+            let dn_u = DenoiseUniforms {
+                src_size: [self.frame.width.max(1) as f32, self.frame.height.max(1) as f32],
+                mode: dn_mode_u32,
+                strength: self.denoise_strength.clamp(0.0, 1.0),
+                alpha: self.alpha.clamp(0.0, 1.0),
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
+            };
+            queue.write_buffer(&res.denoise_uniform_buffer, 0, &dn_u.as_bytes());
+            if self.mode == SuperResolutionMode::Off {
+                res.active_present = ActivePresentKind::DenoisePresent;
+                return Vec::new();
+            }
+            res.ensure_denoise_slot(device, self.frame.width, self.frame.height);
+            if let (Some(dn_slot), Some(src_dn_bg)) = (&res.denoise_slot, &res.src_denoise_bg) {
+                run_fullscreen_pass(
+                    egui_encoder,
+                    "bilidesk_denoise_prepass",
+                    &dn_slot.view,
+                    &res.denoise_pipeline,
+                    src_dn_bg,
+                );
+                use_denoised = true;
+            }
+        }
+
         if self.mode.is_ai() {
             let cur_src = ai_shader_source(self.mode);
             let src_changed = match self.mode {
@@ -1149,15 +1308,23 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
                 queue.write_buffer(&res.ai_uniform_buffer, 0, &ai_u.as_bytes());
                 res.ensure_ai_pool(device, self.frame.width, self.frame.height);
 
-                let key = (self.frame.seq, self.mode, (self.sharpness * 100.0).round() as u32);
+                let key = (
+                    self.frame.seq,
+                    self.mode,
+                    (self.sharpness * 100.0).round() as u32,
+                    self.denoise_mode,
+                    (self.denoise_strength * 100.0).round() as u32,
+                );
                 let need_infer =
                     res.last_ai_key != Some(key) || res.ai_present_bg.is_none() || src_changed;
                 if need_infer {
                     let ran = match self.mode {
                         SuperResolutionMode::AiAnime4KCnn => {
-                            res.run_ai_anime4k_cnn(device, egui_encoder)
+                            res.run_ai_anime4k_cnn(device, egui_encoder, use_denoised)
                         }
-                        SuperResolutionMode::AiFsrcnnx => res.run_ai_fsrcnnx(device, egui_encoder),
+                        SuperResolutionMode::AiFsrcnnx => {
+                            res.run_ai_fsrcnnx(device, egui_encoder, use_denoised)
+                        }
                         _ => false,
                     };
                     res.last_ai_key = if ran { Some(key) } else { None };
@@ -1204,7 +1371,12 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
 
         if two_pass {
             res.ensure_inter(device, dst_w, dst_h);
-            if let (Some(src), Some(inter)) = (&res.src_slot, &res.inter_slot) {
+            let input_slot = if use_denoised {
+                res.denoise_slot.as_ref()
+            } else {
+                res.src_slot.as_ref()
+            };
+            if let (Some(src), Some(inter)) = (input_slot, &res.inter_slot) {
                 run_fullscreen_pass(
                     egui_encoder,
                     "bilidesk_sr_pass1_rpass",
@@ -1229,9 +1401,17 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
         };
         match res.active_present {
             ActivePresentKind::AlgSrc => {
-                if let Some(src) = &res.src_slot {
+                let slot = res.denoise_slot.as_ref().filter(|_| self.denoise_mode != DenoiseMode::Off).or(res.src_slot.as_ref());
+                if let Some(src) = slot {
                     render_pass.set_pipeline(&res.pass2_pipeline);
                     render_pass.set_bind_group(0, &src.bind_group, &[]);
+                    render_pass.draw(0..3, 0..1);
+                }
+            }
+            ActivePresentKind::DenoisePresent => {
+                if let Some(bg) = &res.src_denoise_bg {
+                    render_pass.set_pipeline(&res.denoise_present_pipeline);
+                    render_pass.set_bind_group(0, bg, &[]);
                     render_pass.draw(0..3, 0..1);
                 }
             }
@@ -1336,10 +1516,10 @@ mod tests {
                 });
                 match mode {
                     SuperResolutionMode::AiAnime4KCnn => {
-                        res.run_ai_anime4k_cnn(&device, &mut encoder);
+                        res.run_ai_anime4k_cnn(&device, &mut encoder, false);
                     }
                     SuperResolutionMode::AiFsrcnnx => {
-                        res.run_ai_fsrcnnx(&device, &mut encoder);
+                        res.run_ai_fsrcnnx(&device, &mut encoder, false);
                     }
                     _ => {}
                 }
@@ -1404,6 +1584,43 @@ mod tests {
                     dark_r,
                     bright_r
                 );
+            }
+
+            // Verify all 4 open-source GPU denoise modes compile and execute cleanly
+            for (dn_idx, _dn_mode) in [
+                DenoiseMode::Bilateral,
+                DenoiseMode::NlMeans,
+                DenoiseMode::ATrous,
+                DenoiseMode::Median,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let dn_u = DenoiseUniforms {
+                    src_size: [w as f32, h as f32],
+                    mode: (dn_idx + 1) as u32,
+                    strength: 0.65,
+                    alpha: 1.0,
+                    _pad0: 0.0,
+                    _pad1: 0.0,
+                    _pad2: 0.0,
+                };
+                queue.write_buffer(&res.denoise_uniform_buffer, 0, &dn_u.as_bytes());
+                res.ensure_denoise_slot(&device, w, h);
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("denoise_test_enc"),
+                });
+                if let (Some(dn_slot), Some(src_dn_bg)) = (&res.denoise_slot, &res.src_denoise_bg) {
+                    run_fullscreen_pass(
+                        &mut encoder,
+                        "denoise_test_pass",
+                        &dn_slot.view,
+                        &res.denoise_pipeline,
+                        src_dn_bg,
+                    );
+                }
+                queue.submit(std::iter::once(encoder.finish()));
+                device.poll(wgpu::Maintain::Wait);
             }
 
             let err = device.pop_error_scope().await;
