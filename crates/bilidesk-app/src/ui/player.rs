@@ -167,7 +167,12 @@ fn player_window_body(
 
     // Paint synchronized rounded surface + multi-layer MD3 drop shadow on transparent Vulkan canvas
     // (Windows DWM delayed drop shadow is disabled via DWMNCRP_DISABLED, so shadow & content move in 100% lockstep!)
-    let win_r: u8 = if inline || vp_maximized || state.player.fullscreen { 0 } else { 14 };
+    let is_win_maximized = if inline {
+        crate::platform::is_main_window_maximized() || vp_maximized
+    } else {
+        vp_maximized
+    };
+    let win_r: u8 = if is_win_maximized || state.player.fullscreen { 0 } else { 14 };
     let bg_painter = ctx.layer_painter(LayerId::background());
     if win_r > 0 && !inline {
             let base_a = if tokens.is_dark { 42.0 } else { 24.0 } * window_alpha.clamp(0.0, 1.0);
@@ -268,6 +273,7 @@ fn player_window_body(
                     .frame(
                         egui::Frame::NONE
                             .fill(bar_fill)
+                            .corner_radius(CornerRadius { nw: win_r, ne: win_r, sw: 0, se: 0 })
                             .inner_margin(egui::Margin::symmetric(12, 5)),
                     )
                     .show(ctx, |ui| {
@@ -1013,7 +1019,7 @@ fn render_video_stage(
                             frame,
                             mode: sr_mode,
                             sharpness: (state.settings.super_resolution_sharpness as f32 / 100.0)
-                                .clamp(0.0, 1.0),
+                                .clamp(0.0, 2.0),
                             alpha: window_alpha.clamp(0.0, 1.0),
                             dst_px: [dst_w, dst_h],
                             target_format,
@@ -1960,7 +1966,7 @@ fn render_control_popups(
                     tokens,
                     slider_lbl,
                     &mut state.settings.super_resolution_sharpness,
-                    0..=100,
+                    0..=200,
                     "%",
                 ) {
                     sr_changed = true;

@@ -227,8 +227,8 @@ pub fn m3_expressive_toggle_group<T: Copy + PartialEq>(
     current: &mut T,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (idx, (val, label)) in options.iter().enumerate() {
             let selected = *current == *val;
             let sel_t = spring(

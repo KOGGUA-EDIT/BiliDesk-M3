@@ -9,7 +9,7 @@ struct Uniforms {
     src_size: vec2<f32>,
     dst_size: vec2<f32>,
     mode: u32,      // 1 = CAS, 2 = FSR1, 3 = Anime4K
-    sharpness: f32, // 0.0 ..= 1.0
+    sharpness: f32, // 0.0 ..= 2.0
     alpha: f32,     // window composite opacity 0.0 ..= 1.0
     _pad: f32,
 };
@@ -240,7 +240,7 @@ fn anime4k_pass1(uv: vec2<f32>) -> vec3<f32> {
     let l_min = min(min(l_tc, l_bc), min(l_ml, l_mr));
 
     // Line-thinning factor: only activates on strong line edges, preserves flat cel shading & skin tones
-    let thin_strength = (0.14 + 0.24 * u.sharpness) * smoothstep(0.08, 0.45, g_mag);
+    let thin_strength = clamp(0.14 + 0.28 * clamp(u.sharpness, 0.0, 2.0), 0.0, 0.72) * smoothstep(0.08, 0.45, g_mag);
     let is_dark_edge = step(l_mc, (l_max + l_min) * 0.5);
     let pushed = mix(
         mix(base, max_n, thin_strength * 0.55),
@@ -298,8 +298,10 @@ fn cas_filter(uv: vec2<f32>) -> vec3<f32> {
     var amp = clamp(min(mn, vec3<f32>(2.0) - mx) * rcp_mx, vec3<f32>(0.0), vec3<f32>(1.0));
     amp = sqrt(amp);
 
-    // Peak sharpness range: -1/8 (gentle) to -1/5 (strong)
-    let peak = -1.0 / mix(8.0, 5.0, clamp(u.sharpness, 0.0, 1.0));
+    // Peak sharpness range: -1/8 (gentle) to -1/5 (100%) to -1/4.18 (200% high boost)
+    let s = clamp(u.sharpness, 0.0, 2.0);
+    let denom = select(mix(8.0, 5.0, s), mix(5.0, 4.18, s - 1.0), s > 1.0);
+    let peak = -1.0 / denom;
     let w = amp * peak;
     let rcp_w = vec3<f32>(1.0) / (vec3<f32>(1.0) + 4.0 * w);
 
@@ -341,13 +343,20 @@ fn fsr1_rcas(uv: vec2<f32>, boost: f32) -> vec3<f32> {
     let hit_min = mn4 / max(4.0 * mx4, vec3<f32>(1e-5));
     let hit_max = (vec3<f32>(1.0) - mx4) / max(4.0 * mn4 - vec3<f32>(4.0), vec3<f32>(-1e-5));
     let lobe_rgb = max(-hit_min, hit_max);
-    let limit = 0.25 - (1.0 / 16.0);
-    let sharp_val = mix(0.25, 1.0, clamp(u.sharpness * boost, 0.0, 1.0));
+    let s = clamp(u.sharpness * boost, 0.0, 2.2);
+    let extra = max(s - 1.0, 0.0);
+    let limit = mix(0.25 - (1.0 / 16.0), 0.232, clamp(extra, 0.0, 1.0));
+    let sharp_val = mix(0.25, 1.0, clamp(s, 0.0, 1.0));
     var lobe = max(-limit, min(max(lobe_rgb.r, max(lobe_rgb.g, lobe_rgb.b)), 0.0)) * sharp_val;
-    lobe *= nz;
+    lobe *= mix(nz, 1.0, clamp(extra * 0.45, 0.0, 0.45));
 
     let rcp_l = 1.0 / (4.0 * lobe + 1.0);
-    let out_rgb = (lobe * (b + d + f + h) + e) * rcp_l;
+    var out_rgb = (lobe * (b + d + f + h) + e) * rcp_l;
+    if extra > 0.01 {
+        let blur = 0.25 * (b + d + f + h);
+        let detail = e - blur;
+        out_rgb = out_rgb + detail * (0.45 * extra) * nz;
+    }
     return clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 

@@ -1138,8 +1138,8 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
                 _ => !same_src(&res.fsrcnnx_src, &cur_src),
             };
             if cur_src.is_some() {
-                // Map 0..100% slider -> 0.40..1.40 neural residual gain (default 60% == 1.00 exact trained model!)
-                let strength = (0.40 + self.sharpness.clamp(0.0, 1.0)).clamp(0.40, 1.40);
+                // Map 0..200% slider -> 0.40..2.40 neural residual gain (default 60% == 1.00 exact trained model!)
+                let strength = (0.40 + self.sharpness.clamp(0.0, 2.0)).clamp(0.40, 2.40);
                 let ai_u = AiUniforms {
                     strength,
                     alpha: self.alpha.clamp(0.0, 1.0),
@@ -1189,7 +1189,7 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
             src_size: [self.frame.width.max(1) as f32, self.frame.height.max(1) as f32],
             dst_size: [dst_w as f32, dst_h as f32],
             mode: mode_u32,
-            sharpness: self.sharpness.clamp(0.0, 1.0),
+            sharpness: self.sharpness.clamp(0.0, 2.0),
             alpha: self.alpha.clamp(0.0, 1.0),
             _pad: 0.0,
         };

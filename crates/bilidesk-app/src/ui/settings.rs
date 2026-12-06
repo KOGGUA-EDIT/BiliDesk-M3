@@ -21,7 +21,8 @@ use parking_lot::Mutex;
 use crate::state::{AppCmd, AppState};
 use crate::theme::{
     apply_font_scale, build_cjk_fonts_scaled, draw_m3_icon, font_medium, lerp_color, m3_button,
-    m3_filter_chip, m3_icon_button, m3_reveal_dropdown, m3_slider_u32, m3_sliding_tabs, m3_switch,
+    m3_expressive_toggle_group, m3_filter_chip, m3_icon_button, m3_reveal_dropdown, m3_slider_u32,
+    m3_sliding_tabs, m3_switch,
     paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple, M3BtnVariant, M3Icon,
     Md3Tokens, SpringSpec, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_LABEL_LARGE,
     TYPE_LABEL_SMALL, TYPE_TITLE_LARGE,
@@ -463,7 +464,7 @@ fn item_tabs<T: Copy + PartialEq>(
 ) -> bool {
     let mut changed = false;
     item_stack(ui, tokens, title, subtitle, |ui| {
-        if m3_sliding_tabs(ui, tokens, id, items, current) {
+        if m3_expressive_toggle_group(ui, tokens, id, items, current) {
             changed = true;
         }
     });
@@ -559,22 +560,34 @@ fn render_appearance(
     });
     group_item(ui, tokens, ItemPos::Middle, |ui| {
         item_stack(ui, tokens, "莫奈主题主色", "由种子色动态生成整套 Material 3 配色", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (hex, name) in [
-                    ("#FB7299", "B站粉"),
-                    ("#6750A4", "莫奈紫"),
-                    ("#006A6A", "青碧"),
-                    ("#2B6CB0", "海蓝"),
-                    ("#D97706", "琥珀"),
-                    ("#059669", "森绿"),
-                ] {
-                    let active = state.settings.accent_color.eq_ignore_ascii_case(hex);
-                    if m3_filter_chip(ui, tokens, name, active).clicked() {
-                        state.settings.accent_color = hex.to_string();
-                        *changed = true;
-                    }
+            let accents = [
+                ("#FB7299", "B站粉"),
+                ("#6750A4", "莫奈紫"),
+                ("#006A6A", "青碧"),
+                ("#2B6CB0", "海蓝"),
+                ("#D97706", "琥珀"),
+                ("#059669", "森绿"),
+            ];
+            let mut picked_idx: Option<usize> = accents
+                .iter()
+                .position(|(hex, _)| state.settings.accent_color.eq_ignore_ascii_case(hex));
+            let accent_opts: Vec<(Option<usize>, &str)> = accents
+                .iter()
+                .enumerate()
+                .map(|(i, (_, name))| (Some(i), *name))
+                .collect();
+            if m3_expressive_toggle_group(
+                ui,
+                tokens,
+                Id::new("set-accent-color"),
+                &accent_opts,
+                &mut picked_idx,
+            ) {
+                if let Some(i) = picked_idx {
+                    state.settings.accent_color = accents[i].0.to_string();
+                    *changed = true;
                 }
-            });
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
@@ -630,19 +643,16 @@ fn render_appearance(
                 *changed = true;
             }
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (label, pct) in
-                    [("小 90%", 90u32), ("标准 100%", 100), ("大 115%", 115), ("特大 130%", 130)]
-                {
-                    if m3_filter_chip(ui, tokens, label, state.settings.ui_font_size_percent == pct)
-                        .clicked()
-                    {
-                        state.settings.ui_font_size_percent = pct;
-                        apply_font_scale(ui.ctx(), pct);
-                        *changed = true;
-                    }
-                }
-            });
+            if m3_expressive_toggle_group(
+                ui,
+                tokens,
+                Id::new("set-font-scale-preset"),
+                &[(90u32, "小 90%"), (100, "标准 100%"), (115, "大 115%"), (130, "特大 130%")],
+                &mut state.settings.ui_font_size_percent,
+            ) {
+                apply_font_scale(ui.ctx(), state.settings.ui_font_size_percent);
+                *changed = true;
+            }
         });
     });
     group_item(ui, tokens, ItemPos::Middle, |ui| {
@@ -651,22 +661,21 @@ fn render_appearance(
                 *changed = true;
             }
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for (label, pct) in [
-                    ("轻柔 80%", 80u32),
-                    ("标准 100%", 100),
-                    ("流畅 150%", 150),
-                    ("快速 250%", 250),
-                    ("极速 400%", 400),
-                ] {
-                    if m3_filter_chip(ui, tokens, label, state.settings.wheel_speed_percent == pct)
-                        .clicked()
-                    {
-                        state.settings.wheel_speed_percent = pct;
-                        *changed = true;
-                    }
-                }
-            });
+            if m3_expressive_toggle_group(
+                ui,
+                tokens,
+                Id::new("set-wheel-speed-preset"),
+                &[
+                    (80u32, "轻柔 80%"),
+                    (100, "标准 100%"),
+                    (150, "流畅 150%"),
+                    (250, "快速 250%"),
+                    (400, "极速 400%"),
+                ],
+                &mut state.settings.wheel_speed_percent,
+            ) {
+                *changed = true;
+            }
         });
     });
     group_item(ui, tokens, ItemPos::Middle, |ui| {
@@ -848,28 +857,31 @@ fn render_playback(
             "内置两套真实训练的开源 AI 2x CNN 神经网络（FSRCNNX 通用实拍、Anime4K CNN 动漫）与轻量传统算法（FSR 1.0 / CAS / Anime4K），全部在 GPU 端实时推理，无需额外运行库。",
             |ui| {
                 let mut missing: Vec<&str> = Vec::new();
-                ui.horizontal_wrapped(|ui| {
-                    for (mode, label) in [
-                        (bili_core::SuperResolutionMode::Off, "关闭"),
-                        (bili_core::SuperResolutionMode::AiFsrcnnx, "AI · FSRCNNX x2 (通用)"),
-                        (bili_core::SuperResolutionMode::AiAnime4KCnn, "AI · Anime4K CNN x2 (动漫)"),
-                        (bili_core::SuperResolutionMode::Fsr1, "FSR 1.0 (算法)"),
-                        (bili_core::SuperResolutionMode::Cas, "CAS 锐化 (算法)"),
-                        (bili_core::SuperResolutionMode::Anime4K, "Anime4K 梯度 (算法)"),
-                    ] {
-                        // AI 档位依赖插件: 未安装 / 已禁用的不提供选择
-                        if mode.is_ai() && !ai_mode_available(mode) {
-                            missing.push(label);
-                            continue;
-                        }
-                        if m3_filter_chip(ui, tokens, label, state.settings.super_resolution_mode == mode)
-                            .clicked()
-                        {
-                            state.settings.super_resolution_mode = mode;
-                            *changed = true;
-                        }
+                let mut avail_opts: Vec<(bili_core::SuperResolutionMode, &str)> = Vec::new();
+                for (mode, label) in [
+                    (bili_core::SuperResolutionMode::Off, "关闭"),
+                    (bili_core::SuperResolutionMode::AiFsrcnnx, "AI · FSRCNNX x2 (通用)"),
+                    (bili_core::SuperResolutionMode::AiAnime4KCnn, "AI · Anime4K CNN x2 (动漫)"),
+                    (bili_core::SuperResolutionMode::Fsr1, "FSR 1.0 (算法)"),
+                    (bili_core::SuperResolutionMode::Cas, "CAS 锐化 (算法)"),
+                    (bili_core::SuperResolutionMode::Anime4K, "Anime4K 梯度 (算法)"),
+                ] {
+                    // AI 档位依赖插件: 未安装 / 已禁用的不提供选择
+                    if mode.is_ai() && !ai_mode_available(mode) {
+                        missing.push(label);
+                        continue;
                     }
-                });
+                    avail_opts.push((mode, label));
+                }
+                if m3_expressive_toggle_group(
+                    ui,
+                    tokens,
+                    Id::new("set-sr-mode"),
+                    &avail_opts,
+                    &mut state.settings.super_resolution_mode,
+                ) {
+                    *changed = true;
+                }
                 if !missing.is_empty() {
                     ui.add_space(8.0);
                     ui.label(
@@ -895,9 +907,9 @@ fn render_playback(
                 ui,
                 tokens,
                 lbl,
-                "数值越高画面越锐利，过高可能出现过冲噪点",
+                "60% 为原版标准权重，100%–200% 为高强度超分/锐化增益",
                 &mut state.settings.super_resolution_sharpness,
-                0..=100,
+                0..=200,
                 "%",
             ) {
                 *changed = true;
