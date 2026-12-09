@@ -226,6 +226,14 @@ pub fn render_comment_thread_list(
         .id_salt(cfg.scroll_id)
         .show(ui, |ui| {
             comment_clip = ui.clip_rect();
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: 0,
+                    right: 12,
+                    top: 0,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
             if cfg.top_spacer > 0.0 {
                 ui.add_space(cfg.top_spacer);
             }
@@ -353,6 +361,7 @@ pub fn render_comment_thread_list(
                                 open_up = Some(c.mid);
                             }
                             ui.vertical(|ui| {
+                                ui.set_max_width((ui.available_width() - 4.0).max(80.0));
                                 ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .add(
@@ -670,6 +679,7 @@ pub fn render_comment_thread_list(
                                         open_up = Some(sub.mid);
                                     }
                                     ui.vertical(|ui| {
+                                        ui.set_max_width((ui.available_width() - 4.0).max(80.0));
                                         ui.horizontal_wrapped(|ui| {
                                             if ui
                                                 .add(
@@ -1475,6 +1485,7 @@ pub fn render_comment_thread_list(
             } else if !is_end {
                 ui.add_space(16.0);
             }
+                });
         });
 
     // Dispatch deferred actions cleanly outside scroll borrow

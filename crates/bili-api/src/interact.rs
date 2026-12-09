@@ -222,6 +222,35 @@ impl BiliClient {
         Ok(())
     }
 
+    /// Subscribe (`fav == true`) or unsubscribe (`fav == false`) a UGC video collection (合集).
+    pub async fn toggle_ugc_season_fav(&self, season_id: i64, fav: bool) -> Result<()> {
+        let url = if fav {
+            "https://api.bilibili.com/x/v3/fav/season/fav"
+        } else {
+            "https://api.bilibili.com/x/v3/fav/season/unfav"
+        };
+        let res = self
+            .post_form(
+                url,
+                &[
+                    ("season_id".into(), season_id.to_string()),
+                    ("csrf".into(), self.csrf()),
+                ],
+                "https://www.bilibili.com/",
+            )
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            // 11201 = already subscribed, 11202 = already unsubscribed
+            Err(crate::error::BiliError::Api { code, .. })
+                if (fav && code == 11201) || (!fav && code == 11202) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     // --- Favorites ---
     pub async fn get_created_fav_folders(&self, up_mid: i64, rid: Option<i64>) -> Result<Vec<FavFolder>> {
         let mut params = vec![

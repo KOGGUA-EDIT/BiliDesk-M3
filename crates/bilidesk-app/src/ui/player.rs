@@ -267,9 +267,10 @@ fn player_window_body(
                     tokens.surface_container_low.b(),
                     (window_alpha * 255.0).round() as u8,
                 );
+                let inline_top_h = (48.0 * tokens.font_scale.max(1.0)).round();
                 egui::TopBottomPanel::top("player_inline_top_bar")
                     .show_separator_line(false)
-                    .exact_height(48.0)
+                    .exact_height(inline_top_h)
                     .frame(
                         egui::Frame::NONE
                             .fill(bar_fill)
@@ -406,9 +407,10 @@ fn player_window_body(
                 tokens.surface_container_low.b(),
                 (window_alpha * 255.0).round() as u8,
             );
+            let player_top_h = (48.0 * tokens.font_scale.max(1.0)).round();
             egui::TopBottomPanel::top("player_top_bar")
                 .show_separator_line(false)
-                .exact_height(48.0)
+                .exact_height(player_top_h)
                 .frame(
                     egui::Frame::NONE
                         .fill(bar_fill)
@@ -758,7 +760,12 @@ fn render_video_stage(
     bottom_right_r: u8,
 ) {
     let total_rect = ui.available_rect_before_wrap();
-    let ctrl_h = if state.player.mini_window { 42.0 } else { 76.0 };
+    let btn_h = (36.0 * tokens.font_scale.max(1.0)).round();
+    let ctrl_h = if state.player.mini_window {
+        (42.0 * tokens.font_scale.max(1.0)).round()
+    } else {
+        (42.0 + btn_h).max(76.0)
+    };
     // In fullscreen, video covers 100% of total_rect and the control bar floats over the bottom!
     let video_rect = if state.player.fullscreen {
         total_rect
@@ -2909,6 +2916,10 @@ fn render_vod_info_tab_body(
                     .map(|i| i + 1)
                     .unwrap_or(1);
                 let mut pick_ep: Option<(String, i64, String)> = None;
+                let mut toggle_season: Option<(i64, bool, String)> = None;
+                let is_sub = season.is_subscribed;
+                let sub_btn_w = (80.0 * tokens.font_scale.max(1.0)).round();
+                let sub_btn_h = (28.0 * tokens.font_scale.max(1.0)).round();
 
                 egui::Frame::NONE
                     .fill(tokens.surface_container_low)
@@ -2922,12 +2933,12 @@ fn render_vod_info_tab_body(
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(&season.title)
-                                            .font(FontId::new(15.0, font_medium()))
+                                            .font(FontId::new(tokens.fs(15.0), font_medium()))
                                             .color(tokens.on_surface),
                                     );
                                     ui.label(
                                         RichText::new(format!("({}/{})", cur_idx, total_eps))
-                                            .size(13.0)
+                                            .size(tokens.fs(13.0))
                                             .color(tokens.on_surface_variant),
                                     );
                                 });
@@ -2935,21 +2946,39 @@ fn render_vod_info_tab_body(
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(format!("{}播放 · 简介", format_count(detail.view)))
-                                            .size(12.0)
+                                            .size(tokens.fs(12.0))
                                             .color(tokens.on_surface_variant),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let (sub_r, sub_resp) =
-                                            ui.allocate_exact_size(vec2(76.0, 26.0), Sense::click());
+                                            ui.allocate_exact_size(vec2(sub_btn_w, sub_btn_h), Sense::click());
                                         if sub_resp.clicked() {
                                             trigger_m3_ripple(
                                                 ui.ctx(),
                                                 sub_resp.id,
                                                 sub_resp.interact_pointer_pos().unwrap_or(sub_r.center()),
                                             );
-                                            state.show_toast(format!("已订阅合集「{}」", season.title));
+                                            if !state.nav_user.is_login {
+                                                state.show_toast("请先登录后订阅合集");
+                                            } else {
+                                                toggle_season = Some((
+                                                    season.id,
+                                                    !is_sub,
+                                                    season.title.clone(),
+                                                ));
+                                            }
                                         }
-                                        let fill = if sub_resp.hovered() {
+                                        let fill = if is_sub {
+                                            if sub_resp.hovered() {
+                                                Md3Tokens::state_layer(
+                                                    tokens.primary_container,
+                                                    tokens.on_primary_container,
+                                                    0.08,
+                                                )
+                                            } else {
+                                                tokens.primary_container
+                                            }
+                                        } else if sub_resp.hovered() {
                                             Color32::from_rgba_unmultiplied(
                                                 tokens.primary.r(),
                                                 tokens.primary.g(),
@@ -2960,12 +2989,14 @@ fn render_vod_info_tab_body(
                                             Color32::TRANSPARENT
                                         };
                                         ui.painter().rect_filled(sub_r, CornerRadius::same(6), fill);
-                                        ui.painter().rect_stroke(
-                                            sub_r,
-                                            CornerRadius::same(6),
-                                            Stroke::new(1.2_f32, tokens.primary),
-                                            StrokeKind::Inside,
-                                        );
+                                        if !is_sub {
+                                            ui.painter().rect_stroke(
+                                                sub_r,
+                                                CornerRadius::same(6),
+                                                Stroke::new(1.2_f32, tokens.primary),
+                                                StrokeKind::Inside,
+                                            );
+                                        }
                                         paint_m3_ripple_rounded(
                                             ui.ctx(),
                                             ui.painter(),
@@ -2977,19 +3008,25 @@ fn render_vod_info_tab_body(
                                         ui.painter().text(
                                             sub_r.center(),
                                             Align2::CENTER_CENTER,
-                                            "订阅合集",
-                                            FontId::new(12.0, font_medium()),
-                                            tokens.primary,
+                                            if is_sub { "已订阅" } else { "订阅合集" },
+                                            FontId::new(tokens.fs(12.0), font_medium()),
+                                            if is_sub {
+                                                tokens.on_primary_container
+                                            } else {
+                                                tokens.primary
+                                            },
                                         );
                                     });
                                 });
                             });
 
                         ui.add_space(8.0);
-                        // Scrollable episode rows
+                        // Scrollable episode rows (taller so ~10-11 items show at once)
+                        let list_h = ((total_eps as f32 * 38.0).min(420.0)).max(152.0);
                         egui::ScrollArea::vertical()
                             .id_salt("ugc_season_list")
-                            .max_height(236.0)
+                            .min_scrolled_height(list_h)
+                            .max_height(list_h)
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 for (idx, ep) in season.episodes.iter().enumerate() {
@@ -3107,6 +3144,20 @@ fn render_vod_info_tab_body(
                 if let Some((bvid, cid, title)) = pick_ep {
                     state.player.loading_title = title;
                     state.open_video(bvid, cid);
+                }
+                if let Some((season_id, fav, title)) = toggle_season {
+                    if let Some(d) = state.player.detail.as_mut() {
+                        if let Some(s) = d.ugc_season.as_mut() {
+                            if s.id == season_id {
+                                s.is_subscribed = fav;
+                            }
+                        }
+                    }
+                    state.send(AppCmd::ToggleUgcSeasonFav {
+                        season_id,
+                        fav,
+                        title,
+                    });
                 }
             }
 

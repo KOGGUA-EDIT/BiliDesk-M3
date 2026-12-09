@@ -303,6 +303,7 @@ pub enum AppCmd {
     CopyImageToClipboard { url: String },
     SaveImageAs { url: String, dest: PathBuf },
     DownloadImageToDefault { url: String },
+    ToggleUgcSeasonFav { season_id: i64, fav: bool, title: String },
 }
 
 #[derive(Debug)]
@@ -398,6 +399,7 @@ pub enum AppEvt {
     DownloadUpdated(DownloadProgress),
     ImageFetched { url: String, size: [usize; 2], rgba: Vec<u8> },
     ImageFailed(String),
+    UgcSeasonFavResult { season_id: i64, fav: bool, title: String, err: Option<String> },
 }
 
 pub struct PlayerViewState {
@@ -2618,6 +2620,42 @@ impl AppState {
                     }
                     self.failed_images.insert(url);
                 }
+                AppEvt::UgcSeasonFavResult {
+                    season_id,
+                    fav,
+                    title,
+                    err,
+                } => {
+                    if let Some(e) = err {
+                        if let Some(s) = self
+                            .player
+                            .detail
+                            .as_mut()
+                            .and_then(|d| d.ugc_season.as_mut())
+                        {
+                            if s.id == season_id {
+                                s.is_subscribed = !fav;
+                            }
+                        }
+                        self.show_toast(format!("操作合集订阅失败: {}", e));
+                    } else {
+                        if let Some(s) = self
+                            .player
+                            .detail
+                            .as_mut()
+                            .and_then(|d| d.ugc_season.as_mut())
+                        {
+                            if s.id == season_id {
+                                s.is_subscribed = fav;
+                            }
+                        }
+                        self.show_toast(if fav {
+                            format!("已订阅合集「{}」", title)
+                        } else {
+                            format!("已取消订阅合集「{}」", title)
+                        });
+                    }
+                }
             }
         }
 
@@ -3733,6 +3771,24 @@ async fn handle_cmd(
                 Err(e) => send(AppEvt::Toast(format!("下载图片失败: {}", e))),
             }
         }
+        AppCmd::ToggleUgcSeasonFav {
+            season_id,
+            fav,
+            title,
+        } => match client.toggle_ugc_season_fav(season_id, fav).await {
+            Ok(()) => send(AppEvt::UgcSeasonFavResult {
+                season_id,
+                fav,
+                title,
+                err: None,
+            }),
+            Err(e) => send(AppEvt::UgcSeasonFavResult {
+                season_id,
+                fav,
+                title,
+                err: Some(e.to_string()),
+            }),
+        },
     }
 }
 

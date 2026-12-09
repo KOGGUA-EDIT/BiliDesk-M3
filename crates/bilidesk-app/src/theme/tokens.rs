@@ -401,6 +401,28 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
         }
     }
 
+    // Load Windows emoji / symbol fallback fonts so Unicode symbols (e.g. ☠, ★, ⚡)
+    // never render as tofu rectangles (□). Keep FontTweak::scale = 1.0!
+    let mut prop_insert_idx = if reg_loaded { 1 } else { 0 };
+    for (key, path) in [
+        ("m3-emoji", r"C:\Windows\Fonts\seguiemj.ttf"),
+        ("m3-symbol", r"C:\Windows\Fonts\seguisym.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fd = FontData::from_owned(bytes);
+            fd.tweak = FontTweak {
+                scale: 1.0,
+                y_offset_factor: 0.02,
+                ..Default::default()
+            };
+            fonts.font_data.insert(key.to_owned(), Arc::new(fd));
+            let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+            let pos = prop_insert_idx.min(prop.len());
+            prop.insert(pos, key.to_owned());
+            prop_insert_idx += 1;
+        }
+    }
+
     let med_candidates = [
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyhbd.ttf",

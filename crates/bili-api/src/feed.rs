@@ -436,6 +436,7 @@ impl BiliClient {
                     id: val_i64(s, "id"),
                     title: val_str(s, "title"),
                     episodes: eps,
+                    is_subscribed: val_i64(s, "is_fav") == 1,
                 })
             }
         });

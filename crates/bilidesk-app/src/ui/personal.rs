@@ -965,7 +965,14 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                                         }
                                                     }
                                                 } else if !m.content_text.is_empty() {
-                                                    ui.label(&m.content_text);
+                                                    crate::ui::render_comment_rich_body(
+                                                        state,
+                                                        ui,
+                                                        tokens,
+                                                        &m.content_text,
+                                                        &std::collections::HashMap::new(),
+                                                        13.5,
+                                                    );
                                                 } else {
                                                     ui.label(
                                                         RichText::new(format!("[消息类型 {}]", m.msg_type))
@@ -1113,7 +1120,14 @@ pub fn render_messages_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md
                                 });
                                 if !it.content.is_empty() {
                                     ui.add_space(3.0);
-                                    ui.label(&it.content);
+                                    crate::ui::render_comment_rich_body(
+                                        state,
+                                        ui,
+                                        tokens,
+                                        &it.content,
+                                        &std::collections::HashMap::new(),
+                                        13.5,
+                                    );
                                 }
                                 if !it.title.is_empty() {
                                     ui.add_space(2.0);

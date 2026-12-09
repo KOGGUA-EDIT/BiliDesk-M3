@@ -185,9 +185,10 @@ pub fn render_main_window(
         });
 
     // Top Custom Frameless Title & Action Bar (NO borders!)
+    let top_bar_h = ((36.0 * tokens.font_scale.max(1.0)).round() + 20.0).max(56.0);
     egui::TopBottomPanel::top("bili_top_bar")
         .show_separator_line(false)
-        .exact_height(56.0)
+        .exact_height(top_bar_h)
         .frame(
             egui::Frame::NONE
                 .fill(tokens.surface)
@@ -365,9 +366,10 @@ pub fn render_main_window(
 
     // Download Progress Banner (borderless tonal bar)
     if let Some(ref prog) = state.active_download.clone() {
+        let dl_h = ((36.0 * tokens.font_scale.max(1.0)).round() + 12.0).max(40.0);
         egui::TopBottomPanel::bottom("download_banner")
             .show_separator_line(false)
-            .exact_height(40.0)
+            .exact_height(dl_h)
             .frame(
                 egui::Frame::NONE
                     .fill(tokens.surface_container_high)

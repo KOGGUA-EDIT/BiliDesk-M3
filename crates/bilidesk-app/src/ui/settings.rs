@@ -589,34 +589,48 @@ fn render_appearance(
                 }
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("自定义色值")
-                        .size(tokens.fs(TYPE_BODY_SMALL))
-                        .color(tokens.on_surface_variant),
-                );
-                if ui
-                    .add(egui::TextEdit::singleline(&mut state.settings.accent_color).desired_width(96.0))
-                    .changed()
-                {
-                    *changed = true;
-                }
-            });
+            let row_h = (30.0 * tokens.font_scale.max(1.0)).round();
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new("自定义色值")
+                            .size(tokens.fs(TYPE_BODY_SMALL))
+                            .color(tokens.on_surface_variant),
+                    );
+                    if ui
+                        .add_sized(
+                            [104.0, row_h],
+                            egui::TextEdit::singleline(&mut state.settings.accent_color)
+                                .vertical_align(egui::Align::Center),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                },
+            );
         });
     });
     group_item(ui, tokens, ItemPos::Last, |ui| {
         item_stack(ui, tokens, "自定义字体文件", "留空则自动选用系统中文界面字体", |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut state.settings.ui_font_family)
-                            .desired_width(300.0),
-                    )
-                    .changed()
-                {
-                    *changed = true;
-                }
-                if m3_button(ui, tokens, "选择字体...", M3BtnVariant::Tonal).clicked() {
+            let btn_h = (36.0 * tokens.font_scale.max(1.0)).round();
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), btn_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .add_sized(
+                            [300.0, btn_h],
+                            egui::TextEdit::singleline(&mut state.settings.ui_font_family)
+                                .vertical_align(egui::Align::Center),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    if m3_button(ui, tokens, "选择字体...", M3BtnVariant::Tonal).clicked() {
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("Font", &["ttf", "otf", "ttc"])
                         .pick_file()

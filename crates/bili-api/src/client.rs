@@ -352,10 +352,14 @@ pub fn val_i64(v: &Value, key: &str) -> i64 {
 }
 
 pub fn val_str(v: &Value, key: &str) -> String {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .unwrap_or_default()
-        .to_string()
+    let s = v.get(key).and_then(|x| x.as_str()).unwrap_or_default();
+    if s.contains('\u{FE0F}') || s.contains('\u{FE0E}') {
+        s.chars()
+            .filter(|&c| c != '\u{FE0F}' && c != '\u{FE0E}')
+            .collect()
+    } else {
+        s.to_string()
+    }
 }
 
 pub fn strip_html_tags(s: &str) -> String {
