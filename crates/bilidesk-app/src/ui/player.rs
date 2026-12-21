@@ -18,7 +18,8 @@ use crate::theme::{
     color_from_u32, draw_bili_action_icon, draw_hollow_play_triangle, draw_m3_icon,
     draw_m3_polygon_loader, draw_mini_danmaku_icon, draw_window_controls, font_medium,
     handle_frameless_resize, lerp_color, m3_button, m3_expressive_toggle_group, m3_icon_button,
-    m3_icon_text_button, m3_slider_f32, m3_slider_u32, m3_sliding_tabs, m3_switch_row,
+    m3_icon_text_button, m3_slider_f32, m3_slider_u32, m3_speed_button, m3_stops_slider,
+    m3_switch_row, m3_underline_tabs,
     paint_m3_ripple_rounded, render_extracted_highlights, spring, spring_reset, trigger_m3_ripple,
     STATE_HOVER,
 };
@@ -60,10 +61,29 @@ pub fn render_player_viewport(
 
     let mut builder = ViewportBuilder::default()
         .with_title(title)
+        .with_app_id("bilidesk-app")
         .with_visible(true)
         .with_decorations(false)
         .with_transparent(true)
         .with_min_inner_size([320.0, 200.0]);
+    static PLAYER_ICON: std::sync::OnceLock<Option<egui::IconData>> = std::sync::OnceLock::new();
+    let icon_opt = PLAYER_ICON.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../../assets/logo.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img
+                    .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                egui::IconData {
+                    width: rgba.width(),
+                    height: rgba.height(),
+                    rgba: rgba.into_raw(),
+                }
+            })
+    });
+    if let Some(icon) = icon_opt.clone() {
+        builder = builder.with_icon(icon);
+    }
 
     if state.player.mini_window {
         builder = builder
@@ -95,6 +115,11 @@ pub fn render_player_viewport(
         if state.player.viewport_warmup_frames < 2 {
             state.player.viewport_warmup_frames = state.player.viewport_warmup_frames.saturating_add(1);
             crate::platform::sync_windows_dwm_chrome(tokens.is_dark);
+            if state.player.viewport_warmup_frames == 1 {
+                // Player window opens shadow-less under Hyprland's launch rule; restore its
+                // compositor shadow + border once the toplevel is mapped.
+                crate::platform::linux_restore_window_chrome(350, true);
+            }
             if state.player.viewport_warmup_frames == 2 {
                 crate::platform::focus_player_window();
             }
@@ -219,18 +244,22 @@ fn player_window_body(
             state.player.cursor_hidden = false;
         }
 
-        // Sync true borderless fullscreen (Win32 native on Windows, ViewportCommand on macOS/Linux)
-        // Inline (single-window) mode drives the MAIN window instead, so it always uses ViewportCommand.
-        if inline {
+        // Sync true borderless fullscreen ONLY on edge transition (never spam Wayland set_fullscreen every frame!)
+        {
+            let fs_key = Id::new(if inline { "player-inline-sent-fs" } else { "player-vp-sent-fs" });
             let want_fs = state.player.fullscreen;
-            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) != want_fs {
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(want_fs));
+            let last_sent = ctx.data(|d| d.get_temp::<bool>(fs_key));
+            if last_sent != Some(want_fs) {
+                ctx.data_mut(|d| d.insert_temp(fs_key, want_fs));
+                if inline {
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(want_fs));
+                } else {
+                    #[cfg(target_os = "windows")]
+                    crate::platform::set_player_window_fullscreen(want_fs, tokens.is_dark);
+                    #[cfg(not(target_os = "windows"))]
+                    vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(want_fs));
+                }
             }
-        } else {
-            #[cfg(target_os = "windows")]
-            crate::platform::set_player_window_fullscreen(state.player.fullscreen, tokens.is_dark);
-            #[cfg(not(target_os = "windows"))]
-            vp_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(state.player.fullscreen));
         }
 
         // Keyboard shortcuts inside player viewport
@@ -354,7 +383,9 @@ fn player_window_body(
                                 // 主窗口窗口控制键（单窗口模式下播放器占据主窗口）
                                 match draw_window_controls(ui, tokens, main_maximized, "main-inline") {
                                     WindowChromeAction::Minimize => {
-                                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                        if !crate::platform::linux_minimize_window("bilidesk-app") {
+                                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                        }
                                     }
                                     WindowChromeAction::ToggleMaximize => {
                                         #[cfg(target_os = "windows")]
@@ -496,7 +527,9 @@ fn player_window_body(
                             // Strictly Minimize / Maximize / Close left-to-right, isolated id_salt="player"
                             match draw_window_controls(ui, tokens, vp_maximized, "player") {
                                 WindowChromeAction::Minimize => {
-                                    vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                    if !crate::platform::linux_minimize_active_player() {
+                                        vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                    }
                                 }
                                 WindowChromeAction::ToggleMaximize => {
                                     #[cfg(target_os = "windows")]
@@ -720,7 +753,11 @@ pub fn render_player_inline(
 ) {
     if !state.player.window_open {
         // 离开单窗口模式后确保主窗口已退出全屏
-        if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        let fs_key = Id::new("player-inline-sent-fs");
+        if ctx.data(|d| d.get_temp::<bool>(fs_key)) == Some(true)
+            || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+        {
+            ctx.data_mut(|d| d.insert_temp(fs_key, false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         return;
@@ -739,7 +776,11 @@ pub fn render_player_inline(
     let window_alpha = 1.0_f32;
     if state.player.closing {
         finalize_close_player_window(state);
-        if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        let fs_key = Id::new("player-inline-sent-fs");
+        if ctx.data(|d| d.get_temp::<bool>(fs_key)) == Some(true)
+            || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+        {
+            ctx.data_mut(|d| d.insert_temp(fs_key, false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         return;
@@ -991,9 +1032,7 @@ fn render_video_stage(
                 state.player.fullscreen,
                 state.settings.super_resolution_mode.is_ai(),
             );
-            let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off
-                || state.settings.denoise_mode != bili_core::DenoiseMode::Off
-            {
+            let frame = if state.settings.super_resolution_mode != SuperResolutionMode::Off {
                 vr.latest_rgba_frame()
             } else {
                 None
@@ -1020,8 +1059,7 @@ fn render_video_stage(
                 video_rect
             };
             let sr_mode = state.settings.super_resolution_mode;
-            let dn_mode = state.settings.denoise_mode;
-            if sr_mode != SuperResolutionMode::Off || dn_mode != bili_core::DenoiseMode::Off {
+            if sr_mode != SuperResolutionMode::Off {
                 if let (Some(frame), Some(target_format)) = (sr_frame, state.wgpu_target_format) {
                     let ppp = ui.ctx().pixels_per_point().max(1.0);
                     let dst_w = (draw_rect.width() * ppp).round().clamp(64.0, 3840.0) as u32;
@@ -1032,10 +1070,9 @@ fn render_video_stage(
                             frame,
                             mode: sr_mode,
                             sharpness: (state.settings.super_resolution_sharpness as f32 / 100.0)
-                                .clamp(0.0, 2.0),
-                            denoise_mode: dn_mode,
-                            denoise_strength: (state.settings.denoise_strength as f32 / 100.0)
-                                .clamp(0.0, 1.0),
+                                .clamp(0.0, 5.0),
+                            denoise_mode: bili_core::DenoiseMode::Off,
+                            denoise_strength: 0.0,
                             alpha: window_alpha.clamp(0.0, 1.0),
                             dst_px: [dst_w, dst_h],
                             target_format,
@@ -1350,18 +1387,44 @@ fn render_video_stage(
     }
 
     if eff_ctrl_alpha > 0.01 {
-        let base_a = if state.player.fullscreen { 215.0 } else { 255.0 };
-        let bg_a = (eff_ctrl_alpha * base_a).round().clamp(0.0, 255.0) as u8;
-        ui.painter().rect_filled(
-            ctrl_rect,
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: bottom_left_r,
-                se: bottom_right_r,
-            },
-            Color32::from_rgba_unmultiplied(18, 18, 24, bg_a),
-        );
+        if state.player.fullscreen {
+            // 全屏底面：去掉纯色矩形底，改为从最底边向上平滑渐隐的黑色渐变
+            let grad_top = (ctrl_rect.min.y - 36.0).max(video_rect.min.y);
+            let grad_bot = ctrl_rect.max.y;
+            let stops: [(f32, f32); 4] = [
+                (0.0, 0.0),
+                (0.35, 55.0),
+                (0.70, 145.0),
+                (1.0, 220.0),
+            ];
+            let mut mesh = egui::Mesh::default();
+            for (i, (t, base_a)) in stops.iter().enumerate() {
+                let y = grad_top + (grad_bot - grad_top) * t;
+                let a = (eff_ctrl_alpha * base_a).round().clamp(0.0, 255.0) as u8;
+                let c = Color32::from_rgba_unmultiplied(0, 0, 0, a);
+                mesh.colored_vertex(Pos2::new(ctrl_rect.min.x, y), c);
+                mesh.colored_vertex(Pos2::new(ctrl_rect.max.x, y), c);
+                if i > 0 {
+                    let prev = ((i - 1) * 2) as u32;
+                    let curr = (i * 2) as u32;
+                    mesh.add_triangle(prev, prev + 1, curr + 1);
+                    mesh.add_triangle(prev, curr + 1, curr);
+                }
+            }
+            ui.painter().add(egui::Shape::mesh(mesh));
+        } else {
+            let bg_a = (eff_ctrl_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            ui.painter().rect_filled(
+                ctrl_rect,
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: bottom_left_r,
+                    se: bottom_right_r,
+                },
+                Color32::from_rgba_unmultiplied(18, 18, 24, bg_a),
+            );
+        }
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ctrl_rect), |ui| {
             ui.set_opacity(eff_ctrl_alpha);
             if eff_ctrl_alpha < 0.2 {
@@ -1555,13 +1618,13 @@ fn render_video_stage(
                             }
                         });
 
-                        // Speed selector (VOD/Local) + anchor
+                        // Speed selector (VOD/Local) + anchor: dial needle rotated by speed, ✔ when open
                         if state.player.kind != PlayerKind::Live {
-                            let sp_resp = m3_icon_text_button(
+                            let sp_resp = m3_speed_button(
                                 ui,
                                 tokens,
-                                M3Icon::Speed,
-                                &format!("{:.2}x", mpv_state.speed),
+                                Id::new("player-speed-btn"),
+                                mpv_state.speed,
                                 state.player.show_speed_popup,
                                 "播放倍速",
                             );
@@ -1570,30 +1633,6 @@ fn render_video_stage(
                                 let next = !state.player.show_speed_popup;
                                 close_all_control_popups(state);
                                 state.player.show_speed_popup = next;
-                            }
-                        }
-
-                        // Real-time GPU Video Denoise quick toggle button + anchor
-                        {
-                            let dn_mode = state.settings.denoise_mode;
-                            let dn_active = dn_mode != bili_core::DenoiseMode::Off
-                                || state.player.show_denoise_popup;
-                            let dn_resp = m3_button(
-                                ui,
-                                tokens,
-                                dn_mode.short_label(),
-                                if dn_active {
-                                    M3BtnVariant::Filled
-                                } else {
-                                    M3BtnVariant::Tonal
-                                },
-                            )
-                            .on_hover_text(format!("实时 GPU 降噪: {}", dn_mode.display_name()));
-                            state.player.anchor_denoise = Some(dn_resp.rect);
-                            if dn_resp.clicked() {
-                                let next = !state.player.show_denoise_popup;
-                                close_all_control_popups(state);
-                                state.player.show_denoise_popup = next;
                             }
                         }
 
@@ -1934,8 +1973,8 @@ fn render_control_popups(
             for (mode, title, desc) in [
                 (
                     SuperResolutionMode::AiFsrcnnx,
-                    "AI · FSRCNNX x2 (通用视频/实拍)",
-                    "14层真实训练 CNN 神经网络 + PReLU + PixelShuffle 2x (实拍/游戏/UP主视频推荐)",
+                    "AI · 实景高清超分 x2 (去色块+FSRCNNX)",
+                    "14层 CNN + 压缩去色块/防振铃预处理 + Catmull-Rom 2x (真人/实拍/游戏推荐)",
                 ),
                 (
                     SuperResolutionMode::AiAnime4KCnn,
@@ -2008,7 +2047,7 @@ fn render_control_popups(
                     tokens,
                     slider_lbl,
                     &mut state.settings.super_resolution_sharpness,
-                    0..=200,
+                    0..=500,
                     "%",
                 ) {
                     sr_changed = true;
@@ -2021,92 +2060,11 @@ fn render_control_popups(
         state.save_settings();
     }
 
-    // 1.6 Real-Time GPU Video Denoising Popup
-    let mut show_dn = state.player.show_denoise_popup;
-    let anchor_dn = state.player.anchor_denoise;
-    let mut dn_changed = false;
-    let dn_h = if state.settings.denoise_mode == bili_core::DenoiseMode::Off {
-        260.0
-    } else {
-        320.0
-    };
-    render_morph_popup(
-        ctx,
-        tokens,
-        Id::new("player-popup-denoise"),
-        &mut show_dn,
-        anchor_dn,
-        bounds,
-        ctrl_top_y,
-        292.0,
-        dn_h,
-        "实时 GPU 降噪 (开源算法)",
-        |ui, _close| {
-            for (mode, title, desc) in [
-                (
-                    bili_core::DenoiseMode::Bilateral,
-                    "双边滤波 Bilateral (边缘保持)",
-                    "空间高斯 × 亮度范围高斯 · 平滑噪点同时保留锐利边缘",
-                ),
-                (
-                    bili_core::DenoiseMode::NlMeans,
-                    "非局部均值 NLMeans (纹理保真)",
-                    "5×5 搜索窗口 + 3×3 块相似度 · 高保真去除压缩噪点与颗粒",
-                ),
-                (
-                    bili_core::DenoiseMode::ATrous,
-                    "À-Trous 小波降噪 (动漫/去块)",
-                    "边缘感知 B3 样条稀疏小波 · 适合番剧/低码率去色块",
-                ),
-                (
-                    bili_core::DenoiseMode::Median,
-                    "3×3 中值滤波 (去噪点/蚊式噪声)",
-                    "9 邻域亮度排序中值 · 专治脉冲噪点与字幕边缘蚊式噪点",
-                ),
-                (
-                    bili_core::DenoiseMode::Off,
-                    "关闭 (原画)",
-                    "直接输出原始视频帧",
-                ),
-            ] {
-                let active = state.settings.denoise_mode == mode;
-                let resp = m3_button(
-                    ui,
-                    tokens,
-                    title,
-                    if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
-                )
-                .on_hover_text(desc);
-                if resp.clicked() {
-                    state.settings.denoise_mode = mode;
-                    dn_changed = true;
-                }
-                ui.add_space(3.0);
-            }
-            if state.settings.denoise_mode != bili_core::DenoiseMode::Off {
-                ui.add_space(5.0);
-                if m3_slider_u32(
-                    ui,
-                    tokens,
-                    "降噪强度",
-                    &mut state.settings.denoise_strength,
-                    0..=100,
-                    "%",
-                ) {
-                    dn_changed = true;
-                }
-            }
-        },
-    );
-    state.player.show_denoise_popup = show_dn;
-    if dn_changed {
-        state.save_settings();
-    }
-
-    // 2. Speed Popup
+    // 2. Speed Popup (Stops Slider)
     let mut show_sp = state.player.show_speed_popup;
     let anchor_sp = state.player.anchor_speed;
     let cur_sp = state.mpv.as_ref().map(|m| m.state().speed).unwrap_or(1.0);
+    const SPEED_STOPS: [f64; 11] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
     render_morph_popup(
         ctx,
         tokens,
@@ -2115,30 +2073,39 @@ fn render_control_popups(
         anchor_sp,
         bounds,
         ctrl_top_y,
-        244.0,
-        210.0,
+        290.0,
+        152.0,
         "倍速播放",
         |ui, close| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for sp in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0] {
-                    let active = (cur_sp - sp).abs() < 0.02;
-                    if m3_button(
-                        ui,
-                        tokens,
-                        &format!("{}x", sp),
-                        if active { M3BtnVariant::Filled } else { M3BtnVariant::Tonal },
-                    )
-                    .clicked()
-                    {
-                        if let Some(mpv) = &state.mpv {
-                            let _ = mpv.set_speed(sp);
-                        }
-                        *close = true;
-                    }
-                }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("当前倍速").size(12.0).color(tokens.on_surface_variant));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.2}x", cur_sp))
+                            .size(14.0)
+                            .color(tokens.primary),
+                    );
+                });
             });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            let mut sp_idx = SPEED_STOPS
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| ((*a - cur_sp).abs()).total_cmp(&((*b - cur_sp).abs())))
+                .map(|(i, _)| i)
+                .unwrap_or(3);
+            if m3_stops_slider(ui, tokens, Id::new("player-speed-stops"), &SPEED_STOPS, &mut sp_idx) {
+                if let Some(mpv) = &state.mpv {
+                    let _ = mpv.set_speed(SPEED_STOPS[sp_idx]);
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("0.25x").size(11.0).color(tokens.on_surface_variant));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("4.00x").size(11.0).color(tokens.on_surface_variant));
+                });
+            });
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("自定义").size(12.0).color(tokens.on_surface_variant));
                 ui.add(
@@ -2329,7 +2296,7 @@ fn render_vod_side_panel(
 ) {
     let comment_lbl = format!("评论 ({})", state.player.comment_total);
     let old_tab = state.player.info_tab;
-    if m3_sliding_tabs(
+    if m3_underline_tabs(
         ui,
         tokens,
         egui::Id::new("player-info-tabs"),
@@ -2722,7 +2689,7 @@ fn render_vod_info_tab_body(
 
                         if let Some(bt) = burst_t {
                             if *in_triple {
-                                // Elastic pop "嘭!" + 8 radiating spark dots + expanding ring!
+                                // Elastic pop "嘭!" + 8 radiating spark dots (no ring!)
                                 icon_scale = 1.0 + 0.36 * (bt * std::f32::consts::PI).sin() * (1.0 - bt * 0.4);
                                 let ring_a = ((1.0 - bt) * 210.0).round() as u8;
                                 let ring_col = Color32::from_rgba_unmultiplied(
@@ -2730,11 +2697,6 @@ fn render_vod_info_tab_body(
                                     tokens.primary.g(),
                                     tokens.primary.b(),
                                     ring_a,
-                                );
-                                ui.painter().circle_stroke(
-                                    icon_center,
-                                    13.0 + bt * 15.0,
-                                    Stroke::new((2.4 * (1.0 - bt)).max(0.6), ring_col),
                                 );
                                 for p_i in 0..8 {
                                     let a = (p_i as f32 / 8.0) * std::f32::consts::TAU + 0.25;
@@ -2861,18 +2823,26 @@ fn render_vod_info_tab_body(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for tag in &detail.tags {
-                        if ui.small_button(format!("#{}", tag)).clicked() {
-                            state.search_input = tag.clone();
-                            state.search_submitted = tag.clone();
-                            state.settings.push_search_history(tag);
-                            state.save_settings();
-                            state.page = crate::state::PageKey::Search;
-                            state.load_search(
-                                tag.clone(),
-                                crate::state::SearchTab::Video,
-                                bili_api::SearchVideoOrder::TotalRank,
-                                true,
-                            );
+                        let resp = ui
+                            .small_button(format!("#{}", tag))
+                            .on_hover_text("点击复制标签（Ctrl+点击搜索）");
+                        if resp.clicked() {
+                            if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+                                state.search_input = tag.clone();
+                                state.search_submitted = tag.clone();
+                                state.settings.push_search_history(tag);
+                                state.save_settings();
+                                state.page = crate::state::PageKey::Search;
+                                state.load_search(
+                                    tag.clone(),
+                                    crate::state::SearchTab::Video,
+                                    bili_api::SearchVideoOrder::TotalRank,
+                                    true,
+                                );
+                            } else {
+                                ui.ctx().copy_text(tag.clone());
+                                state.show_toast(format!("已复制标签 #{}", tag));
+                            }
                         }
                     }
                 });

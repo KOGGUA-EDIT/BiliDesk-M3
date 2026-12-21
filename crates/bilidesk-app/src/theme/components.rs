@@ -35,22 +35,20 @@ pub fn trigger_m3_ripple(ctx: &egui::Context, id: Id, origin: Pos2) {
     ctx.request_repaint();
 }
 
-/// Clamp a 2D point strictly inside a rounded rectangle of corner radius `r`.
-fn clamp_to_rounded_rect(p: Pos2, rect: Rect, r: f32) -> Pos2 {
-    let r = r.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+/// Clamp a 2D point strictly inside a rounded rectangle with per-corner radii `[nw, ne, sw, se]`.
+fn clamp_to_rounded_rect_corners(p: Pos2, rect: Rect, radii: [f32; 4]) -> Pos2 {
+    let max_r = rect.width().min(rect.height()) * 0.5;
+    let [r_nw, r_ne, r_sw, r_se] = radii.map(|r| r.clamp(0.0, max_r));
     let x = p.x.clamp(rect.left(), rect.right());
     let y = p.y.clamp(rect.top(), rect.bottom());
-    if r <= 0.5 {
-        return pos2(x, y);
-    }
     let corners = [
-        (rect.left() + r, rect.top() + r, x < rect.left() + r && y < rect.top() + r),
-        (rect.right() - r, rect.top() + r, x > rect.right() - r && y < rect.top() + r),
-        (rect.left() + r, rect.bottom() - r, x < rect.left() + r && y > rect.bottom() - r),
-        (rect.right() - r, rect.bottom() - r, x > rect.right() - r && y > rect.bottom() - r),
+        (rect.left() + r_nw, rect.top() + r_nw, r_nw, x < rect.left() + r_nw && y < rect.top() + r_nw),
+        (rect.right() - r_ne, rect.top() + r_ne, r_ne, x > rect.right() - r_ne && y < rect.top() + r_ne),
+        (rect.left() + r_sw, rect.bottom() - r_sw, r_sw, x < rect.left() + r_sw && y > rect.bottom() - r_sw),
+        (rect.right() - r_se, rect.bottom() - r_se, r_se, x > rect.right() - r_se && y > rect.bottom() - r_se),
     ];
-    for (cx, cy, in_corner) in corners {
-        if in_corner {
+    for (cx, cy, r, in_corner) in corners {
+        if r > 0.5 && in_corner {
             let dx = x - cx;
             let dy = y - cy;
             let dist = (dx * dx + dy * dy).sqrt();
@@ -64,10 +62,10 @@ fn clamp_to_rounded_rect(p: Pos2, rect: Rect, r: f32) -> Pos2 {
 }
 
 /// Exact analytical ray intersection from interior point `origin` along unit direction `(dx, dy)`
-/// to the boundary of convex rounded rectangle `(rect, r)`. Guarantees monotonic polar radii ->
-/// ZERO triangle folding, ZERO bright artifact pixels, ZERO jagged edges!
-fn ray_rounded_rect_dist(origin: Pos2, dx: f32, dy: f32, rect: Rect, r: f32) -> f32 {
-    let r = r.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+/// to the boundary of convex rounded rectangle `(rect, [nw, ne, sw, se])`.
+fn ray_rounded_rect_dist_corners(origin: Pos2, dx: f32, dy: f32, rect: Rect, radii: [f32; 4]) -> f32 {
+    let max_r = rect.width().min(rect.height()) * 0.5;
+    let [r_nw, r_ne, r_sw, r_se] = radii.map(|r| r.clamp(0.0, max_r));
     let tx = if dx > 1e-6 {
         (rect.right() - origin.x) / dx
     } else if dx < -1e-6 {
@@ -83,23 +81,23 @@ fn ray_rounded_rect_dist(origin: Pos2, dx: f32, dy: f32, rect: Rect, r: f32) -> 
         f32::INFINITY
     };
     let t_box = tx.min(ty).max(0.0);
-    if r <= 0.5 || !t_box.is_finite() {
+    if !t_box.is_finite() {
         return t_box;
     }
     let px = origin.x + dx * t_box;
     let py = origin.y + dy * t_box;
-    let corner = if px < rect.left() + r && py < rect.top() + r {
-        Some((rect.left() + r, rect.top() + r))
-    } else if px > rect.right() - r && py < rect.top() + r {
-        Some((rect.right() - r, rect.top() + r))
-    } else if px < rect.left() + r && py > rect.bottom() - r {
-        Some((rect.left() + r, rect.bottom() - r))
-    } else if px > rect.right() - r && py > rect.bottom() - r {
-        Some((rect.right() - r, rect.bottom() - r))
+    let corner = if r_nw > 0.5 && px < rect.left() + r_nw && py < rect.top() + r_nw {
+        Some((rect.left() + r_nw, rect.top() + r_nw, r_nw))
+    } else if r_ne > 0.5 && px > rect.right() - r_ne && py < rect.top() + r_ne {
+        Some((rect.right() - r_ne, rect.top() + r_ne, r_ne))
+    } else if r_sw > 0.5 && px < rect.left() + r_sw && py > rect.bottom() - r_sw {
+        Some((rect.left() + r_sw, rect.bottom() - r_sw, r_sw))
+    } else if r_se > 0.5 && px > rect.right() - r_se && py > rect.bottom() - r_se {
+        Some((rect.right() - r_se, rect.bottom() - r_se, r_se))
     } else {
         None
     };
-    if let Some((cx, cy)) = corner {
+    if let Some((cx, cy, r)) = corner {
         let ox = origin.x - cx;
         let oy = origin.y - cy;
         let b = ox * dx + oy * dy;
@@ -119,6 +117,35 @@ pub fn paint_m3_ripple_rounded(
     corner_radius: f32,
     color: Color32,
 ) {
+    paint_m3_ripple_radii(ctx, painter, id, clip_rect, [corner_radius; 4], color);
+}
+
+pub fn paint_m3_ripple_corners(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    clip_rect: Rect,
+    corners: CornerRadius,
+    color: Color32,
+) {
+    paint_m3_ripple_radii(
+        ctx,
+        painter,
+        id,
+        clip_rect,
+        [corners.nw as f32, corners.ne as f32, corners.sw as f32, corners.se as f32],
+        color,
+    );
+}
+
+fn paint_m3_ripple_radii(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    clip_rect: Rect,
+    radii: [f32; 4],
+    color: Color32,
+) {
     let Some(st) = ctx.data_mut(|d| d.get_temp::<RippleState>(id.with("m3_ripple"))) else {
         return;
     };
@@ -134,7 +161,10 @@ pub fn paint_m3_ripple_rounded(
     let t = (elapsed / dur).clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
     let inner_bounds = clip_rect.shrink(0.5);
-    let center = clamp_to_rounded_rect(st.origin, inner_bounds, (corner_radius - 0.5).max(0.0));
+    let max_r_clip = clip_rect.width().min(clip_rect.height()) * 0.5;
+    let clamped_radii = radii.map(|r| r.clamp(0.0, max_r_clip));
+    let inner_radii = clamped_radii.map(|r| (r - 0.5).max(0.0));
+    let center = clamp_to_rounded_rect_corners(st.origin, inner_bounds, inner_radii);
     let max_r = clip_rect.center().distance(center) + clip_rect.size().length() * 0.55;
     let radius = 4.0 + max_r * ease;
     let alpha = ((1.0 - t).powf(1.35) * 0.24 * 255.0).round() as u8;
@@ -142,7 +172,7 @@ pub fn paint_m3_ripple_rounded(
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
         let col_zero = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
         let feather_px = 1.6_f32;
-        let r = corner_radius.clamp(0.0, clip_rect.width().min(clip_rect.height()) * 0.5);
+        let [r_nw, r_ne, r_sw, r_se] = clamped_radii;
 
         // Combine 72 uniform angles WITH exact polar angles aimed at all 4 rounded corners
         // and corner-arc subdivisions so ultra-wide/flat pills (e.g. 340x36) NEVER cut corners
@@ -152,13 +182,13 @@ pub fn paint_m3_ripple_rounded(
         for i in 0..uniform {
             angles.push((i as f32 / uniform as f32) * TAU - PI);
         }
-        let corner_arcs: [(f32, f32, f32, f32); 4] = [
-            (clip_rect.right() - r, clip_rect.bottom() - r, 0.0, FRAC_PI_2),
-            (clip_rect.left() + r, clip_rect.bottom() - r, FRAC_PI_2, PI),
-            (clip_rect.left() + r, clip_rect.top() + r, -PI, -FRAC_PI_2),
-            (clip_rect.right() - r, clip_rect.top() + r, -FRAC_PI_2, 0.0),
+        let corner_arcs: [(f32, f32, f32, f32, f32); 4] = [
+            (clip_rect.right() - r_se, clip_rect.bottom() - r_se, r_se, 0.0, FRAC_PI_2),
+            (clip_rect.left() + r_sw, clip_rect.bottom() - r_sw, r_sw, FRAC_PI_2, PI),
+            (clip_rect.left() + r_nw, clip_rect.top() + r_nw, r_nw, -PI, -FRAC_PI_2),
+            (clip_rect.right() - r_ne, clip_rect.top() + r_ne, r_ne, -FRAC_PI_2, 0.0),
         ];
-        for (cx, cy, a0, a1) in corner_arcs {
+        for (cx, cy, r, a0, a1) in corner_arcs {
             for k in 0..=6 {
                 let ca = a0 + (a1 - a0) * (k as f32 / 6.0);
                 let px = cx + ca.cos() * r;
@@ -185,7 +215,7 @@ pub fn paint_m3_ripple_rounded(
         for &a in &angles {
             let (dx, dy) = (a.cos(), a.sin());
             dirs.push((dx, dy));
-            r_edges.push(ray_rounded_rect_dist(center, dx, dy, clip_rect, corner_radius));
+            r_edges.push(ray_rounded_rect_dist_corners(center, dx, dy, clip_rect, clamped_radii));
         }
         // Vertices 1..=steps: inner solid perimeter strictly inside r_out <= r_edge
         for i in 0..steps {
@@ -216,9 +246,7 @@ pub fn paint_m3_ripple_rounded(
     ctx.request_repaint();
 }
 
-/// Material Design 3 Expressive Connected Toggle Button Group (NO slider pill!).
-/// Unselected items are soft pill capsules (16px radius); selected item highlights with primary
-/// container color, checkmark icon, and morphs smoothly into a crisp squircle (8px radius)!
+/// Material Design 3 Expressive Connected Pills (Instant state switch + 15% press expand + 6px corner tighten + underdamped rebound).
 pub fn m3_expressive_toggle_group<T: Copy + PartialEq>(
     ui: &mut Ui,
     tokens: &Md3Tokens,
@@ -227,24 +255,49 @@ pub fn m3_expressive_toggle_group<T: Copy + PartialEq>(
     current: &mut T,
 ) -> bool {
     let mut changed = false;
+    let n = options.len();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+        let font = FontId::new(12.5, font_medium());
         for (idx, (val, label)) in options.iter().enumerate() {
             let selected = *current == *val;
-            let sel_t = spring(
+            let galley = ui
+                .painter()
+                .layout_no_wrap((*label).to_string(), font.clone(), Color32::WHITE);
+            let chk_t = spring(
                 ui.ctx(),
-                id.with(("m3-etg", idx)),
+                id.with(("m3-cp-chk", idx)),
                 if selected { 1.0 } else { 0.0 },
-                SpringSpec::EMPHASIZED_DECELERATE,
+                SpringSpec { damping: 0.82, stiffness: 360.0 },
             )
             .clamp(0.0, 1.0);
-
-            let font = FontId::new(12.5, font_medium());
-            let galley = ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::WHITE);
-            let check_w = 14.0 * sel_t;
-            let btn_w = (galley.size().x + 24.0 + check_w).max(64.0);
+            let check_w = 14.0 * chk_t;
+            let base_w = (galley.size().x + 24.0 + check_w).max(60.0);
+            let prev_press = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(id.with(("m3-cp-down", idx))))
+                .unwrap_or(false);
+            let press_spec = if prev_press {
+                SpringSpec { damping: 0.72, stiffness: 520.0 }
+            } else {
+                SpringSpec { damping: 0.46, stiffness: 460.0 }
+            };
+            let press_t = spring(
+                ui.ctx(),
+                id.with(("m3-cp-press", idx)),
+                if prev_press { 1.0 } else { 0.0 },
+                press_spec,
+            );
+            let expand_scale = 1.0 + 0.15 * press_t;
+            let btn_w = (base_w * expand_scale).max(20.0);
             let btn_h = 30.0_f32;
             let (rect, resp) = ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+            let now_down = resp.is_pointer_button_down_on();
+            if now_down != prev_press {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(id.with(("m3-cp-down", idx)), now_down));
+                ui.ctx().request_repaint();
+            }
             if resp.clicked() && !selected {
                 *current = *val;
                 changed = true;
@@ -252,36 +305,68 @@ pub fn m3_expressive_toggle_group<T: Copy + PartialEq>(
                 trigger_m3_ripple(ui.ctx(), resp.id, origin);
             }
 
-            // Shape Morphing: unselected pill (15px) <-> selected M3E rounded square (8px)!
-            let radius = 15.0 - 7.0 * sel_t;
-            let cr = CornerRadius::same(radius.round() as u8);
-            let base_bg = lerp_color(tokens.surface_container_high, tokens.secondary_container, sel_t);
-            let bg = if resp.hovered() {
+            // Instant color & corner radius switch (NO linear fade!)
+            let base_r_outer = 15.0_f32;
+            let base_r_inner = if selected { 15.0_f32 } else { 5.0_f32 };
+            let t_tight = press_t.clamp(0.0, 1.0);
+            let r_outer = (base_r_outer + (6.0 - base_r_outer) * t_tight).clamp(4.0, 15.0);
+            let r_inner = (base_r_inner + (6.0 - base_r_inner) * t_tight).clamp(4.0, 15.0);
+            let is_first = idx == 0;
+            let is_last = idx + 1 == n;
+            let r_left = if is_first || selected { r_outer } else { r_inner };
+            let r_right = if is_last || selected { r_outer } else { r_inner };
+            let cr = CornerRadius {
+                nw: r_left.round() as u8,
+                sw: r_left.round() as u8,
+                ne: r_right.round() as u8,
+                se: r_right.round() as u8,
+            };
+
+            let base_bg = if selected {
+                tokens.secondary_container
+            } else {
+                tokens.surface_container_high
+            };
+            let bg = if resp.hovered() && !selected {
                 Md3Tokens::state_layer(base_bg, tokens.on_surface, STATE_HOVER)
             } else {
                 base_bg
             };
-            let fg = lerp_color(tokens.on_surface_variant, tokens.on_secondary_container, sel_t);
+            let fg = if selected {
+                tokens.on_secondary_container
+            } else {
+                tokens.on_surface_variant
+            };
 
             ui.painter().rect_filled(rect, cr, bg);
-            paint_m3_ripple_rounded(ui.ctx(), ui.painter(), resp.id, rect, radius, fg);
+            paint_m3_ripple_corners(ui.ctx(), ui.painter(), resp.id, rect, cr, fg);
 
-            let total_content_w = galley.size().x + if sel_t > 0.15 { 14.0 * sel_t } else { 0.0 };
+            let total_content_w = galley.size().x + check_w;
             let start_x = rect.center().x - total_content_w * 0.5;
-            if sel_t > 0.15 {
-                let ck_col = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), (sel_t * 255.0) as u8);
-                let cx = start_x + 5.0;
+            if chk_t > 0.02 {
+                let cx = start_x + 5.0 * chk_t;
                 let cy = rect.center().y;
-                ui.painter().line_segment(
-                    [pos2(cx - 3.5, cy), pos2(cx - 1.0, cy + 2.8)],
-                    Stroke::new(1.6_f32, ck_col),
+                let sc = 0.4 + 0.6 * chk_t;
+                let chk_col = Color32::from_rgba_unmultiplied(
+                    fg.r(),
+                    fg.g(),
+                    fg.b(),
+                    ((fg.a() as f32) * chk_t).round() as u8,
                 );
-                ui.painter().line_segment(
-                    [pos2(cx - 1.0, cy + 2.8), pos2(cx + 3.8, cy - 2.8)],
-                    Stroke::new(1.6_f32, ck_col),
-                );
+                let p0 = pos2(cx - 3.5 * sc, cy);
+                let p1 = pos2(cx - 1.0 * sc, cy + 2.8 * sc);
+                let p2 = pos2(cx + 3.8 * sc, cy - 2.8 * sc);
+                let s = Stroke::new(1.6_f32, chk_col);
+                if chk_t < 0.45 {
+                    let t1 = (chk_t / 0.45).clamp(0.0, 1.0);
+                    ui.painter().line_segment([p0, p0.lerp(p1, t1)], s);
+                } else {
+                    let t2 = ((chk_t - 0.45) / 0.55).clamp(0.0, 1.0);
+                    ui.painter().line_segment([p0, p1], s);
+                    ui.painter().line_segment([p1, p1.lerp(p2, t2)], s);
+                }
             }
-            let text_x = start_x + if sel_t > 0.15 { 14.0 * sel_t } else { 0.0 };
+            let text_x = start_x + check_w;
             ui.painter().galley(
                 pos2(text_x, rect.center().y - galley.size().y * 0.5),
                 galley,
@@ -312,11 +397,12 @@ pub enum RailIcon {
 }
 
 fn draw_rail_icon(
+    ctx: &egui::Context,
     painter: &Painter,
     center: Pos2,
     icon: RailIcon,
     color: Color32,
-    bg_cutout: Color32,
+    _bg_cutout: Color32,
     filled: bool,
 ) {
     let s = Stroke::new(1.75_f32, color);
@@ -334,24 +420,15 @@ fn draw_rail_icon(
                 pos2(center.x - 7.2, center.y - 1.2),
             ];
             if filled {
-                // Fill roof triangle + house body with exact same outline
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        pos2(center.x, center.y - 7.4),
-                        pos2(center.x + 7.2, center.y - 1.2),
-                        pos2(center.x - 7.2, center.y - 1.2),
-                    ],
-                    fill_col,
-                    Stroke::NONE,
-                ));
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        pos2(center.x - 5.6, center.y - 1.2),
-                        pos2(center.x + 5.6, center.y + 6.6),
-                    ),
-                    0.0,
-                    fill_col,
-                );
+                // Single unified mesh across roof + body so there are zero T-junctions or inner AA seams
+                let mut mesh = Mesh::default();
+                for &p in &pts {
+                    mesh.colored_vertex(p, fill_col);
+                }
+                for &[a, b, c] in &[[0u32, 1, 2], [0, 2, 5], [0, 5, 6], [5, 2, 3], [5, 3, 4]] {
+                    mesh.add_triangle(a, b, c);
+                }
+                painter.add(Shape::mesh(mesh));
             }
             painter.add(Shape::closed_line(pts, s));
         }
@@ -394,40 +471,87 @@ fn draw_rail_icon(
             painter.rect_stroke(body, body_r, s, StrokeKind::Middle);
         }
         RailIcon::Settings => {
-            // True 8-tooth precision gear (identical silhouette in both states; fill + stroke when active)
-            let teeth = 8usize;
-            let r_outer = 8.1_f32;
-            let r_root = 5.9_f32;
-            let r_hole = 2.6_f32;
-            let mut outline = Vec::with_capacity(teeth * 4);
-            for i in 0..teeth {
-                let base = (i as f32) * (TAU / teeth as f32);
-                let step = TAU / teeth as f32;
-                let a0 = base - step * 0.24;
-                let a1 = base - step * 0.14;
-                let a2 = base + step * 0.14;
-                let a3 = base + step * 0.24;
-                outline.push(pos2(center.x + a0.cos() * r_root, center.y + a0.sin() * r_root));
-                outline.push(pos2(center.x + a1.cos() * r_outer, center.y + a1.sin() * r_outer));
-                outline.push(pos2(center.x + a2.cos() * r_outer, center.y + a2.sin() * r_outer));
-                outline.push(pos2(center.x + a3.cos() * r_root, center.y + a3.sin() * r_root));
+            // Official settings.svg 3-track / 3-thumb axial inversion with 45ms stagger (d=0.72, k=340)
+            let now = ctx.input(|i| i.time);
+            let prev_key = Id::new("rail_set_prev");
+            let trig_key = Id::new("rail_set_trig");
+            let prev = ctx.data(|d| d.get_temp::<bool>(prev_key)).unwrap_or(filled);
+            if prev != filled {
+                ctx.data_mut(|d| {
+                    d.insert_temp(prev_key, filled);
+                    d.insert_temp(trig_key, now);
+                });
             }
-            if filled {
-                let mut mesh = Mesh::default();
-                mesh.colored_vertex(center, fill_col);
-                for &p in &outline {
-                    mesh.colored_vertex(p, fill_col);
+            let trig_t = ctx.data(|d| d.get_temp::<f64>(trig_key)).unwrap_or(-10.0);
+            let elapsed_ms = ((now - trig_t) * 1000.0).max(0.0);
+
+            let sc = 20.0 / 960.0;
+            let to_pt = |vx: f32, vy: f32| pos2(center.x + (vx - 480.0) * sc, center.y + (vy + 480.0) * sc);
+            let track_h = (76.0 * sc).max(1.5);
+            let thumb_w = (80.0 * sc).max(1.8);
+            let thumb_h = (220.0 * sc).max(4.0);
+            let gap = 80.0_f32;
+            let spec = SpringSpec { damping: 0.72, stiffness: 340.0 };
+
+            let rows = [
+                (-720.0_f32, 640.0_f32, 320.0_f32, 0.0_f64),
+                (-480.0_f32, 320.0_f32, 640.0_f32, 45.0_f64),
+                (-240.0_f32, 480.0_f32, 480.0_f32, 90.0_f64),
+            ];
+            for (idx, &(cy, x0, x1, delay_ms)) in rows.iter().enumerate() {
+                let target = if elapsed_ms >= delay_ms {
+                    if filled { 1.0 } else { 0.0 }
+                } else {
+                    ctx.request_repaint();
+                    if filled { 0.0 } else { 1.0 }
+                };
+                let t = spring(ctx, Id::new(("rail_set_row", idx)), target, spec);
+                let tc = t.clamp(-0.08, 1.08);
+                let tx = x0 + (x1 - x0) * tc;
+                let lw = (tx - gap - 120.0).max(0.0);
+                let rw = (840.0 - (tx + gap)).max(0.0);
+                if lw > 20.0 {
+                    let p0 = to_pt(120.0, cy);
+                    let p1 = to_pt(120.0 + lw, cy);
+                    painter.rect_filled(
+                        Rect::from_min_max(pos2(p0.x, p0.y - track_h * 0.5), pos2(p1.x, p1.y + track_h * 0.5)),
+                        CornerRadius::same(1),
+                        color,
+                    );
                 }
-                let n = outline.len() as u32;
-                for i in 0..n {
-                    mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % n));
+                if rw > 20.0 {
+                    let p0 = to_pt(tx + gap, cy);
+                    let p1 = to_pt(tx + gap + rw, cy);
+                    painter.rect_filled(
+                        Rect::from_min_max(pos2(p0.x, p0.y - track_h * 0.5), pos2(p1.x, p1.y + track_h * 0.5)),
+                        CornerRadius::same(1),
+                        color,
+                    );
                 }
-                painter.add(Shape::mesh(mesh));
-                // Punch center hole with pill background color so gear ring stays crisp
-                painter.circle_filled(center, r_hole, bg_cutout);
+                let tc_pos = to_pt(tx, cy);
+                if idx == 2 {
+                    let ang = std::f32::consts::PI * t.clamp(0.0, 1.0);
+                    let (sa, ca) = ang.sin_cos();
+                    let hw = thumb_w * 0.5;
+                    let hh = thumb_h * 0.5;
+                    let rot_pt = |dx: f32, dy: f32| {
+                        pos2(tc_pos.x + dx * ca - dy * sa, tc_pos.y + dx * sa + dy * ca)
+                    };
+                    let poly = vec![
+                        rot_pt(-hw, -hh),
+                        rot_pt(hw, -hh),
+                        rot_pt(hw, hh),
+                        rot_pt(-hw, hh),
+                    ];
+                    painter.add(Shape::convex_polygon(poly, color, Stroke::NONE));
+                } else {
+                    painter.rect_filled(
+                        Rect::from_center_size(tc_pos, vec2(thumb_w, thumb_h)),
+                        CornerRadius::same(1),
+                        color,
+                    );
+                }
             }
-            painter.add(Shape::closed_line(outline, Stroke::new(1.55_f32, color)));
-            painter.circle_stroke(center, r_hole, Stroke::new(1.55_f32, color));
         }
     }
 }
@@ -637,11 +761,10 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
             );
         }
         M3Icon::FillWindow => {
-            let r = Rect::from_center_size(c, vec2(13.0 * u, 9.6 * u));
-            painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
-            painter.line_segment([pos2(c.x - 3.6 * u, c.y), pos2(c.x + 3.6 * u, c.y)], s);
-            painter.line_segment([pos2(c.x + 1.6 * u, c.y - 2.0 * u), pos2(c.x + 3.6 * u, c.y)], s);
-            painter.line_segment([pos2(c.x + 1.6 * u, c.y + 2.0 * u), pos2(c.x + 3.6 * u, c.y)], s);
+            // Pure right arrow (no outer box)
+            painter.line_segment([pos2(c.x - 5.2 * u, c.y), pos2(c.x + 5.0 * u, c.y)], s);
+            painter.line_segment([pos2(c.x + 1.4 * u, c.y - 3.6 * u), pos2(c.x + 5.0 * u, c.y)], s);
+            painter.line_segment([pos2(c.x + 1.4 * u, c.y + 3.6 * u), pos2(c.x + 5.0 * u, c.y)], s);
         }
         M3Icon::MiniWindow => {
             let outer = Rect::from_center_size(c, vec2(13.2 * u, 9.8 * u));
@@ -1053,21 +1176,12 @@ pub fn draw_m3_icon(painter: &Painter, c: Pos2, icon: M3Icon, color: Color32, si
             ));
         }
         M3Icon::SingleWindow => {
-            let outer = Rect::from_center_size(c, vec2(12.4 * u, 9.6 * u));
-            painter.rect_stroke(outer, CornerRadius::same(2), s, StrokeKind::Inside);
-            painter.line_segment(
-                [pos2(outer.left() + 0.8 * u, outer.top() + 2.8 * u), pos2(outer.right() - 0.8 * u, outer.top() + 2.8 * u)],
-                Stroke::new((1.25 * u).clamp(1.0, 1.8), color),
-            );
-            let inner = Rect::from_min_max(
-                pos2(outer.left() + 2.2 * u, outer.top() + 4.3 * u),
-                pos2(outer.right() - 2.2 * u, outer.bottom() - 2.0 * u),
-            );
-            painter.rect_filled(
-                inner,
-                CornerRadius::same(1),
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 145),
-            );
+            // Nested square inside square border with hollow center & gap
+            let outer = Rect::from_center_size(c, vec2(11.8 * u, 11.8 * u));
+            let inner = Rect::from_center_size(c, vec2(5.8 * u, 5.8 * u));
+            let sq_s = Stroke::new((1.5 * u).clamp(1.15, 2.0), color);
+            painter.rect_stroke(outer, CornerRadius::same(2), sq_s, StrokeKind::Middle);
+            painter.rect_stroke(inner, CornerRadius::same(1), sq_s, StrokeKind::Middle);
         }
         M3Icon::MultiWindow => {
             let back = Rect::from_min_size(pos2(c.x - 2.2 * u, c.y - 5.2 * u), vec2(8.6 * u, 6.8 * u));
@@ -1155,7 +1269,28 @@ pub fn m3_icon_button(
         ui.painter().rect_filled(rect, r, bg);
     }
     paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, tokens.primary);
-    draw_m3_icon(ui.painter(), rect.center(), icon, fg, (size * 0.52).clamp(13.0, 20.0));
+    let icon_sz = (size * 0.52).clamp(13.0, 20.0);
+    if icon == M3Icon::Refresh {
+        if resp.clicked() {
+            trigger_m3_refresh_anim(ctx, resp.id);
+        }
+        draw_animated_refresh_icon(ctx, ui.painter(), resp.id, rect.center(), icon_sz, fg);
+    } else if matches!(icon, M3Icon::Volume | M3Icon::VolumeMute) {
+        let bg_cutout = if bg != Color32::TRANSPARENT { bg } else { tokens.surface_container };
+        draw_animated_volume_icon(
+            ctx,
+            ui.painter(),
+            resp.id,
+            rect.center(),
+            icon_sz,
+            fg,
+            tokens.primary,
+            bg_cutout,
+            icon == M3Icon::VolumeMute,
+        );
+    } else {
+        draw_m3_icon(ui.painter(), rect.center(), icon, fg, icon_sz);
+    }
     resp.on_hover_text(tip)
 }
 
@@ -1227,15 +1362,315 @@ pub fn m3_icon_text_button(
         }
     }
 
-    draw_m3_icon(
-        ui.painter(),
-        pos2(rect.left() + 15.0, rect.center().y + 0.5 + jump_y),
-        icon,
-        fg,
-        14.0 * icon_scale,
-    );
+    if icon == M3Icon::Refresh {
+        if resp.clicked() {
+            trigger_m3_refresh_anim(ctx, resp.id);
+        }
+        draw_animated_refresh_icon(
+            ctx,
+            ui.painter(),
+            resp.id,
+            pos2(rect.left() + 15.0, rect.center().y + 0.5 + jump_y),
+            14.0 * icon_scale,
+            fg,
+        );
+    } else if icon == M3Icon::ThumbUp && active {
+        let c = pos2(rect.left() + 15.0, rect.center().y + 0.5 + jump_y);
+        let u = (14.0 * icon_scale) / 14.0;
+        let palm = vec![
+            pos2(c.x - 5.2 * u, c.y - 0.5 * u),
+            pos2(c.x + 5.6 * u, c.y - 0.8 * u),
+            pos2(c.x + 4.4 * u, c.y + 5.4 * u),
+            pos2(c.x - 5.2 * u, c.y + 5.4 * u),
+        ];
+        let thumb = vec![
+            pos2(c.x - 2.2 * u, c.y - 0.4 * u),
+            pos2(c.x - 0.2 * u, c.y - 5.8 * u),
+            pos2(c.x + 1.8 * u, c.y - 5.4 * u),
+            pos2(c.x + 1.4 * u, c.y - 0.4 * u),
+        ];
+        ui.painter().add(Shape::convex_polygon(palm, fg, Stroke::NONE));
+        ui.painter().add(Shape::convex_polygon(thumb, fg, Stroke::NONE));
+    } else {
+        draw_m3_icon(
+            ui.painter(),
+            pos2(rect.left() + 15.0, rect.center().y + 0.5 + jump_y),
+            icon,
+            fg,
+            14.0 * icon_scale,
+        );
+    }
     ui.painter().galley(
         pos2(rect.left() + 27.0, rect.center().y - galley.size().y * 0.5 - 0.3),
+        galley,
+        fg,
+    );
+    resp.on_hover_text(tip)
+}
+
+fn cubic_bezier_y(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let mut t = x;
+    for _ in 0..5 {
+        let it = 1.0 - t;
+        let bx = 3.0 * it * it * t * x1 + 3.0 * it * t * t * x2 + t * t * t;
+        let dbx = 3.0 * it * it * x1 + 6.0 * it * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if dbx.abs() < 1e-5 {
+            break;
+        }
+        t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
+    }
+    let it = 1.0 - t;
+    3.0 * it * it * t * y1 + 3.0 * it * t * t * y2 + t * t * t
+}
+
+pub fn trigger_m3_refresh_anim(ctx: &egui::Context, id: Id) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(id.with("ref_start"), now));
+    ctx.request_repaint();
+}
+
+/// Official refresh.svg retract-tail & drag-tail animation (860ms).
+pub fn draw_animated_refresh_icon(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+) {
+    let scale = size / 24.0;
+    let sc = size / 960.0;
+    let r = 280.0 * sc;
+    let arc_stroke = Stroke::new((2.0 * scale).clamp(1.3, 2.3), color);
+
+    let now = ctx.input(|i| i.time);
+    let start_t = ctx.data(|d| d.get_temp::<f64>(id.with("ref_start")));
+    let (arc_start_deg, arc_end_deg, head_deg) = if let Some(t0) = start_t {
+        let raw = ((now - t0) / 0.86) as f32;
+        if raw >= 1.0 || raw < 0.0 {
+            ctx.data_mut(|d| d.remove::<f64>(id.with("ref_start")));
+            (27.0_f32, 335.0_f32, 0.0_f32)
+        } else {
+            ctx.request_repaint();
+            let (head_deg, tail_deg) = if raw < 0.32 {
+                let k = cubic_bezier_y(raw / 0.32, 0.32, 0.0, 0.18, 1.0);
+                let k2 = cubic_bezier_y(raw / 0.32, 0.18, 0.0, 0.08, 1.0);
+                (42.0 * k, 27.0 + 350.0 * k2)
+            } else if raw < 0.56 {
+                let k = cubic_bezier_y((raw - 0.32) / 0.24, 0.45, 0.0, 0.35, 1.0);
+                (42.0 + 168.0 * k, 377.0 + ((raw - 0.32) / 0.24) * 10.0)
+            } else {
+                let k = cubic_bezier_y((raw - 0.56) / 0.44, 0.12, 0.0, 0.08, 1.0);
+                (210.0 + 150.0 * k, 387.0)
+            };
+            let arc_end = 335.0 + head_deg;
+            let arc_start = arc_end.min(tail_deg);
+            (arc_start, arc_end, head_deg)
+        }
+    } else {
+        (27.0_f32, 335.0_f32, 0.0_f32)
+    };
+
+    let span = (arc_end_deg - arc_start_deg).min(359.2);
+    if span > 1.5 {
+        let segs = ((span / 10.0).ceil() as usize).clamp(4, 36);
+        let pts: Vec<Pos2> = (0..=segs)
+            .map(|i| {
+                let a = (arc_start_deg + span * (i as f32 / segs as f32)).to_radians();
+                pos2(center.x + a.cos() * r, center.y + a.sin() * r)
+            })
+            .collect();
+        painter.add(Shape::line(pts, arc_stroke));
+    }
+
+    // Arrowhead rotated by head_deg around center (480, -480)
+    let rot_rad = head_deg.to_radians();
+    let (sa, ca) = rot_rad.sin_cos();
+    let to_pt = |vx: f32, vy: f32| {
+        let dx = (vx - 480.0) * sc;
+        let dy = (vy + 480.0) * sc;
+        pos2(center.x + dx * ca - dy * sa, center.y + dx * sa + dy * ca)
+    };
+    let tri = vec![
+        to_pt(800.0, -800.0),
+        to_pt(800.0, -520.0),
+        to_pt(520.0, -520.0),
+    ];
+    painter.add(Shape::convex_polygon(tri, color, Stroke::NONE));
+}
+
+/// Official volume.svg diagonal slash + top-right cutout mask animation (d=0.96, k=360).
+pub fn draw_animated_volume_icon(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    center: Pos2,
+    size: f32,
+    fg: Color32,
+    slash_col: Color32,
+    bg_cutout: Color32,
+    muted: bool,
+) {
+    let sc = size / 960.0;
+    let to_pt = |vx: f32, vy: f32| pos2(center.x + (vx - 480.0) * sc, center.y + (vy + 480.0) * sc);
+
+    // Speaker polygon
+    let speaker = vec![
+        to_pt(120.0, -580.0),
+        to_pt(280.0, -580.0),
+        to_pt(480.0, -760.0),
+        to_pt(480.0, -200.0),
+        to_pt(280.0, -380.0),
+        to_pt(120.0, -380.0),
+    ];
+    painter.add(Shape::convex_polygon(speaker, fg, Stroke::NONE));
+
+    // Sound waves
+    let wave_s = Stroke::new((68.0 * sc).max(1.3), fg);
+    for (rad, span_rad) in [(160.0_f32, 0.72_f32), (280.0_f32, 0.85_f32)] {
+        let pts: Vec<Pos2> = (-5..=5)
+            .map(|k| {
+                let a = (k as f32 / 5.0) * span_rad;
+                let base = to_pt(520.0, -480.0);
+                pos2(base.x + a.cos() * rad * sc, base.y + a.sin() * rad * sc)
+            })
+            .collect();
+        painter.add(Shape::line(pts, wave_s));
+    }
+
+    let vt = spring(
+        ctx,
+        id.with("vol_mute"),
+        if muted { 1.0 } else { 0.0 },
+        SpringSpec { damping: 0.96, stiffness: 360.0 },
+    )
+    .clamp(0.0, 1.0);
+    if vt > 0.03 {
+        let ex = 112.0 + (792.0 - 112.0) * vt;
+        let ey = -792.0 + (-112.0 - (-792.0)) * vt;
+        // Top-right offset cutout mask bar (+56, -56)
+        painter.line_segment(
+            [to_pt(112.0 + 56.0, -792.0 - 56.0), to_pt(ex + 56.0, ey - 56.0)],
+            Stroke::new((110.0 * sc).max(2.2), bg_cutout),
+        );
+        // Diagonal slash
+        let p0 = to_pt(112.0, -792.0);
+        let p1 = to_pt(ex, ey);
+        let sw = (80.0 * sc).max(1.6);
+        painter.line_segment([p0, p1], Stroke::new(sw, slash_col));
+        painter.circle_filled(p0, sw * 0.5, slash_col);
+        painter.circle_filled(p1, sw * 0.5, slash_col);
+    }
+}
+
+/// Official speed.svg solid dial + cutout needle rotated around (478, -398) (-45°..+45°).
+pub fn draw_animated_speed_icon(
+    ctx: &egui::Context,
+    painter: &Painter,
+    id: Id,
+    center: Pos2,
+    size: f32,
+    fg: Color32,
+    bg_cutout: Color32,
+    speed: f64,
+) {
+    // Map speed [0.25 .. 4.0] logarithmically to [-45° .. +45°] (1.0x -> 0°)
+    let norm = ((speed.clamp(0.25, 4.0) as f32).ln() / (4.0_f32).ln()).clamp(-1.0, 1.0);
+    let target_deg = norm * 45.0;
+    let deg = spring(
+        ctx,
+        id.with("spd_deg"),
+        target_deg,
+        SpringSpec { damping: 0.68, stiffness: 360.0 },
+    );
+
+    let sc = size / 960.0;
+    let to_pt = |vx: f32, vy: f32| pos2(center.x + (vx - 480.0) * sc, center.y + (vy + 480.0) * sc);
+
+    // Solid speed.svg dome dial rendered via feathered convex_polygon (zero raw-mesh aliasing!)
+    let dial_center = to_pt(480.0, -400.0);
+    let dial_r = 400.0 * sc;
+    let mut dome = Vec::with_capacity(40);
+    let a_start = 143.0_f32.to_radians();
+    let a_end = 397.0_f32.to_radians();
+    for i in 0..=36 {
+        let a = a_start + (a_end - a_start) * (i as f32 / 36.0);
+        dome.push(pos2(dial_center.x + a.cos() * dial_r, dial_center.y + a.sin() * dial_r));
+    }
+    painter.add(Shape::convex_polygon(dome, fg, Stroke::NONE));
+
+    // Cutout needle pointing straight up at 0° (rotated around pivot (478, -398) -45°..+45°)
+    let pivot = to_pt(478.0, -398.0);
+    let rad = deg.to_radians();
+    let (sa, ca) = rad.sin_cos();
+    let rot_needle = |dx: f32, dy: f32| pos2(pivot.x + dx * ca - dy * sa, pivot.y + dx * sa + dy * ca);
+    let tip = rot_needle(0.0, -280.0 * sc);
+    let base_l = rot_needle(-52.0 * sc, 0.0);
+    let base_r = rot_needle(52.0 * sc, 0.0);
+    painter.add(Shape::convex_polygon(vec![tip, base_r, base_l], bg_cutout, Stroke::NONE));
+    painter.circle_filled(pivot, 62.0 * sc, bg_cutout);
+}
+
+/// Player speed button: matches `m3_button` height/alignment and displays enlarged speed dial + value.
+pub fn m3_speed_button(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    speed: f64,
+    is_open: bool,
+    tip: &str,
+) -> Response {
+    let label = format!("{:.2}x", speed);
+    let font = FontId::new(tokens.fs(TYPE_LABEL_LARGE), font_medium());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, font.clone(), Color32::WHITE);
+    let h = (36.0 * tokens.font_scale.max(1.0)).round();
+    let icon_size = (h * 0.58).round();
+    let pad_l = 12.0;
+    let gap = 5.0;
+    let pad_r = 14.0;
+    let w = (pad_l + icon_size + gap + galley.size().x + pad_r).max(76.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if resp.clicked() {
+        let origin = resp.interact_pointer_pos().unwrap_or(rect.center());
+        trigger_m3_ripple(ui.ctx(), resp.id, origin);
+    }
+    let ctx = ui.ctx();
+    let hov = spring(
+        ctx,
+        resp.id.with("sphov"),
+        if resp.is_pointer_button_down_on() {
+            STATE_PRESS
+        } else if resp.hovered() {
+            STATE_HOVER
+        } else {
+            0.0
+        },
+        SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+    );
+    let (base_bg, fg) = if is_open {
+        (tokens.primary_container, tokens.primary)
+    } else {
+        (tokens.surface_container, tokens.on_surface)
+    };
+    let bg = if hov > 0.002 {
+        Md3Tokens::state_layer(base_bg, fg, hov)
+    } else {
+        base_bg
+    };
+    let r_f = h * 0.5;
+    let r = CornerRadius::same(r_f as u8);
+    ui.painter().rect_filled(rect, r, bg);
+    paint_m3_ripple_rounded(ctx, ui.painter(), resp.id, rect, r_f, fg);
+    let icon_center = pos2(rect.left() + pad_l + icon_size * 0.5, rect.center().y + 0.5);
+    draw_animated_speed_icon(ctx, ui.painter(), id, icon_center, icon_size, fg, bg, speed);
+    ui.painter().galley(
+        pos2(
+            rect.left() + pad_l + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
         fg,
     );
@@ -1342,7 +1777,7 @@ pub fn m3_nav_rail<T: Copy + PartialEq>(
         );
         let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
         let cutout = lerp_color(tokens.surface_container_low, tokens.primary_container, sel_fx);
-        draw_rail_icon(painter, rect.center(), icon, fg, cutout, selected);
+        draw_rail_icon(&ctx, painter, rect.center(), icon, fg, cutout, selected);
     }
 
     changed
@@ -1472,6 +1907,281 @@ pub fn m3_sliding_tabs<T: Copy + PartialEq>(
         );
         let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_fx);
         painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+    }
+
+    changed
+}
+
+#[inline]
+fn eval_cubic_pt(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let it = 1.0 - t;
+    pos2(
+        it * it * it * p0.x + 3.0 * it * it * t * p1.x + 3.0 * it * t * t * p2.x + t * t * t * p3.x,
+        it * it * it * p0.y + 3.0 * it * it * t * p1.y + 3.0 * it * t * t * p2.y + t * t * t * p3.y,
+    )
+}
+
+/// 生成「左底栏 → 对称零拐点花体 e 环 → 右底栏」弧长采样表，柔和连接基线与 e 环（无折角）
+fn build_loop_tab_path(l0: f32, l1: f32, r0: f32, r1: f32, base_y: f32) -> (Vec<Pos2>, Vec<f32>, usize, usize) {
+    let mid_x = (l1 + r0) * 0.5;
+    let half_span = ((r0 - l1) * 0.5).max(8.0);
+    let top_h = (half_span * 0.90).clamp(23.0, 35.0);
+    let cross_h = (top_h * 0.17).clamp(4.2, 6.4);
+    let loop_reach = (half_span * 0.94).clamp(15.0, 25.0);
+    let crown_w = (loop_reach * 0.64).clamp(10.5, 17.5);
+    let alpha = 14.0_f32.to_radians();
+    let (ca, sa) = (alpha.cos(), alpha.sin());
+    let x_int = (half_span * 0.58).min(cross_h / alpha.tan());
+    let dx_int = (half_span - x_int).max(0.0);
+    let h_base = (dx_int * 0.96).max(half_span * 0.42);
+    let h_cross = x_int * 0.72;
+    let (p0, p1, p2, p3, p4) = (
+        pos2(l1, base_y),
+        pos2(mid_x, base_y - cross_h),
+        pos2(mid_x, base_y - top_h),
+        pos2(mid_x, base_y - cross_h),
+        pos2(r0, base_y),
+    );
+    let mut pts = Vec::with_capacity(220);
+    for i in 0..=16 {
+        pts.push(pos2(l0 + (l1 - l0) * (i as f32 / 16.0), base_y));
+    }
+    let idx_l1 = pts.len() - 1;
+    let push_bez = |pts: &mut Vec<Pos2>, a: Pos2, b: Pos2, c: Pos2, d: Pos2, n: usize| {
+        for i in 1..=n {
+            pts.push(eval_cubic_pt(a, b, c, d, i as f32 / n as f32));
+        }
+    };
+    push_bez(
+        &mut pts,
+        p0,
+        pos2(p0.x + h_base, base_y),
+        pos2(p1.x - h_cross, p1.y + (h_cross / ca) * sa),
+        p1,
+        40,
+    );
+    push_bez(
+        &mut pts,
+        p1,
+        pos2(p1.x + loop_reach * ca, p1.y - loop_reach * sa),
+        pos2(p2.x + crown_w, p2.y),
+        p2,
+        48,
+    );
+    push_bez(
+        &mut pts,
+        p2,
+        pos2(p2.x - crown_w, p2.y),
+        pos2(p3.x - loop_reach * ca, p3.y - loop_reach * sa),
+        p3,
+        48,
+    );
+    push_bez(
+        &mut pts,
+        p3,
+        pos2(p3.x + h_cross, p3.y + (h_cross / ca) * sa),
+        pos2(p4.x - h_base, base_y),
+        p4,
+        40,
+    );
+    let idx_r0 = pts.len() - 1;
+    for i in 1..=16 {
+        pts.push(pos2(r0 + (r1 - r0) * (i as f32 / 16.0), base_y));
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0);
+    for i in 1..pts.len() {
+        cum.push(cum[i - 1] + pts[i].distance(pts[i - 1]));
+    }
+    (pts, cum, idx_l1, idx_r0)
+}
+
+fn sample_loop_tab_point(pts: &[Pos2], cum: &[f32], s: f32) -> Pos2 {
+    if pts.is_empty() {
+        return Pos2::ZERO;
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    let s = s.clamp(0.0, total);
+    let idx = cum.partition_point(|&c| c < s);
+    if idx == 0 {
+        return pts[0];
+    }
+    if idx >= pts.len() {
+        return pts[pts.len() - 1];
+    }
+    let s0 = cum[idx - 1];
+    let s1 = cum[idx];
+    let f = if (s1 - s0).abs() > 1e-4 { (s - s0) / (s1 - s0) } else { 0.0 };
+    pts[idx - 1].lerp(pts[idx], f)
+}
+
+/// M3 Primary Tabs: cursive `e`-loop interruptible tab indicator (for 2-tab) or sliding underline.
+pub fn m3_underline_tabs<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    items: &[(T, &str)],
+    current: &mut T,
+) -> bool {
+    let mut changed = false;
+    if items.is_empty() {
+        return false;
+    }
+
+    let ctx = ui.ctx().clone();
+    let font = FontId::new(tokens.fs(TYPE_LABEL_LARGE), font_medium());
+    let tab_h = (40.0 * tokens.font_scale.max(1.0)).round();
+    let gap = if items.len() == 2 { 28.0 } else { 16.0 };
+
+    let text_widths: Vec<f32> = items
+        .iter()
+        .map(|&(_, label)| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
+        .collect();
+    let tab_widths: Vec<f32> = text_widths.iter().map(|&tw| (tw + 28.0).max(64.0)).collect();
+    let avail_w = ui.available_width();
+    let content_w: f32 =
+        tab_widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1) as f32);
+    let total_w = avail_w.max(content_w);
+
+    let (track_rect, _) = ui.allocate_exact_size(vec2(total_w, tab_h), Sense::hover());
+
+    let mut rects = Vec::with_capacity(items.len());
+    let mut responses = Vec::with_capacity(items.len());
+    let mut cursor_x = track_rect.left();
+    for (i, (&(val, _), &w)) in items.iter().zip(tab_widths.iter()).enumerate() {
+        let r = Rect::from_min_size(pos2(cursor_x, track_rect.top()), vec2(w, tab_h));
+        let resp = ui.interact(r, id.with(("utab", i)), Sense::click());
+        if resp.clicked() && *current != val {
+            *current = val;
+            changed = true;
+        }
+        rects.push(r);
+        responses.push(resp);
+        cursor_x += w + gap;
+    }
+
+    let selected_idx = items.iter().position(|(v, _)| *v == *current).unwrap_or(0);
+    let painter = ui.painter();
+
+    // Hover state + labels
+    for (i, (&(val, label), (rect, resp))) in
+        items.iter().zip(rects.iter().zip(responses.iter())).enumerate()
+    {
+        let selected = val == *current;
+        let hov = spring(
+            &ctx,
+            id.with(("hov", i)),
+            if resp.is_pointer_button_down_on() {
+                STATE_PRESS
+            } else if resp.hovered() && !selected {
+                STATE_HOVER
+            } else {
+                0.0
+            },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        if hov > 0.002 {
+            let hcol = Color32::from_rgba_unmultiplied(
+                tokens.on_surface.r(),
+                tokens.on_surface.g(),
+                tokens.on_surface.b(),
+                (hov * 180.0).round() as u8,
+            );
+            painter.rect_filled(
+                rect.shrink2(vec2(2.0, 4.0)),
+                CornerRadius::same(8),
+                hcol,
+            );
+        }
+        let sel_fx = spring(
+            &ctx,
+            id.with(("fx", i)),
+            if selected { 1.0 } else { 0.0 },
+            SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+        );
+        let fg = lerp_color(tokens.on_surface_variant, tokens.primary, sel_fx);
+        painter.text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+    }
+
+    if items.len() == 2 {
+        let w0 = (text_widths[0] + 6.0).min(rects[0].width() - 8.0).max(24.0);
+        let w1 = (text_widths[1] + 6.0).min(rects[1].width() - 8.0).max(24.0);
+        let l0 = rects[0].center().x - w0 * 0.5;
+        let l1 = rects[0].center().x + w0 * 0.5;
+        let r0 = rects[1].center().x - w1 * 0.5;
+        let r1 = rects[1].center().x + w1 * 0.5;
+        let base_y = track_rect.bottom() - 1.5;
+
+        let (pts, cum, idx_l1, idx_r0) = build_loop_tab_path(l0, l1, r0, r1, base_y);
+        let total_len = *cum.last().unwrap_or(&1.0);
+        let (target_s0, target_s1) = if selected_idx == 0 {
+            (0.0, cum[idx_l1])
+        } else {
+            (cum[idx_r0], total_len)
+        };
+
+        // Dual-endpoint springs: softened for gentler C¹ transitions while preserving mid-flight velocity.
+        let lead_spec = SpringSpec { damping: 1.0, stiffness: 132.0 };
+        let trail_spec = SpringSpec { damping: 1.0, stiffness: 76.0 };
+        let (s0_spec, s1_spec) = if selected_idx == 1 {
+            (trail_spec, lead_spec)
+        } else {
+            (lead_spec, trail_spec)
+        };
+        let s0 = spring(&ctx, id.with("loop_s0"), target_s0, s0_spec).clamp(0.0, total_len);
+        let s1 = spring(&ctx, id.with("loop_s1"), target_s1, s1_spec).clamp(0.0, total_len);
+        let (sa, sb) = if s0 <= s1 { (s0, s1) } else { (s1, s0) };
+
+        if sb - sa > 1.0 {
+            let mut sub = Vec::with_capacity(96);
+            sub.push(sample_loop_tab_point(&pts, &cum, sa));
+            for (i, &c) in cum.iter().enumerate() {
+                if c > sa && c < sb {
+                    sub.push(pts[i]);
+                }
+            }
+            sub.push(sample_loop_tab_point(&pts, &cum, sb));
+            let loop_painter = painter.with_clip_rect(track_rect.expand2(vec2(12.0, 44.0)));
+            let stroke_w = 3.5_f32;
+            loop_painter.add(Shape::line(sub.clone(), Stroke::new(stroke_w, tokens.primary)));
+            if let Some(&first) = sub.first() {
+                loop_painter.circle_filled(first, stroke_w * 0.5, tokens.primary);
+            }
+            if let Some(&last) = sub.last() {
+                loop_painter.circle_filled(last, stroke_w * 0.5, tokens.primary);
+            }
+        }
+    } else {
+        let active_rect = rects[selected_idx];
+        let target_ind_w = (text_widths[selected_idx] + 6.0)
+            .min(active_rect.width() - 8.0)
+            .max(24.0);
+        let target_rel_x = active_rect.center().x - track_rect.left();
+        let (ind_rel_x, vel_x) = spring_with_velocity(
+            &ctx,
+            id.with("ind_x"),
+            target_rel_x,
+            SpringSpec::EXPRESSIVE_SLIDE_PILL,
+        );
+        let ind_w = spring(&ctx, id.with("ind_w"), target_ind_w, SpringSpec::EXPRESSIVE_SLIDE_PILL);
+        let stretch = (vel_x.abs() * 0.010).clamp(0.0, 10.0);
+        let draw_w = (ind_w + stretch).max(20.0);
+        let ind_h = 3.0_f32;
+        let cx = track_rect.left() + ind_rel_x;
+        let ind_rect = Rect::from_min_max(
+            pos2(cx - draw_w * 0.5, track_rect.bottom() - ind_h),
+            pos2(cx + draw_w * 0.5, track_rect.bottom()),
+        );
+        painter.rect_filled(
+            ind_rect,
+            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            tokens.primary,
+        );
     }
 
     changed
@@ -1880,6 +2590,113 @@ pub fn m3_slider_f32(
     resp
 }
 
+/// M3 Expressive Stops Slider: 16px rounded track + stage tick dots + 6px gap + 4x40px vertical bar handle (2x44px when pressed).
+pub fn m3_stops_slider(
+    ui: &mut Ui,
+    tokens: &Md3Tokens,
+    id: Id,
+    stops: &[f64],
+    selected_idx: &mut usize,
+) -> bool {
+    if stops.len() < 2 {
+        return false;
+    }
+    let mut changed = false;
+    let n = stops.len();
+    *selected_idx = (*selected_idx).min(n - 1);
+
+    let w = ui.available_width().max(120.0);
+    let total_h = 46.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, total_h), Sense::click_and_drag());
+
+    let pad_x = 10.0;
+    let track_left = rect.left() + pad_x;
+    let track_right = rect.right() - pad_x;
+    let track_w = (track_right - track_left).max(1.0);
+
+    let pressed = resp.dragged() || resp.is_pointer_button_down_on();
+    if pressed || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos()) {
+            let ratio = ((pos.x - track_left) / track_w).clamp(0.0, 1.0);
+            let snapped = (ratio * (n - 1) as f32).round() as usize;
+            let snapped = snapped.min(n - 1);
+            if snapped != *selected_idx {
+                *selected_idx = snapped;
+                changed = true;
+            }
+        }
+    }
+
+    let ctx = ui.ctx();
+    let target_frac = (*selected_idx as f32) / ((n - 1) as f32);
+    let frac = spring(
+        ctx,
+        id.with("stops_frac"),
+        target_frac,
+        SpringSpec { damping: 0.78, stiffness: 520.0 },
+    )
+    .clamp(-0.04, 1.04);
+    let press_t = spring(
+        ctx,
+        id.with("stops_press"),
+        if pressed { 1.0 } else { 0.0 },
+        SpringSpec::EXPRESSIVE_FAST_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+
+    let cy = rect.center().y;
+    let track_h = 16.0_f32;
+    let track_top = cy - track_h * 0.5;
+    let track_bot = cy + track_h * 0.5;
+    let gap = 6.0_f32;
+    let handle_x = track_left + track_w * frac;
+
+    let painter = ui.painter();
+
+    // Active left track
+    let active_end = (handle_x - gap).max(track_left);
+    if active_end - track_left > 2.0 {
+        painter.rect_filled(
+            Rect::from_min_max(pos2(track_left, track_top), pos2(active_end, track_bot)),
+            CornerRadius { nw: 8, sw: 8, ne: 2, se: 2 },
+            tokens.primary,
+        );
+    }
+
+    // Inactive right track
+    let inactive_start = (handle_x + gap).min(track_right);
+    if track_right - inactive_start > 2.0 {
+        painter.rect_filled(
+            Rect::from_min_max(pos2(inactive_start, track_top), pos2(track_right, track_bot)),
+            CornerRadius { nw: 2, sw: 2, ne: 8, se: 8 },
+            tokens.surface_container_highest,
+        );
+    }
+
+    // Stage tick dots along the track (skipped near handle gap)
+    for i in 0..n {
+        let sx = track_left + track_w * (i as f32 / (n - 1) as f32);
+        if (sx - handle_x).abs() < gap + 2.5 {
+            continue;
+        }
+        let dot_col = if sx < handle_x {
+            Color32::from_rgba_unmultiplied(tokens.on_primary.r(), tokens.on_primary.g(), tokens.on_primary.b(), 190)
+        } else {
+            Color32::from_rgba_unmultiplied(tokens.primary.r(), tokens.primary.g(), tokens.primary.b(), 165)
+        };
+        painter.circle_filled(pos2(sx, cy), 2.0, dot_col);
+    }
+
+    // Vertical bar handle: 4x40px normal -> 2x44px pressed
+    let handle_w = 4.0 - 2.0 * press_t;
+    let handle_h = 40.0 + 4.0 * press_t;
+    let handle_rect = Rect::from_center_size(pos2(handle_x, cy), vec2(handle_w, handle_h));
+    painter.rect_filled(handle_rect, CornerRadius::same(2), tokens.primary);
+
+    resp.on_hover_cursor(CursorIcon::Grab);
+    changed
+}
+
 pub fn m3_slider_u32(
     ui: &mut Ui,
     tokens: &Md3Tokens,
@@ -2219,9 +3036,10 @@ pub fn draw_m3_polygon_loader(
     let step = spring(ctx, id, target_step, SpringSpec { damping: 0.6, stiffness: 200.0 });
     let base_idx = step.floor();
     let local_t = (step - base_idx).clamp(-0.25, 1.25);
-    let idx0 = (base_idx.rem_euclid(5.0) as usize) % 5;
-    let idx1 = (idx0 + 1) % 5;
-    let rot = rel * 0.45 + step * (PI * 0.5);
+    let idx0 = (base_idx.rem_euclid(3.0) as usize) % 3;
+    let idx1 = (idx0 + 1) % 3;
+    // 4666ms/turn continuous self-rotation + +90° per step
+    let rot = rel * (TAU / 4.666) + step * (PI * 0.5);
 
     let steps = 96usize;
     let mut mesh = Mesh::default();
@@ -2229,8 +3047,8 @@ pub fn draw_m3_polygon_loader(
     mesh.colored_vertex(center, color);
     for i in 0..steps {
         let theta = (i as f32 / steps as f32) * TAU;
-        let r0 = preset_radius(idx0, theta);
-        let r1 = preset_radius(idx1, theta);
+        let r0 = preset_radius_652(idx0, theta);
+        let r1 = preset_radius_652(idx1, theta);
         let r = base_r * (r0 + (r1 - r0) * local_t);
         let a = theta + rot;
         let p = pos2(center.x + a.cos() * r, center.y + a.sin() * r);
@@ -2245,21 +3063,16 @@ pub fn draw_m3_polygon_loader(
     painter.add(Shape::closed_line(outline, Stroke::new(1.3_f32, color)));
 }
 
-/// 清爽低瓣数 5 形态极坐标半径（4 瓣四叶草 ↔ 圆润五边形 ↔ 胶囊 ↔ 6 瓣软花 ↔ 柔和椭圆）
-fn preset_radius(idx: usize, theta: f32) -> f32 {
+/// 6·5·2 清爽加载器 3 形态极坐标半径（6瓣柔花 → 5瓣圆五边形 → 2瓣平滑椭圆）
+fn preset_radius_652(idx: usize, theta: f32) -> f32 {
     match idx {
-        0 => 0.94 + 0.20 * (theta * 4.0).cos(), // 4 瓣四叶草
-        1 => 0.96 + 0.09 * (theta * 5.0).cos(), // 圆润五边形
-        2 => {
-            // 胶囊 Pill
-            let (c, s) = (theta.cos(), theta.sin());
-            1.0 / (c * c / 1.39 + s * s / 0.52).sqrt().max(0.2)
-        }
-        3 => 0.95 + 0.14 * (theta * 6.0).cos(), // 6 瓣软花
+        0 => 0.95 + 0.14 * (theta * 6.0).cos(), // 6 瓣柔花
+        1 => 0.96 + 0.09 * (theta * 5.0).cos(), // 5 瓣圆五边形
         _ => {
-            // 柔和斜椭圆 Oval
-            let a = theta - 0.45;
-            1.0 / (a.cos().powi(2) / 1.25 + a.sin().powi(2) / 0.67).sqrt().max(0.2)
+            // 2 瓣平滑椭圆
+            1.0 / (theta.cos().powi(2) / (1.06 * 1.06) + theta.sin().powi(2) / (0.65 * 0.65))
+                .sqrt()
+                .max(0.2)
         }
     }
 }

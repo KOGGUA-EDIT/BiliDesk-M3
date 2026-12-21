@@ -57,8 +57,8 @@ fn ensure_builtin_seeds_registered() {
     ONCE.get_or_init(|| {
         bili_core::plugins::register_builtin_seed(BuiltinSeed {
             id: AI_SLOT_FSRCNNX,
-            name: "FSRCNNX x2 (8-0-4-1)",
-            description: "14-pass 训练 CNN + PReLU + Sub-Pixel PixelShuffle 2x，通用/真人实拍超分",
+            name: "实景高清超分 x2 (去色块 + FSRCNNX)",
+            description: "14-pass 训练 CNN + YCbCr 压缩去色块/防振铃预处理 + Catmull-Rom 2x，真人实拍超分",
             author: "igv (WGSL port: BiliDesk-M3)",
             version: "1.0.0",
             license: "LGPL-3.0-or-later",
@@ -1255,7 +1255,30 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
         res.ensure_src_uploaded(device, queue, &self.frame);
 
         let mut use_denoised = false;
-        if self.denoise_mode != DenoiseMode::Off {
+        if self.mode.is_ai() {
+            // Automatic compression deblock + chroma-artifact removal pre-pass before AI CNN inference
+            let dn_u = DenoiseUniforms {
+                src_size: [self.frame.width.max(1) as f32, self.frame.height.max(1) as f32],
+                mode: 5,
+                strength: 0.72,
+                alpha: self.alpha.clamp(0.0, 1.0),
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
+            };
+            queue.write_buffer(&res.denoise_uniform_buffer, 0, &dn_u.as_bytes());
+            res.ensure_denoise_slot(device, self.frame.width, self.frame.height);
+            if let (Some(dn_slot), Some(src_dn_bg)) = (&res.denoise_slot, &res.src_denoise_bg) {
+                run_fullscreen_pass(
+                    egui_encoder,
+                    "bilidesk_deblock_prepass",
+                    &dn_slot.view,
+                    &res.denoise_pipeline,
+                    src_dn_bg,
+                );
+                use_denoised = true;
+            }
+        } else if self.denoise_mode != DenoiseMode::Off {
             let dn_mode_u32 = match self.denoise_mode {
                 DenoiseMode::Bilateral => 1,
                 DenoiseMode::NlMeans => 2,
@@ -1297,8 +1320,8 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
                 _ => !same_src(&res.fsrcnnx_src, &cur_src),
             };
             if cur_src.is_some() {
-                // Map 0..200% slider -> 0.40..2.40 neural residual gain (default 60% == 1.00 exact trained model!)
-                let strength = (0.40 + self.sharpness.clamp(0.0, 2.0)).clamp(0.40, 2.40);
+                // Map 0..500% slider -> 0.40..5.40 neural residual gain (default 60% == 1.00 exact trained model!)
+                let strength = (0.40 + self.sharpness.clamp(0.0, 5.0)).clamp(0.40, 5.40);
                 let ai_u = AiUniforms {
                     strength,
                     alpha: self.alpha.clamp(0.0, 1.0),
@@ -1356,7 +1379,7 @@ impl egui_wgpu::CallbackTrait for SuperResCallback {
             src_size: [self.frame.width.max(1) as f32, self.frame.height.max(1) as f32],
             dst_size: [dst_w as f32, dst_h as f32],
             mode: mode_u32,
-            sharpness: self.sharpness.clamp(0.0, 2.0),
+            sharpness: self.sharpness.clamp(0.0, 5.0),
             alpha: self.alpha.clamp(0.0, 1.0),
             _pad: 0.0,
         };

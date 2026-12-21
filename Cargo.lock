@@ -468,6 +468,7 @@ dependencies = [
  "open",
  "parking_lot",
  "qrcode",
+ "raw-window-handle",
  "regex",
  "reqwest",
  "rfd",

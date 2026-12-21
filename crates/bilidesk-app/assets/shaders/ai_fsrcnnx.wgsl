@@ -364,6 +364,17 @@ fn fs_pass12(in: VsOut) -> @location(0) vec4<f32> {
     return res;
 }
 
+fn catmull_rom_w(x: f32) -> vec4<f32> {
+    let x2 = x * x;
+    let x3 = x2 * x;
+    return vec4<f32>(
+        -0.5 * x3 + x2 - 0.5 * x,
+        1.5 * x3 - 2.5 * x2 + 1.0,
+        -1.5 * x3 + 2.0 * x2 + 0.5 * x,
+        0.5 * x3 - 0.5 * x2,
+    );
+}
+
 @fragment
 fn fs_pass13_aggregate(in: VsOut) -> @location(0) vec4<f32> {
     let dims_u = textureDimensions(t1, 0);
@@ -383,9 +394,35 @@ fn fs_pass13_aggregate(in: VsOut) -> @location(0) vec4<f32> {
     } else if sub_idx == 3 {
         y_sr = sub4.w;
     }
-    let base_rgb = textureSample(t0, u_sampler, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
-    let y_base = dot(base_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let delta_y = (y_sr - y_base) * u.strength;
+
+    // 16-tap Catmull-Rom bicubic base + anti-ringing luma bounds
+    let p_tex = p - vec2<f32>(0.5);
+    let i_tex = vec2<i32>(floor(p_tex));
+    let f_tex = fract(p_tex);
+    let wx = catmull_rom_w(f_tex.x);
+    let wy = catmull_rom_w(f_tex.y);
+
+    var base_rgb = vec3<f32>(0.0);
+    var y_min = 1.0;
+    var y_max = 0.0;
+    let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    for (var j: i32 = 0; j < 4; j = j + 1) {
+        let w_y = wy[j];
+        for (var i: i32 = 0; i < 4; i = i + 1) {
+            let c = fetch_tex(t0, i_tex + vec2<i32>(i - 1, j - 1)).rgb;
+            if (i == 1 || i == 2) && (j == 1 || j == 2) {
+                let ly = dot(c, luma_w);
+                y_min = min(y_min, ly);
+                y_max = max(y_max, ly);
+            }
+            base_rgb += c * (wx[i] * w_y);
+        }
+    }
+    base_rgb = clamp(base_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let y_base = dot(base_rgb, luma_w);
+    // Anti-ringing clamp prevents CNN from amplifying compression block edges
+    let y_clamped = clamp(y_sr, max(0.0, y_min - 0.03), min(1.0, y_max + 0.03));
+    let delta_y = (y_clamped - y_base) * u.strength;
     let out_rgb = clamp(base_rgb + vec3<f32>(delta_y), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(out_rgb, 1.0);
 }

@@ -2,6 +2,16 @@
 //! border suppression, and window focus/maximize helpers.
 //! Dynamically loads `dwmapi.dll`, `user32.dll`, and `gdi32.dll` at runtime.
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HyprBorderStyle {
+    pub width: f32,
+    /// Unmultiplied RGBA from Hyprland's `general:col.active_border`.
+    pub active_rgba: [u8; 4],
+    /// Unmultiplied RGBA from Hyprland's `general:col.inactive_border`.
+    pub inactive_rgba: [u8; 4],
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::ffi::c_void;
@@ -701,26 +711,504 @@ mod imp {
         hide_window_before_close(false);
         hide_window_before_close(true);
     }
+
+    /// Windows keeps DWM chrome stable for the whole lifetime, no splash-time shadow dance needed.
+    pub fn linux_restore_window_chrome(_delay_ms: u64, _restore_border: bool) {}
+
+    pub fn linux_mark_dynamic_chrome_active() {}
+
+    #[allow(dead_code)]
+    pub fn linux_hypr_border_style() -> Option<super::HyprBorderStyle> {
+        None
+    }
+
+    pub fn linux_minimize_window(_target: &str) -> bool {
+        false
+    }
+
+    pub fn linux_minimize_active_player() -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    pub fn sync_windows_dwm_chrome(_dark_mode: bool) {}
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    use super::HyprBorderStyle;
+
+    const BILIDESK_CLASS_RE: &str = "^(BiliDesk-M3|bilidesk-app|bilidesk-m3)$";
+    const BILIDESK_TITLE_RE: &str = "^(BiliDesk-M3|安装 BiliDesk-M3)$";
+
+    static HYPR_BORDER_CACHE: OnceLock<Option<HyprBorderStyle>> = OnceLock::new();
+    static DYNAMIC_CHROME_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    /// Marks that the `hypr-dynamic-chrome` Wayland protocol is handling border/shadow
+    /// atomically so fallback `hyprctl` window rules are never injected.
+    pub fn linux_mark_dynamic_chrome_active() {
+        DYNAMIC_CHROME_ACTIVE.store(true, Ordering::SeqCst);
+    }
+
+    fn parse_hypr_gradient_rgba(output: &str) -> Option<[u8; 4]> {
+        let parse_line = |line: &str| -> Option<[u8; 4]> {
+            let after_colon = line.split_once(':').map(|(_, rhs)| rhs).unwrap_or(line);
+            for tok in after_colon.split_whitespace() {
+                let hex = tok
+                    .strip_prefix("0x")
+                    .or_else(|| tok.strip_prefix("0X"))
+                    .unwrap_or(tok);
+                if hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    if let Ok(argb) = u32::from_str_radix(hex, 16) {
+                        let a = ((argb >> 24) & 0xff) as u8;
+                        let r = ((argb >> 16) & 0xff) as u8;
+                        let g = ((argb >> 8) & 0xff) as u8;
+                        let b = (argb & 0xff) as u8;
+                        return Some([r, g, b, a]);
+                    }
+                }
+            }
+            None
+        };
+
+        for line in output.lines() {
+            if line.contains("gradient data:") {
+                if let Some(rgba) = parse_line(line) {
+                    return Some(rgba);
+                }
+            }
+        }
+        for line in output.lines() {
+            if let Some(rgba) = parse_line(line) {
+                return Some(rgba);
+            }
+        }
+        None
+    }
+
+    fn query_hypr_border_style() -> Option<HyprBorderStyle> {
+        if !is_hyprland() {
+            return None;
+        }
+        let border_size = hyprland_border_size();
+        if border_size == 0 {
+            return None;
+        }
+        let out = std::process::Command::new("hyprctl")
+            .args(["getoption", "general:col.active_border"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let active_rgba = parse_hypr_gradient_rgba(&text)?;
+        let inactive_rgba = std::process::Command::new("hyprctl")
+            .args(["getoption", "general:col.inactive_border"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| parse_hypr_gradient_rgba(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(active_rgba);
+        Some(HyprBorderStyle {
+            width: border_size as f32,
+            active_rgba,
+            inactive_rgba,
+        })
+    }
+
+    /// Returns cached Hyprland border style without blocking the UI thread.
+    #[allow(dead_code)]
+    pub fn linux_hypr_border_style() -> Option<HyprBorderStyle> {
+        HYPR_BORDER_CACHE.get().copied().flatten()
+    }
+
+    fn parse_hypr_clients_json(json: &str) -> Vec<(String, String, String, String)> {
+        // Returns (address, class, title, workspace_name)
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+            return Vec::new();
+        };
+        let Some(arr) = val.as_array() else {
+            return Vec::new();
+        };
+        arr.iter()
+            .filter_map(|c| {
+                let addr = c.get("address")?.as_str()?.to_string();
+                let cls = c
+                    .get("class")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let title = c
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let ws = c
+                    .get("workspace")
+                    .and_then(|w| w.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                Some((addr, cls, title, ws))
+            })
+            .collect()
+    }
+
+    fn hypr_clients() -> Vec<(String, String, String, String)> {
+        let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        parse_hypr_clients_json(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    fn is_bilidesk_class(cls: &str) -> bool {
+        let c = cls.to_ascii_lowercase();
+        c == "bilidesk-app" || c == "bilidesk-m3"
+    }
+
+    fn hypr_minimize_addr(target: &str) -> bool {
+        if let Some(home) = std::env::var_os("HOME") {
+            let script = std::path::PathBuf::from(home).join(".local/bin/hypr-win-minimize");
+            if script.exists() {
+                if std::process::Command::new(&script)
+                    .arg(target)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn linux_minimize_window(app_id: &str) -> bool {
+        if !is_hyprland() {
+            return false;
+        }
+        // Prefer the exact main window address when multiple bilidesk windows exist.
+        let target = hypr_clients()
+            .into_iter()
+            .find(|(_, cls, title, ws)| {
+                is_bilidesk_class(cls) && title == "BiliDesk-M3" && ws != "special:minimized"
+            })
+            .map(|(addr, _, _, _)| addr)
+            .unwrap_or_else(|| app_id.to_string());
+        hypr_minimize_addr(&target)
+    }
+
+    pub fn linux_minimize_active_player() -> bool {
+        if !is_hyprland() {
+            return false;
+        }
+        let target = hypr_clients()
+            .into_iter()
+            .find(|(_, cls, title, ws)| {
+                (is_bilidesk_class(cls) || cls.is_empty())
+                    && title != "BiliDesk-M3"
+                    && !title.is_empty()
+                    && ws != "special:minimized"
+                    && (is_bilidesk_class(cls) || title.contains("BiliDesk"))
+            })
+            .map(|(addr, _, _, _)| addr);
+        if let Some(addr) = target {
+            return hypr_minimize_addr(&addr);
+        }
+        false
+    }
+
+    fn is_hyprland() -> bool {
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+    }
+
+    fn hyprctl_ok(args: &[&str]) -> bool {
+        match std::process::Command::new("hyprctl").args(args).output() {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+                let bad = |s: &str| {
+                    s.contains("unknown request")
+                        || s.contains("error:")
+                        || s.contains("unknown field")
+                        || s.contains("not enough arguments")
+                };
+                !bad(&stdout) && !bad(&stderr)
+            }
+            _ => false,
+        }
+    }
+
+    /// Addresses of our own toplevels, used by the legacy (pre-0.55 hyprlang) shadow fallback.
+    fn own_window_addresses() -> Vec<String> {
+        let pid = std::process::id();
+        let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["-j", "clients"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid_pat_a = format!("\"pid\": {pid}");
+        let pid_pat_b = format!("\"pid\":{pid}");
+        // Clients JSON lists `"address"` before `"pid"` inside each client object, so pair each
+        // address with the first matching pid that follows it.
+        let mut result = Vec::new();
+        let mut rest = text.as_ref();
+        while let Some(idx) = rest.find("\"address\"") {
+            let after = &rest[idx..];
+            let next_addr = &rest[idx + 9..];
+            // Next client object's address marks the end of the current object.
+            let obj_end = next_addr.find("\"address\"").map(|p| p + 9).unwrap_or(after.len());
+            let obj = &after[..obj_end];
+            let has_our_pid = obj.contains(&pid_pat_a) || obj.contains(&pid_pat_b);
+            if has_our_pid {
+                if let Some(colon) = obj.find(':') {
+                    let val = obj[colon + 1..].trim_start();
+                    if let Some(stripped) = val.strip_prefix('"') {
+                        if let Some(end) = stripped.find('"') {
+                            result.push(stripped[..end].to_string());
+                        }
+                    }
+                }
+            }
+            rest = &rest[idx + 9..];
+        }
+        result
+    }
+
+    /// Hyprland draws its own 2px border + drop shadow around every toplevel, even frameless /
+    /// transparent ones, and both follow the *window rectangle*. BiliDesk-M3 paints its own M3
+    /// card and animates a 216x216 squircle expanding to the full window inside that transparent
+    /// window, so during launch the compositor border and shadow sit still at the full window
+    /// bounds while only the app's card moves ("空窗描边 + 不动的大阴影").
+    ///
+    /// Fix: at window-open time Hyprland is told to draw no border and no shadow (the splash
+    /// paints its own card shadow); once the splash has expanded and mounted the live UI the app
+    /// restores the compositor border + shadow via `linux_restore_window_chrome()`.
+    /// Best-effort and runtime-only; mirror of the Windows DWM chrome sync.
+    pub fn sync_windows_dwm_chrome(_dark_mode: bool) {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+
+        if DYNAMIC_CHROME_ACTIVE.load(Ordering::SeqCst)
+            || !is_hyprland()
+            || STARTED.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+
+        std::thread::spawn(|| {
+            let _ = HYPR_BORDER_CACHE.get_or_init(query_hypr_border_style);
+
+            // Hyprland 0.55+ (Lua config): `hyprctl eval` registers runtime window rules.
+            // Class and initial_title are separate rules (a single rule ANDs all props, and
+            // Wayland toplevels may report an empty app_id, so title matching is the fallback).
+            let lua_class = format!(
+                "hl.window_rule({{ name = \"bilidesk-chrome-live-class\", match = {{ class = \"{BILIDESK_CLASS_RE}\" }}, no_blur = true, border_size = 0, no_shadow = true }})"
+            );
+            let lua_title = format!(
+                "hl.window_rule({{ name = \"bilidesk-chrome-live-title\", match = {{ initial_title = \"{BILIDESK_TITLE_RE}\" }}, no_blur = true, border_size = 0, no_shadow = true }})"
+            );
+            let eval_ok = hyprctl_ok(&["eval", &lua_class]) && hyprctl_ok(&["eval", &lua_title]);
+            if !eval_ok {
+                // Older Hyprland (hyprlang): classic runtime rules.
+                let _ = hyprctl_ok(&[
+                    "keyword",
+                    "windowrulev2",
+                    &format!("noborder,noshadow,class:{BILIDESK_CLASS_RE}"),
+                ]);
+                let _ = hyprctl_ok(&[
+                    "keyword",
+                    "windowrulev2",
+                    &format!("noborder,noshadow,title:{BILIDESK_TITLE_RE}"),
+                ]);
+            }
+        });
+    }
+
+    /// Config value of `general.border_size` on Hyprland (falls back to 2), used when restoring
+    /// the compositor border after the splash.
+    fn hyprland_border_size() -> u32 {
+        if let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["getoption", "general:border_size"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let line = line.trim();
+                    if let Some(rest) = line.strip_prefix("int:") {
+                        if let Ok(v) = rest.trim().parse::<u32>() {
+                            return v;
+                        }
+                    }
+                }
+            }
+        }
+        2
+    }
+
+    /// Called once the startup splash has finished (or when the player window has appeared):
+    /// re-enable Hyprland's drop shadow (and optionally native border for the standalone player
+    /// window). The main window keeps Hyprland `border_size = 0` permanently and paints its own
+    /// Hyprland-matched border inside `win_rect` so there is zero position jump after splash.
+    pub fn linux_restore_window_chrome(delay_ms: u64, restore_border: bool) {
+        if DYNAMIC_CHROME_ACTIVE.load(Ordering::SeqCst) || !is_hyprland() {
+            return;
+        }
+        std::thread::spawn(move || {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            let shadow_selectors = [
+                format!("class:{BILIDESK_CLASS_RE}"),
+                format!("title:{BILIDESK_TITLE_RE}"),
+                "title:.*BiliDesk-M3.*".to_string(),
+            ];
+            let mut all_ok = true;
+            for sel in &shadow_selectors {
+                // `hyprctl eval` wraps the snippet in `return …`, so one statement per call.
+                let shadow_lua = format!(
+                    "hl.dispatch(hl.dsp.window.set_prop({{ window = \"{sel}\", prop = \"no_shadow\", value = 0 }}))"
+                );
+                all_ok &= hyprctl_ok(&["eval", &shadow_lua]);
+            }
+            if restore_border {
+                let border_size = hyprland_border_size();
+                let player_selectors = [
+                    "title:.* - BiliDesk-M3$",
+                    "title:^BiliDesk-M3 .+",
+                    "title:^\\[直播\\] .+",
+                    "title:.*本地播放$",
+                ];
+                for sel in &player_selectors {
+                    let border_lua = format!(
+                        "hl.dispatch(hl.dsp.window.set_prop({{ window = \"{sel}\", prop = \"border_size\", value = {border_size} }}))"
+                    );
+                    all_ok &= hyprctl_ok(&["eval", &border_lua]);
+                }
+            }
+            if !all_ok {
+                // Older Hyprland still has `hyprctl setprop address:0x… noshadow 0|1` etc.
+                for addr in own_window_addresses() {
+                    let _ = hyprctl_ok(&["setprop", &format!("address:{addr}"), "noshadow", "0"]);
+                    if restore_border {
+                        let border_size = hyprland_border_size();
+                        let _ = hyprctl_ok(&[
+                            "setprop",
+                            &format!("address:{addr}"),
+                            "bordersize",
+                            &border_size.to_string(),
+                        ]);
+                    }
+                }
+            }
+        });
+    }
+
     pub fn set_player_window_fullscreen(_fullscreen: bool, _dark_mode: bool) {}
     pub fn toggle_player_window_maximize(_dark_mode: bool) -> bool { false }
     pub fn is_player_window_maximized() -> bool { false }
     pub fn toggle_main_window_maximize(_dark_mode: bool) -> bool { false }
     pub fn is_main_window_maximized() -> bool { false }
     pub fn reset_player_window_placement() {}
-    pub fn focus_main_window() {}
-    pub fn focus_player_window() {}
+    fn hypr_focus_and_raise(addr: &str, ws: &str) {
+        if ws.starts_with("special:") {
+            let active_ws = std::process::Command::new("hyprctl")
+                .args(["activeworkspace", "-j"])
+                .output()
+                .ok()
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()));
+            if let Some(dst) = active_ws {
+                let lua_move = format!(
+                    r#"hl.dsp.window.move({{ workspace = "{dst}", window = "address:{addr}", follow = false }})"#,
+                );
+                if !hyprctl_ok(&["dispatch", &lua_move]) {
+                    let _ = hyprctl_ok(&[
+                        "dispatch",
+                        "movetoworkspace",
+                        &format!("{dst},address:{addr}"),
+                    ]);
+                }
+            }
+        }
+        // Hyprland 0.55+ (Lua dispatcher)
+        let lua_focus = format!(r#"hl.dsp.focus({{ window = "address:{addr}" }})"#,);
+        if !hyprctl_ok(&["dispatch", &lua_focus]) {
+            // Legacy hyprlang fallback
+            let _ = hyprctl_ok(&["dispatch", "focuswindow", &format!("address:{addr}")]);
+        }
+    }
+
+    pub fn focus_main_window() {
+        if !is_hyprland() {
+            return;
+        }
+        let main_win = hypr_clients().into_iter().find(|(_, cls, title, _)| {
+            is_bilidesk_class(cls) && title == "BiliDesk-M3"
+        });
+        if let Some((addr, _, _, ws)) = main_win {
+            hypr_focus_and_raise(&addr, &ws);
+        }
+    }
+
+    pub fn focus_player_window() {
+        if !is_hyprland() {
+            return;
+        }
+        let player_win = hypr_clients().into_iter().find(|(_, cls, title, _)| {
+            (is_bilidesk_class(cls) || cls.is_empty())
+                && title != "BiliDesk-M3"
+                && !title.is_empty()
+                && (is_bilidesk_class(cls) || title.contains("BiliDesk"))
+        });
+        if let Some((addr, _, _, ws)) = player_win {
+            hypr_focus_and_raise(&addr, &ws);
+        }
+    }
     pub fn hide_window_before_close(_want_main: bool) {}
     pub fn hide_all_process_windows() {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::parse_hypr_gradient_rgba;
+
+        #[test]
+        fn parse_hypr_gradient_single_color() {
+            let out = "gradient data: ffbac3ff 0deg\nset: true\n";
+            assert_eq!(parse_hypr_gradient_rgba(out), Some([0xba, 0xc3, 0xff, 0xff]));
+        }
+
+        #[test]
+        fn parse_hypr_gradient_multi_color() {
+            let out = "gradient data: ee33ccff ee00ff99 45deg\nset: true\n";
+            assert_eq!(parse_hypr_gradient_rgba(out), Some([0x33, 0xcc, 0xff, 0xee]));
+        }
+
+        #[test]
+        fn parse_hypr_gradient_invalid() {
+            assert_eq!(parse_hypr_gradient_rgba(""), None);
+            assert_eq!(parse_hypr_gradient_rgba("set: false\n"), None);
+        }
+    }
 }
 
 pub use imp::{
     focus_main_window, focus_player_window, hide_all_process_windows, hide_window_before_close,
-    is_main_window_maximized, is_player_window_maximized, reset_player_window_placement,
-    set_player_window_fullscreen, sync_windows_dwm_chrome, toggle_main_window_maximize,
-    toggle_player_window_maximize,
+    is_main_window_maximized, is_player_window_maximized, linux_mark_dynamic_chrome_active,
+    linux_minimize_active_player, linux_minimize_window, linux_restore_window_chrome,
+    reset_player_window_placement, set_player_window_fullscreen, sync_windows_dwm_chrome,
+    toggle_main_window_maximize, toggle_player_window_maximize,
 };

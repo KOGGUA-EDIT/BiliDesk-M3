@@ -40,11 +40,18 @@ pub fn spring_reset(ctx: &Context, id: Id, value: f32, velocity: f32) {
 }
 
 pub fn spring_with_velocity(ctx: &Context, id: Id, target: f32, spec: SpringSpec) -> (f32, f32) {
-    let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 30.0);
+    let raw_dt = ctx.input(|i| i.stable_dt);
     let mut state: SpringState = ctx.data_mut(|d| {
         d.get_temp::<SpringState>(id)
             .unwrap_or(SpringState { value: target, velocity: 0.0 })
     });
+    let dt = raw_dt.clamp(0.0, 1.0 / 30.0);
+    if dt <= 1e-5 {
+        if (state.value - target).abs() >= 0.0005 || state.velocity.abs() >= 0.001 {
+            ctx.request_repaint();
+        }
+        return (state.value, state.velocity);
+    }
 
     let substeps = 4;
     let h = dt / (substeps as f32);

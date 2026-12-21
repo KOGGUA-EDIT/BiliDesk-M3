@@ -188,6 +188,83 @@ fn denoise_median(uv: vec2<f32>, texel: vec2<f32>, strength: f32) -> vec3<f32> {
     return mix(c4, v4.rgb, clamp(strength, 0.0, 1.0));
 }
 
+// 5. Smart Compression Deblock + Chroma-Artifact Removal (targets H.264/HEVC 8x8 blocks & color banding)
+fn rgb_to_ycbcr(c: vec3<f32>) -> vec3<f32> {
+    let y  = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let cb = (c.b - y) / 1.8556;
+    let cr = (c.r - y) / 1.5748;
+    return vec3<f32>(y, cb, cr);
+}
+
+fn ycbcr_to_rgb(ycc: vec3<f32>) -> vec3<f32> {
+    let y = ycc.x;
+    let cb = ycc.y;
+    let cr = ycc.z;
+    let r = y + 1.5748 * cr;
+    let b = y + 1.8556 * cb;
+    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn deblock_chroma_clean(uv: vec2<f32>, texel: vec2<f32>, strength: f32) -> vec3<f32> {
+    let center_rgb = sample_off(uv, vec2<f32>(0.0, 0.0), texel);
+    let c_ycc = rgb_to_ycbcr(center_rgb);
+
+    // Detect proximity to 8x8 macroblock edges to boost cross-seam smoothing
+    let px = uv * u.src_size;
+    let mod8 = px - floor(px / 8.0) * 8.0;
+    let on_seam_x = (mod8.x < 1.5 || mod8.x > 6.5);
+    let on_seam_y = (mod8.y < 1.5 || mod8.y > 6.5);
+    let seam_boost = select(1.0, 1.55, on_seam_x || on_seam_y);
+
+    // Separate luma & chroma range thresholds:
+    // Luma keeps real textures sharp; Chroma has wider tolerance to erase 4:2:0 color blocks!
+    let sigma_y = mix(0.018, 0.065, strength) * seam_boost;
+    let sigma_c = mix(0.045, 0.140, strength);
+    let inv_y2 = 1.0 / max(2.0 * sigma_y * sigma_y, 1e-5);
+    let inv_c2 = 1.0 / max(2.0 * sigma_c * sigma_c, 1e-5);
+    let inv_s2 = 1.0 / (2.0 * 2.1 * 2.1);
+
+    var sum_y = 0.0;
+    var wsum_y = 0.0;
+    var sum_cbcr = vec2<f32>(0.0);
+    var wsum_c = 0.0;
+
+    // 5x5 sparse-plus-dense tap pattern for fast real-time deblocking + debanding
+    for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
+        for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
+            // Skip far corners to keep 21-tap budget fast
+            if abs(dx) == 2 && abs(dy) == 2 {
+                continue;
+            }
+            let off = vec2<f32>(f32(dx), f32(dy));
+            // Use 1.5x stride on outer ring to bridge 8px block plateaus
+            let stride = select(1.0, 1.5, abs(dx) == 2 || abs(dy) == 2);
+            let s_rgb = sample_off(uv, off * stride, texel);
+            let s_ycc = rgb_to_ycbcr(s_rgb);
+
+            let dy_val = s_ycc.x - c_ycc.x;
+            let dc_val = s_ycc.yz - c_ycc.yz;
+            let dist2 = dot(off * stride, off * stride);
+
+            let ws = exp(-dist2 * inv_s2);
+            let wy = ws * exp(-(dy_val * dy_val) * inv_y2);
+            // Chroma weight is guided by both luma edge-stopping (don't bleed across object edges)
+            // and wider chroma range tolerance (smooth out 4:2:0 color blocks in flat areas)
+            let wc = ws * exp(-(dy_val * dy_val) * (inv_y2 * 0.45) - dot(dc_val, dc_val) * inv_c2);
+
+            sum_y += s_ycc.x * wy;
+            wsum_y += wy;
+            sum_cbcr += s_ycc.yz * wc;
+            wsum_c += wc;
+        }
+    }
+
+    let clean_y = sum_y / max(wsum_y, 1e-5);
+    let clean_cbcr = sum_cbcr / max(wsum_c, 1e-5);
+    return ycbcr_to_rgb(vec3<f32>(clean_y, clean_cbcr.x, clean_cbcr.y));
+}
+
 fn run_denoise(uv: vec2<f32>) -> vec3<f32> {
     let texel = 1.0 / max(u.src_size, vec2<f32>(1.0));
     let s = clamp(u.strength, 0.0, 1.0);
@@ -202,6 +279,8 @@ fn run_denoise(uv: vec2<f32>) -> vec3<f32> {
         return denoise_atrous(uv, texel, s);
     } else if u.mode == 4u {
         return denoise_median(uv, texel, s);
+    } else if u.mode == 5u {
+        return deblock_chroma_clean(uv, texel, s);
     }
     return textureSample(u_tex, u_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
 }

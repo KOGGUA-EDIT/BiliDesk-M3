@@ -5,6 +5,7 @@ mod state;
 mod theme;
 mod ui;
 mod video;
+mod wayland_chrome;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +30,12 @@ struct BiliDeskApp {
     splash_frames: u32,
     splash_elapsed: f32,
     splash_done: bool,
+    wayland_chrome: Option<wayland_chrome::WaylandDynamicChrome>,
+    last_screen_size: egui::Vec2,
+    last_ppp: f32,
+    last_minimized: bool,
+    last_maximized: bool,
+    resize_settle_frames: u8,
 }
 
 impl BiliDeskApp {
@@ -77,8 +84,13 @@ impl BiliDeskApp {
         let system_dark = cc.egui_ctx.style().visuals.dark_mode;
         let tokens = Md3Tokens::from_settings(&state.settings, system_dark);
         tokens.apply(&cc.egui_ctx);
-        // Immediately enforce pure WS_POPUP before frame 1 so Windows NEVER shows a rectangular border shadow on launch!
-        platform::sync_windows_dwm_chrome(tokens.is_dark);
+        let wayland_chrome = wayland_chrome::WaylandDynamicChrome::try_new(cc);
+        if wayland_chrome.is_some() {
+            platform::linux_mark_dynamic_chrome_active();
+        } else {
+            // Immediately enforce pure WS_POPUP before frame 1 so Windows NEVER shows a rectangular border shadow on launch!
+            platform::sync_windows_dwm_chrome(tokens.is_dark);
+        }
         state.monet_logo_tex = build_monet_logo_texture(&cc.egui_ctx, tokens.primary);
         state.monet_logo_color = tokens.primary;
 
@@ -92,6 +104,12 @@ impl BiliDeskApp {
             splash_frames: 0,
             splash_elapsed: 0.0,
             splash_done: false,
+            wayland_chrome,
+            last_screen_size: egui::Vec2::ZERO,
+            last_ppp: 1.0,
+            last_minimized: false,
+            last_maximized: false,
+            resize_settle_frames: 0,
         }
     }
 }
@@ -129,6 +147,28 @@ impl eframe::App for BiliDeskApp {
 
         self.state.drain_events(ctx);
 
+        let is_minimized = if cfg!(target_os = "windows") {
+            ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        } else {
+            false
+        };
+        if is_minimized {
+            if !self.last_minimized {
+                self.video_renderer.lock().set_minimized(true);
+            }
+            self.last_minimized = true;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_ui| {});
+            return;
+        }
+        if self.last_minimized {
+            self.last_minimized = false;
+            self.video_renderer.lock().set_minimized(false);
+            self.resize_settle_frames = 12;
+            ctx.request_repaint();
+        }
+
         // Fix Windows Chinese Pinyin IME commit-drop & Enter-apostrophe bugs globally across all TextEdits
         crate::theme::sanitize_ime_events(ctx);
 
@@ -150,7 +190,9 @@ impl eframe::App for BiliDeskApp {
         {
             self.last_dwm_sync = Instant::now();
             self.last_dwm_dark = tokens.is_dark;
-            platform::sync_windows_dwm_chrome(tokens.is_dark);
+            if self.wayland_chrome.is_none() {
+                platform::sync_windows_dwm_chrome(tokens.is_dark);
+            }
         }
 
         if self.state.monet_logo_tex.is_none() || self.state.monet_logo_color != tokens.primary {
@@ -161,6 +203,20 @@ impl eframe::App for BiliDeskApp {
         let screen_rect = ctx.screen_rect();
         let is_maximized = platform::is_main_window_maximized()
             || ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let cur_ppp = ctx.pixels_per_point();
+        if screen_rect.size() != self.last_screen_size
+            || (cur_ppp - self.last_ppp).abs() > 0.001
+            || is_maximized != self.last_maximized
+        {
+            self.last_screen_size = screen_rect.size();
+            self.last_ppp = cur_ppp;
+            self.last_maximized = is_maximized;
+            self.resize_settle_frames = 12;
+        }
+        if self.resize_settle_frames > 0 {
+            self.resize_settle_frames -= 1;
+            ctx.request_repaint();
+        }
         let win_rect = screen_rect;
         let win_radius: u8 = if is_maximized { 0 } else { 14 };
         let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.033);
@@ -229,6 +285,11 @@ impl eframe::App for BiliDeskApp {
                 );
                 if start_fade && splash_expand_t >= 0.995 && splash_veil_alpha <= 0.008 {
                     self.splash_done = true;
+                    if let Some(ref wc) = self.wayland_chrome {
+                        wc.clear();
+                    } else {
+                        platform::linux_restore_window_chrome(0, true);
+                    }
                 }
             }
             ctx.request_repaint();
@@ -274,20 +335,34 @@ impl eframe::App for BiliDeskApp {
             ui::render_main_window(&mut self.state, ctx, &tokens, is_maximized, hide_rail_logo);
         }
 
+        if !self.splash_done {
+            if let Some(ref wc) = self.wayland_chrome {
+                if self.splash_frames <= 3 {
+                    wc.set_chrome(Rect::ZERO, 0.0, 0.0, 0.0);
+                } else {
+                    let a = splash_enter_alpha.clamp(0.0, 1.0);
+                    wc.set_chrome(active_rect, f32::from(active_radius), a, a);
+                }
+            }
+        }
+
         // Vismos Launch Splash Overlay on the EXACT `active_rect` & `active_radius`
         let effective_veil = (splash_enter_alpha * splash_veil_alpha).clamp(0.0, 1.0);
         if !self.splash_done && effective_veil > 0.004 {
             let layer = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("m3-launch-splash")));
             let veil_a = (effective_veil * 255.0).round() as u8;
 
-            if !reveal_ui {
-                paint_m3_window_shadow(
-                    &layer,
-                    active_rect,
-                    active_radius,
-                    tokens.is_dark,
-                    effective_veil,
-                );
+            if self.wayland_chrome.is_none() {
+                let shadow_fade = ((0.96 - expand_frac) / 0.22).clamp(0.0, 1.0);
+                if shadow_fade > 0.01 {
+                    paint_m3_window_shadow(
+                        &layer,
+                        active_rect,
+                        active_radius,
+                        tokens.is_dark,
+                        effective_veil * shadow_fade,
+                    );
+                }
             }
 
             let bg_col = Color32::from_rgba_unmultiplied(
@@ -301,12 +376,16 @@ impl eframe::App for BiliDeskApp {
             // Continuous hero-element flight: centered in squircle (80x80) -> top-left rail slot (44x44)
             let fly_t = expand_frac.clamp(0.0, 1.0);
             let start_center = pos2(active_rect.center().x, active_rect.center().y - 16.0);
-            let end_center = pos2(screen_rect.left() + 38.0, screen_rect.top() + 36.0);
+            let measured_logo = ctx.data(|d| d.get_temp::<Rect>(Id::new("bili-rail-logo-rect")));
+            let (end_center, end_size) = match measured_logo {
+                Some(r) => (r.center(), r.width()),
+                None => (pos2(screen_rect.left() + 34.0, screen_rect.top() + 36.0), 44.0),
+            };
             let cur_center = pos2(
                 start_center.x + (end_center.x - start_center.x) * fly_t,
                 start_center.y + (end_center.y - start_center.y) * fly_t,
             );
-            let cur_size = 80.0 + (44.0 - 80.0) * fly_t;
+            let cur_size = 80.0 + (end_size - 80.0) * fly_t;
 
             if let Some(ref tex) = self.state.monet_logo_tex {
                 let logo_a = (splash_enter_alpha * 255.0).round() as u8;
@@ -392,11 +471,17 @@ fn main() -> eframe::Result<()> {
 
     // Prefer Vulkan on Windows for transparent frameless windows, with seamless DX12 fallback
     // on older GPUs / RDP / VMs where Vulkan ICD may be absent.
+    // On Linux/Wayland, Mailbox avoids blocking in Fifo when a compositor throttles frame callbacks
+    // on unfocused/minimized surfaces, while avoiding unthrottled Immediate spin.
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     #[cfg(windows)]
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends =
             egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::DX12;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        wgpu_options.present_mode = egui_wgpu::wgpu::PresentMode::Mailbox;
     }
 
     let app_icon = image::load_from_memory(include_bytes!("../assets/logo.png"))
@@ -412,6 +497,9 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("BiliDesk-M3")
+        // Wayland app_id / X11 WM_CLASS: without this the toplevel reports an empty class, so
+        // compositor window rules (noborder / no_blur) and the .desktop StartupWMClass never match.
+        .with_app_id("bilidesk-app")
         .with_decorations(false)
         .with_transparent(true)
         .with_position([160.0, 90.0])

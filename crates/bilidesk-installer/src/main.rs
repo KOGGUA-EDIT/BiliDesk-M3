@@ -9,12 +9,25 @@ use std::thread;
 use eframe::egui::{self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 const LOGO_BYTES: &[u8] = include_bytes!("../../bilidesk-app/assets/logo.png");
+#[cfg(windows)]
 const ICON_BYTES: &[u8] = include_bytes!("../../bilidesk-app/assets/icon.ico");
 
-#[cfg(feature = "embedded-payload")]
+#[cfg(windows)]
+const APP_BIN_NAME: &str = "bilidesk-app.exe";
+#[cfg(not(windows))]
+const APP_BIN_NAME: &str = "bilidesk-app";
+
+#[cfg(windows)]
+const UNINSTALL_BIN_NAME: &str = "uninstall.exe";
+#[cfg(not(windows))]
+const UNINSTALL_BIN_NAME: &str = "uninstall";
+
+#[cfg(all(feature = "embedded-payload", windows))]
 const PAYLOAD_APP: &[u8] = include_bytes!("../../../target/release/bilidesk-app.exe");
-#[cfg(feature = "embedded-payload")]
+#[cfg(all(feature = "embedded-payload", windows))]
 const PAYLOAD_MPV: &[u8] = include_bytes!("../../../libs/libmpv-2.dll");
+#[cfg(all(feature = "embedded-payload", not(windows)))]
+const PAYLOAD_APP: &[u8] = include_bytes!("../../../target/release/bilidesk-app");
 
 #[derive(Clone, PartialEq)]
 enum Stage {
@@ -47,11 +60,7 @@ impl InstallerApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
 
-        let default_dir = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
-            .join("Programs")
-            .join("BiliDesk-M3");
+        let default_dir = default_install_dir();
 
         let logo_tex = load_logo_texture(&cc.egui_ctx);
 
@@ -264,12 +273,16 @@ impl eframe::App for InstallerApp {
                             .show(ui, |ui| {
                                 m3_checkbox_row(ui, "创建桌面快捷方式", &mut self.create_desktop_shortcut, primary, on_primary, text_main);
                                 ui.add_space(6.0);
-                                m3_checkbox_row(ui, "添加到开始菜单", &mut self.create_start_menu_shortcut, primary, on_primary, text_main);
+                                #[cfg(windows)]
+                                let menu_label = "添加到开始菜单";
+                                #[cfg(not(windows))]
+                                let menu_label = "添加到应用菜单";
+                                m3_checkbox_row(ui, menu_label, &mut self.create_start_menu_shortcut, primary, on_primary, text_main);
                             });
 
                         ui.add_space(18.0);
 
-                        let label = if self.install_dir.join("bilidesk-app.exe").exists() {
+                        let label = if self.install_dir.join(APP_BIN_NAME).exists() {
                             "更新安装"
                         } else {
                             "立即安装"
@@ -325,7 +338,7 @@ impl eframe::App for InstallerApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(68.0);
                                 if pill_button(ui, "立即启动", primary, on_primary, 140.0, 40.0).clicked() {
-                                    let exe = self.install_dir.join("bilidesk-app.exe");
+                                    let exe = self.install_dir.join(APP_BIN_NAME);
                                     let _ = Command::new(&exe).current_dir(&self.install_dir).spawn();
                                     #[cfg(windows)]
                                     hide_active_window();
@@ -359,6 +372,30 @@ impl eframe::App for InstallerApp {
     }
 }
 
+fn default_install_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        return std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+            .join("Programs")
+            .join("BiliDesk-M3");
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            let p = PathBuf::from(xdg);
+            if p.is_absolute() {
+                return p.join("BiliDesk-M3");
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local/share/BiliDesk-M3");
+        }
+        PathBuf::from("/opt/BiliDesk-M3")
+    }
+}
+
 fn run_install_steps(
     dir: &Path,
     desktop: bool,
@@ -380,19 +417,35 @@ fn run_install_steps(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let _ = Command::new("taskkill")
-            .args(["/F", "/IM", "bilidesk-app.exe"])
+            .args(["/F", "/IM", APP_BIN_NAME])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("pkill").args(["-x", APP_BIN_NAME]).output();
+    }
 
+    #[cfg(windows)]
     set_prog(0.40, "正在释放主程序与播放器核心…");
-    let dst_exe = dir.join("bilidesk-app.exe");
+    #[cfg(not(windows))]
+    set_prog(0.40, "正在安装主程序与资源…");
+
+    let dst_exe = dir.join(APP_BIN_NAME);
+    #[cfg(windows)]
     let dst_mpv = dir.join("libmpv-2.dll");
+    #[cfg(not(windows))]
+    let dst_mpv = dir.join("libmpv.so.2");
+
+    #[cfg(windows)]
     let dst_ico = dir.join("icon.ico");
+    #[cfg(not(windows))]
+    let dst_ico = dir.join("icon.png");
 
     #[cfg(feature = "embedded-payload")]
     {
         fs::write(&dst_exe, PAYLOAD_APP).map_err(|e| format!("写入主程序失败: {e}"))?;
+        #[cfg(windows)]
         fs::write(&dst_mpv, PAYLOAD_MPV).map_err(|e| format!("写入 libmpv-2.dll 失败: {e}"))?;
     }
 
@@ -405,11 +458,21 @@ fn run_install_steps(
         }
     }
 
+    #[cfg(windows)]
     let _ = fs::write(&dst_ico, ICON_BYTES);
+    #[cfg(not(windows))]
+    let _ = fs::write(&dst_ico, LOGO_BYTES);
+
+    #[cfg(unix)]
+    set_executable(&dst_exe);
 
     // Copy self as uninstaller
     if let Ok(self_exe) = std::env::current_exe() {
-        let _ = fs::copy(&self_exe, dir.join("uninstall.exe"));
+        let dst_uninst = dir.join(UNINSTALL_BIN_NAME);
+        if fs::copy(&self_exe, &dst_uninst).is_ok() {
+            #[cfg(unix)]
+            set_executable(&dst_uninst);
+        }
     }
 
     set_prog(0.75, "正在创建快捷方式…");
@@ -424,7 +487,98 @@ fn run_install_steps(
         set_prog(0.90, "正在注册应用信息…");
         let _ = register_uninstall_entry(dir, &dst_ico);
     }
+    #[cfg(not(windows))]
+    {
+        if desktop {
+            if let Some(desktop_dir) = linux_desktop_dir() {
+                let _ = write_linux_desktop_entry(
+                    &desktop_dir.join("bilidesk-m3.desktop"),
+                    &dst_exe,
+                    &dst_ico,
+                );
+            }
+        }
+        if start_menu {
+            if let Some(apps_dir) = linux_applications_dir() {
+                let _ = write_linux_desktop_entry(
+                    &apps_dir.join("bilidesk-m3.desktop"),
+                    &dst_exe,
+                    &dst_ico,
+                );
+                let _ = Command::new("update-desktop-database").arg(&apps_dir).output();
+            }
+        }
+        set_prog(0.90, "正在完成配置…");
+    }
 
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(windows))]
+fn linux_applications_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        let p = PathBuf::from(xdg);
+        if p.is_absolute() {
+            return Some(p.join("applications"));
+        }
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/applications"))
+}
+
+#[cfg(not(windows))]
+fn linux_desktop_dir() -> Option<PathBuf> {
+    if let Ok(out) = Command::new("xdg-user-dir").arg("DESKTOP").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                let p = PathBuf::from(s);
+                if p.is_absolute() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Desktop"))
+}
+
+#[cfg(not(windows))]
+fn write_linux_desktop_entry(path: &Path, exe: &Path, icon: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let exe_str = exe.to_string_lossy().replace('"', "\\\"");
+    let try_exec = exe.to_string_lossy();
+    let icon_str = icon.to_string_lossy();
+    let content = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=BiliDesk-M3\n\
+         Name[zh_CN]=哔哩哔哩 BiliDesk-M3\n\
+         GenericName=Bilibili Client\n\
+         GenericName[zh_CN]=哔哩哔哩客户端\n\
+         Comment=第三方哔哩哔哩桌面客户端（Rust + egui + wgpu + libmpv）\n\
+         Comment[zh_CN]=第三方哔哩哔哩桌面客户端（Rust + egui + wgpu + libmpv）\n\
+         Exec=\"{exe_str}\" %U\n\
+         TryExec={try_exec}\n\
+         Icon={icon_str}\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Video;Player;Network;\n\
+         Keywords=bilibili;b站;哔哩哔哩;BiliDesk;\n\
+         StartupWMClass=bilidesk-app\n\
+         StartupNotify=true\n"
+    );
+    fs::write(path, content).map_err(|e| e.to_string())?;
+    set_executable(path);
     Ok(())
 }
 
@@ -436,19 +590,26 @@ fn locate_local_payload() -> Result<(PathBuf, Option<PathBuf>), String> {
         .unwrap_or_else(|| PathBuf::from("."));
 
     let candidates = [
-        exe_dir.join("bilidesk-app.exe"),
-        PathBuf::from("target/release/bilidesk-app.exe"),
-        PathBuf::from("target/debug/bilidesk-app.exe"),
+        exe_dir.join(APP_BIN_NAME),
+        PathBuf::from("target/release").join(APP_BIN_NAME),
+        PathBuf::from("target/debug").join(APP_BIN_NAME),
     ];
     let src_exe = candidates
         .into_iter()
         .find(|p| p.exists())
-        .ok_or_else(|| "未找到 bilidesk-app.exe（请先构建 release 或使用内置载荷版本）".to_string())?;
+        .ok_or_else(|| {
+            format!("未找到 {APP_BIN_NAME}（请先构建 release 或使用内置载荷版本）")
+        })?;
+
+    #[cfg(windows)]
+    let mpv_name = "libmpv-2.dll";
+    #[cfg(not(windows))]
+    let mpv_name = "libmpv.so.2";
 
     let mpv_candidates = [
-        exe_dir.join("libmpv-2.dll"),
-        src_exe.parent().unwrap_or(Path::new(".")).join("libmpv-2.dll"),
-        PathBuf::from("libs/libmpv-2.dll"),
+        exe_dir.join(mpv_name),
+        src_exe.parent().unwrap_or(Path::new(".")).join(mpv_name),
+        PathBuf::from("libs").join(mpv_name),
     ];
     let src_mpv = mpv_candidates.into_iter().find(|p| p.exists());
     Ok((src_exe, src_mpv))
@@ -542,6 +703,28 @@ fn run_uninstall() {
     }
 }
 
+#[cfg(not(windows))]
+fn run_uninstall() {
+    let _ = Command::new("pkill").args(["-x", APP_BIN_NAME]).output();
+
+    if let Some(desktop_dir) = linux_desktop_dir() {
+        let _ = fs::remove_file(desktop_dir.join("bilidesk-m3.desktop"));
+    }
+    if let Some(apps_dir) = linux_applications_dir() {
+        let _ = fs::remove_file(apps_dir.join("bilidesk-m3.desktop"));
+        let _ = Command::new("update-desktop-database").arg(&apps_dir).output();
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = Command::new("sh")
+                .args(["-c", "sleep 1; rm -rf \"$1\"", "--"])
+                .arg(dir)
+                .spawn();
+        }
+    }
+}
+
 fn pill_button(ui: &mut egui::Ui, label: &str, fill: Color32, text_color: Color32, w: f32, h: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let bg = if resp.is_pointer_button_down_on() {
@@ -629,13 +812,38 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 fn install_cjk_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let candidates = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
+    #[cfg(windows)]
+    let candidates: Vec<String> = vec![
+        r"C:\Windows\Fonts\msyh.ttc".into(),
+        r"C:\Windows\Fonts\msyhbd.ttc".into(),
+        r"C:\Windows\Fonts\simhei.ttf".into(),
     ];
+    #[cfg(not(windows))]
+    let candidates: Vec<String> = {
+        let mut list = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            let h = PathBuf::from(home);
+            list.push(h.join(".local/share/fonts/chillround/ChillRoundFRegular.ttf").to_string_lossy().to_string());
+            list.push(h.join(".local/share/fonts/chillround/ChillRoundFBold.ttf").to_string_lossy().to_string());
+        }
+        list.extend([
+            "/usr/share/fonts/chillround/ChillRoundFRegular.ttf".to_string(),
+            "/usr/local/share/fonts/chillround/ChillRoundFRegular.ttf".to_string(),
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+            "/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf".to_string(),
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".to_string(),
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc".to_string(),
+            "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf".to_string(),
+            "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc".to_string(),
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".to_string(),
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf".to_string(),
+        ]);
+        list
+    };
     for path in candidates {
-        if let Ok(bytes) = fs::read(path) {
+        if let Ok(bytes) = fs::read(&path) {
             fonts.font_data.insert("cjk".into(), FontData::from_owned(bytes).into());
             fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "cjk".into());
             fonts.families.entry(FontFamily::Monospace).or_default().push("cjk".into());
@@ -697,7 +905,6 @@ fn hide_active_window() {
 }
 
 fn main() -> eframe::Result<()> {
-    #[cfg(windows)]
     if std::env::args().any(|a| a == "--uninstall") {
         run_uninstall();
         return Ok(());
@@ -730,7 +937,12 @@ fn main() -> eframe::Result<()> {
         wgpu_options: egui_wgpu::WgpuConfiguration {
             wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(egui_wgpu::WgpuSetupCreateNew {
                 instance_descriptor: egui_wgpu::wgpu::InstanceDescriptor {
+                    #[cfg(windows)]
                     backends: egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::DX12,
+                    #[cfg(target_os = "macos")]
+                    backends: egui_wgpu::wgpu::Backends::METAL,
+                    #[cfg(all(not(windows), not(target_os = "macos")))]
+                    backends: egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::GL,
                     ..Default::default()
                 },
                 ..Default::default()

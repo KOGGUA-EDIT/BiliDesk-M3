@@ -359,7 +359,17 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
     if !custom_font_path.trim().is_empty() {
         reg_candidates.push(custom_font_path.trim().to_string());
     }
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = std::path::PathBuf::from(home);
+        reg_candidates.push(
+            h.join(".local/share/fonts/chillround/ChillRoundFRegular.ttf")
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
     reg_candidates.extend([
+        "/usr/share/fonts/chillround/ChillRoundFRegular.ttf".to_string(),
+        "/usr/local/share/fonts/chillround/ChillRoundFRegular.ttf".to_string(),
         r"C:\Windows\Fonts\msyh.ttc".to_string(),
         r"C:\Windows\Fonts\msyh.ttf".to_string(),
         r"C:\Windows\Fonts\simhei.ttf".to_string(),
@@ -423,15 +433,26 @@ pub fn build_cjk_fonts_scaled(custom_font_path: &str, font_size_percent: u32) ->
         }
     }
 
-    let med_candidates = [
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\msyhbd.ttf",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
-    ];
+    let mut med_candidates: Vec<String> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = std::path::PathBuf::from(home);
+        med_candidates.push(
+            h.join(".local/share/fonts/chillround/ChillRoundFBold.ttf")
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    med_candidates.extend([
+        "/usr/share/fonts/chillround/ChillRoundFBold.ttf".to_string(),
+        "/usr/local/share/fonts/chillround/ChillRoundFBold.ttf".to_string(),
+        r"C:\Windows\Fonts\msyhbd.ttc".to_string(),
+        r"C:\Windows\Fonts\msyhbd.ttf".to_string(),
+        "/System/Library/Fonts/PingFang.ttc".to_string(),
+        "/System/Library/Fonts/Hiragino Sans GB.ttc".to_string(),
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc".to_string(),
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc".to_string(),
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc".to_string(),
+    ]);
     let mut med_loaded = false;
     for path in med_candidates {
         if let Ok(bytes) = std::fs::read(path) {

@@ -165,7 +165,8 @@ impl DanmakuEngine {
         self.active.retain(|s| now >= s.spawn_sec && now <= s.spawn_sec + s.duration_sec);
 
         let font_px = (22.0 * (cfg.danmaku_font_scale_percent as f32 / 100.0)).clamp(12.0, 56.0);
-        let lane_height = font_px + 10.0;
+        let lane_height =
+            (font_px * 1.45 + if cfg.danmaku_pill_background { 10.0 } else { 6.0 }).ceil();
         let usable_h = (height * (cfg.danmaku_area_percent as f32 / 100.0)).max(lane_height);
         let max_lanes = ((usable_h / lane_height).floor() as usize).clamp(1, 24);
         let (scroll_dur, fixed_dur) = Self::speed_durations(cfg.danmaku_speed_level);

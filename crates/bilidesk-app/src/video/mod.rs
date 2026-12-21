@@ -1,5 +1,6 @@
 pub mod super_res;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
@@ -34,6 +35,7 @@ struct SharedRenderState {
 /// danmaku, and popups locked at monitor refresh rate.
 pub struct VideoTextureRenderer {
     bridge: Arc<(Mutex<SharedRenderState>, Condvar)>,
+    minimized: Arc<AtomicBool>,
     worker_started: bool,
     generation: u64,
     tex: Option<TextureHandle>,
@@ -57,6 +59,7 @@ impl Default for VideoTextureRenderer {
                 }),
                 Condvar::new(),
             )),
+            minimized: Arc::new(AtomicBool::new(false)),
             worker_started: false,
             generation: 0,
             tex: None,
@@ -107,6 +110,17 @@ impl VideoTextureRenderer {
         }
     }
 
+    pub fn set_minimized(&self, minimized: bool) {
+        let prev = self.minimized.swap(minimized, Ordering::SeqCst);
+        if prev && !minimized {
+            let (lock, cv) = &*self.bridge;
+            if let Ok(mut st) = lock.lock() {
+                st.dirty = true;
+                cv.notify_one();
+            }
+        }
+    }
+
     /// Return the latest raw RGBA8 video frame for the GPU super-resolution shader pipeline.
     pub fn latest_rgba_frame(&self) -> Option<Arc<VideoFrameRgba>> {
         self.latest_rgba.clone()
@@ -131,6 +145,7 @@ impl VideoTextureRenderer {
         }
 
         let bridge_w = self.bridge.clone();
+        let min_w = self.minimized.clone();
         let mpv_w = mpv.clone();
         let ctx_w = ctx.clone();
         thread::Builder::new()
@@ -167,6 +182,10 @@ impl VideoTextureRenderer {
                         thread::sleep(min_gap - elapsed);
                     }
                     last_render = std::time::Instant::now();
+
+                    if min_w.load(Ordering::SeqCst) {
+                        continue;
+                    }
 
                     if let Ok(updated) = mpv_w.render_to_rgba(rw, rh, &mut rgba_buf) {
                         if updated && rgba_buf.len() == rw * rh * 4 {

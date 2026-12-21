@@ -17,10 +17,10 @@ use egui::{
 use crate::state::{AppCmd, AppState, EmbeddedPage, PageKey};
 use crate::theme::{
     M3BtnVariant, M3Icon, Md3Tokens, RailIcon, SpringSpec, WindowChromeAction,
-    build_highlighted_layout_job, draw_followed_check_badge, draw_hollow_play_triangle,
-    draw_m3_icon, draw_window_controls, font_medium, lerp_color, m3_button,
-    m3_expandable_search_bar_anchored, m3_icon_button, m3_nav_rail, paint_m3_ripple_rounded,
-    spring, spring_reset, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL,
+    build_highlighted_layout_job, draw_animated_refresh_icon, draw_followed_check_badge,
+    draw_hollow_play_triangle, draw_m3_icon, draw_window_controls, font_medium, lerp_color,
+    m3_button, m3_expandable_search_bar_anchored, m3_icon_button, m3_nav_rail,
+    paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_refresh_anim, trigger_m3_ripple, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL,
     TYPE_HEADLINE_SMALL, TYPE_LABEL_MEDIUM, TYPE_LABEL_SMALL,
 };
 
@@ -123,6 +123,7 @@ pub fn render_main_window(
             ui.vertical_centered(|ui| {
                 // Top-left original BiliDesk rounded cat logo (Monet-recolored!)
                 let (logo_rect, logo_resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+                ctx.data_mut(|d| d.insert_temp(Id::new("bili-rail-logo-rect"), logo_rect));
                 if !hide_rail_logo {
                     if let Some(ref tex) = state.monet_logo_tex {
                         ui.painter().image(
@@ -254,7 +255,9 @@ pub fn render_main_window(
                     // Custom frameless window buttons (strictly Minimize / Maximize / Close left-to-right, isolated id_salt="main")
                     match draw_window_controls(ui, tokens, is_maximized, "main") {
                         WindowChromeAction::Minimize => {
-                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            if !crate::platform::linux_minimize_window("bilidesk-app") {
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            }
                         }
                         WindowChromeAction::ToggleMaximize => {
                             #[cfg(target_os = "windows")]
@@ -1208,7 +1211,14 @@ fn floating_tool_btn(
     };
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
     paint_m3_ripple_rounded(ui.ctx(), ui.painter(), resp.id, rect, 12.0, tokens.primary);
-    draw_m3_icon(ui.painter(), rect.center(), icon, fg, 18.0);
+    if icon == M3Icon::Refresh {
+        if resp.clicked() {
+            trigger_m3_refresh_anim(ui.ctx(), resp.id);
+        }
+        draw_animated_refresh_icon(ui.ctx(), ui.painter(), resp.id, rect.center(), 18.0, fg);
+    } else {
+        draw_m3_icon(ui.painter(), rect.center(), icon, fg, 18.0);
+    }
     if badge > 0 {
         let b_pos = pos2(rect.right() - 4.0, rect.top() + 4.0);
         ui.painter().circle_filled(b_pos, 8.0, tokens.error);

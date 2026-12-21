@@ -21,10 +21,12 @@ use parking_lot::Mutex;
 use crate::state::{AppCmd, AppState};
 use crate::theme::{
     apply_font_scale, build_cjk_fonts_scaled, draw_m3_icon, font_medium, lerp_color, m3_button,
-    m3_expressive_toggle_group, m3_filter_chip, m3_icon_button, m3_reveal_dropdown, m3_slider_u32,
-    m3_sliding_tabs, m3_switch,
-    paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple, M3BtnVariant, M3Icon,
-    Md3Tokens, SpringSpec, STATE_HOVER, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL, TYPE_LABEL_LARGE,
+    m3_expressive_toggle_group, m3_filter_chip, m3_icon_button,
+    m3_reveal_dropdown, m3_slider_u32, m3_switch,
+    paint_m3_ripple_corners, paint_m3_ripple_rounded, spring, spring_reset, trigger_m3_ripple,
+    M3BtnVariant, M3Icon,
+    Md3Tokens, SpringSpec, STATE_HOVER, STATE_PRESS, TYPE_BODY_MEDIUM, TYPE_BODY_SMALL,
+    TYPE_LABEL_LARGE,
     TYPE_LABEL_SMALL, TYPE_TITLE_LARGE,
 };
 use crate::video::super_res::{ai_mode_available, invalidate_ai_plugin_cache};
@@ -143,17 +145,119 @@ fn draw_set_icon(painter: &egui::Painter, c: Pos2, icon: SetIcon, color: Color32
 pub fn render_settings_page(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
     let prev_idx = state.settings_tab;
 
-    // 顶部横向滑动分类栏 (与改动前一致, 9 个分类)
-    ui.horizontal(|ui| {
-        let tabs: Vec<(usize, &str)> = CATEGORIES.iter().map(|c| (c.idx, c.name)).collect();
-        if m3_sliding_tabs(ui, tokens, Id::new("settings-tabs"), &tabs, &mut state.settings_tab) {
-            state.prev_settings_tab = Some(prev_idx);
-            state.settings_trans_dir = if state.settings_tab >= prev_idx { 1.0 } else { -1.0 };
-            let now = ui.ctx().input(|i| i.time);
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(Id::new("settings-tab-trans-t0"), now));
-        }
-    });
+    // 顶部 9 分类 M3 Expressive 连体胶囊组（单行居中，外圆角随高度、内圆角 6dp 按下抬到 12dp，无滑动轨道）
+    let mut picked_tab: Option<usize> = None;
+    {
+        let avail_w = ui.available_width();
+        let content_w = avail_w.clamp(300.0, CONTENT_MAX_W);
+        let pill_h = (36.0 * tokens.font_scale.max(1.0)).round();
+        let outer_r = (pill_h * 0.5).round();
+        let gap = 3.0_f32;
+        let font = FontId::new(tokens.fs(TYPE_LABEL_LARGE), font_medium());
+
+        let n = CATEGORIES.len();
+        let mut widths: Vec<f32> = CATEGORIES
+            .iter()
+            .map(|spec| {
+                let galley = ui.painter().layout_no_wrap(
+                    spec.name.to_string(),
+                    font.clone(),
+                    Color32::WHITE,
+                );
+                (galley.size().x + 28.0).max(56.0)
+            })
+            .collect();
+        let gaps_w = gap * (n.saturating_sub(1) as f32);
+        let nat_sum: f32 = widths.iter().sum::<f32>();
+        let group_w = if nat_sum + gaps_w > content_w && nat_sum > 0.0 {
+            let scale = (content_w - gaps_w).max(120.0) / nat_sum;
+            for w in &mut widths {
+                *w *= scale;
+            }
+            content_w
+        } else {
+            nat_sum + gaps_w
+        };
+        let side_pad = ((avail_w - group_w) * 0.5).max(0.0);
+
+        ui.horizontal(|ui| {
+            ui.add_space(side_pad);
+            ui.spacing_mut().item_spacing.x = gap;
+            for (i, (spec, &pill_w)) in CATEGORIES.iter().zip(widths.iter()).enumerate() {
+                let selected = state.settings_tab == spec.idx;
+                let (rect, resp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::click());
+                let id = Id::new(("settings-cat-pill", spec.idx));
+                if resp.clicked() {
+                    trigger_m3_ripple(
+                        ui.ctx(),
+                        id,
+                        resp.interact_pointer_pos().unwrap_or(rect.center()),
+                    );
+                    if !selected {
+                        picked_tab = Some(spec.idx);
+                    }
+                }
+                let sel_t = spring(
+                    ui.ctx(),
+                    id.with("sel"),
+                    if selected { 1.0 } else { 0.0 },
+                    SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                )
+                .clamp(0.0, 1.0);
+                let press_t = spring(
+                    ui.ctx(),
+                    id.with("press"),
+                    if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+                    SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                )
+                .clamp(0.0, 1.0);
+                let hov = spring(
+                    ui.ctx(),
+                    id.with("hov"),
+                    if resp.is_pointer_button_down_on() {
+                        STATE_PRESS
+                    } else if resp.hovered() && !selected {
+                        STATE_HOVER
+                    } else {
+                        0.0
+                    },
+                    SpringSpec::EXPRESSIVE_FAST_EFFECTS,
+                );
+
+                let base_inner = 6.0 + 6.0 * press_t;
+                let cur_inner_r = (base_inner + (outer_r - base_inner) * sel_t).round() as u8;
+                let outer_r_u8 = outer_r as u8;
+                let cr = if n == 1 {
+                    CornerRadius::same(outer_r_u8)
+                } else if i == 0 {
+                    CornerRadius { nw: outer_r_u8, sw: outer_r_u8, ne: cur_inner_r, se: cur_inner_r }
+                } else if i + 1 == n {
+                    CornerRadius { nw: cur_inner_r, sw: cur_inner_r, ne: outer_r_u8, se: outer_r_u8 }
+                } else {
+                    CornerRadius::same(cur_inner_r)
+                };
+
+                let base_bg = lerp_color(tokens.surface_container, tokens.primary_container, sel_t);
+                let fg = lerp_color(tokens.on_surface_variant, tokens.on_primary_container, sel_t);
+                let bg = if hov > 0.002 {
+                    Md3Tokens::state_layer(base_bg, fg, hov)
+                } else {
+                    base_bg
+                };
+                ui.painter().rect_filled(rect, cr, bg);
+                paint_m3_ripple_corners(ui.ctx(), ui.painter(), id, rect, cr, fg);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, spec.name, font.clone(), fg);
+            }
+        });
+    }
+    if let Some(new_tab) = picked_tab {
+        state.prev_settings_tab = Some(prev_idx);
+        state.settings_trans_dir = if new_tab >= prev_idx { 1.0 } else { -1.0 };
+        state.settings_tab = new_tab;
+        let now = ui.ctx().input(|i| i.time);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::new("settings-tab-trans-t0"), now));
+    }
     ui.add_space(14.0);
 
     // 内容区: 交给 render_category_body 内部的 ScrollArea 全宽滚动 + 内容限宽居中,
@@ -356,7 +460,12 @@ fn group_item(ui: &mut egui::Ui, tokens: &Md3Tokens, pos: ItemPos, add: impl FnO
         .corner_radius(cr)
         .inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 12 })
         .outer_margin(Margin { left: 0, right: 0, top: 0, bottom: ITEM_GAP as i8 })
-        .show(ui, add);
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_min_width(w);
+            ui.set_width(w);
+            add(ui);
+        });
 }
 
 /// 条目: 左侧自定义文本区 + 右侧右对齐控件
@@ -921,9 +1030,9 @@ fn render_playback(
                 ui,
                 tokens,
                 lbl,
-                "60% 为原版标准权重，100%–200% 为高强度超分/锐化增益",
+                "60% 为原版标准权重，100%–500% 为高强度超分/锐化增益",
                 &mut state.settings.super_resolution_sharpness,
-                0..=200,
+                0..=500,
                 "%",
             ) {
                 *changed = true;
@@ -1761,14 +1870,27 @@ fn render_about(state: &mut AppState, ui: &mut egui::Ui, tokens: &Md3Tokens) {
             if let Some(ref err) = state.mpv_init_error {
                 ui.colored_label(tokens.error, format!("libmpv 初始化异常: {}", err));
             } else {
-                ui.colored_label(tokens.primary, "libmpv-2.dll 运行正常");
+                #[cfg(target_os = "windows")]
+                let mpv_name = "libmpv-2.dll";
+                #[cfg(target_os = "macos")]
+                let mpv_name = "libmpv.dylib";
+                #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+                let mpv_name = "libmpv.so.2";
+                ui.colored_label(tokens.primary, format!("{mpv_name} 运行正常"));
             }
             ui.add_space(12.0);
-            if m3_button(ui, tokens, "打开原项目 GitHub ↗", M3BtnVariant::Tonal).clicked() {
-                state
-                    .link_handler
-                    .open_external("https://github.com/ABING1111/BiliDesk");
-            }
+            ui.horizontal_wrapped(|ui| {
+                if m3_button(ui, tokens, "打开本仓库 GitHub ↗", M3BtnVariant::Tonal).clicked() {
+                    state
+                        .link_handler
+                        .open_external("https://github.com/KOGGUA-EDIT/BiliDesk-M3");
+                }
+                if m3_button(ui, tokens, "原项目 ABING1111/BiliDesk ↗", M3BtnVariant::Text).clicked() {
+                    state
+                        .link_handler
+                        .open_external("https://github.com/ABING1111/BiliDesk");
+                }
+            });
         });
     });
 }

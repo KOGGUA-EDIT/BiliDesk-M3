@@ -202,7 +202,7 @@ pub struct AppSettings {
     pub block_pcdn: bool,
     pub hardware_decoding_enabled: bool,
     pub super_resolution_mode: SuperResolutionMode,
-    pub super_resolution_sharpness: u32, // 0..=200
+    pub super_resolution_sharpness: u32, // 0..=500
     #[serde(default = "default_denoise_mode")]
     pub denoise_mode: DenoiseMode,
     #[serde(default = "default_denoise_strength")]
@@ -350,7 +350,7 @@ impl AppSettings {
         self.danmaku_speed_level = self.danmaku_speed_level.min(4);
         self.player_volume = self.player_volume.clamp(0.0, 100.0);
         self.player_side_panel_width = self.player_side_panel_width.clamp(260.0, 760.0);
-        self.super_resolution_sharpness = self.super_resolution_sharpness.min(200);
+        self.super_resolution_sharpness = self.super_resolution_sharpness.min(500);
         self.denoise_strength = self.denoise_strength.min(100);
         self.filter_blocked_ups.truncate(500);
         self.filter_blocked_titles.truncate(500);
