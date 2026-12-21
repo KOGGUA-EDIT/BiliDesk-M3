@@ -481,7 +481,16 @@ fn main() -> eframe::Result<()> {
     }
     #[cfg(target_os = "linux")]
     {
-        wgpu_options.present_mode = egui_wgpu::wgpu::PresentMode::Mailbox;
+        let backend_env = std::env::var("WGPU_BACKEND").unwrap_or_default().to_ascii_lowercase();
+        let sw_gl = backend_env == "gl"
+            || backend_env == "gles"
+            || std::env::var("LIBGL_ALWAYS_SOFTWARE").ok().as_deref() == Some("1")
+            || !std::path::Path::new("/dev/dri").exists();
+        wgpu_options.present_mode = if sw_gl {
+            egui_wgpu::wgpu::PresentMode::AutoVsync
+        } else {
+            egui_wgpu::wgpu::PresentMode::Mailbox
+        };
     }
 
     let app_icon = image::load_from_memory(include_bytes!("../assets/logo.png"))
